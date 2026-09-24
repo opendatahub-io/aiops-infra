@@ -13,6 +13,7 @@ validation records. Active and outstanding work remains in
 | [C13-independent-conforma-jira-labelling.md](C13-independent-conforma-jira-labelling.md) | Independent Conforma Jira labelling | DONE, broadened by C14 |
 | [C14-hybrid-jira-relatedness-discovery.md](C14-hybrid-jira-relatedness-discovery.md) | Hybrid discovery of label-less Conforma-related Jira tickets | DONE |
 | [C15-test-conforma-workdir-isolation.md](C15-test-conforma-workdir-isolation.md) | Isolated Conforma test workdirs | DONE |
+| [C16-model-provenance-in-resolution-guide.md](C16-model-provenance-in-resolution-guide.md) | Model provenance in resolution guide and analysis metadata | DONE |
 | [investigate-superpowers-in-conforma-routing.md](investigate-superpowers-in-conforma-routing.md) | Investigate process-skill involvement and symbolic skill-root alias resolution | DONE — repository guardrail; external loader remains out of scope |
 | [resolution-report-todo-done-sections.md](resolution-report-todo-done-sections.md) | Separate actionable TODO sections from covered and zero-work DONE sections | DONE — implemented and verified |
 | [production-nightly-latest-build-comparison.md](production-nightly-latest-build-comparison.md) | Compare production nightly violations with the stage latest build and flag violations absent from the latest build | DONE — implemented and validated; full unit run has unrelated existing broken links |

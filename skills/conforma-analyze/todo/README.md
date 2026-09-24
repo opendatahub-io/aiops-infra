@@ -12,7 +12,6 @@ contains only active and outstanding work.
 | [R1-cross-model-review.md](R1-cross-model-review.md) | Cross-model review checkpoint (Jira write correctness, TargetVersion, error surfacing) | PENDING (recorded in plan handover as PENDING) | C9, C10 |
 | [R2-cross-model-review.md](R2-cross-model-review.md) | Cross-model review checkpoint (end-to-end integration, workflow determinism, live dry-run) | PENDING | C11 |
 | [C12-default-jira-creation.md](C12-default-jira-creation.md) | Enable Jira ticket creation by default | NOT STARTED | C14 (DONE) |
-| [C16-model-provenance-in-resolution-guide.md](C16-model-provenance-in-resolution-guide.md) | Include model name and version in the resolution guide metadata | NOT STARTED | Existing `ai_model` context handling |
 | [jira-column-manual-search.md](jira-column-manual-search.md) | Include manual Jira search guidance in TODO tables | NOT STARTED | Existing TODO Jira-column renderer |
 | [exception-expiry-components-extra-args.md](exception-expiry-components-extra-args.md) | Show exception components and same-line extra arguments in expiry TODOs | NOT STARTED | Existing exception expiry extraction and TODO renderer |
 | [move-generic-expiring-exceptions-to-warnings.md](move-generic-expiring-exceptions-to-warnings.md) | Move generic expiring exceptions from TODO/DONE into a warning section | NOT STARTED | Existing expiry renderer, section ledger, and presentation validator |
@@ -22,7 +21,6 @@ contains only active and outstanding work.
 
 ```
 R1 (checkpoint) → C12 → R2
-C16 (independent)
 ```
 
 Notes:
