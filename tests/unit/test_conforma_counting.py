@@ -159,6 +159,18 @@ class TestCountFromRecords:
         assert counts.violations == 1
         assert counts.image_occurrences == 2
 
+    def test_missing_dataclass_field_defaults_to_empty_string(self):
+        class Record:
+            code = "hermetic_task.hermetic"
+            component_name = "comp-a"
+            semantic_detail = ""
+
+        counts = conforma_counting.count_from_records([Record()])
+
+        assert counts.violations == 1
+        assert counts.image_occurrences == 1
+        assert counts.full_violation_code_count == 0
+
     def test_empty_records(self):
         counts = conforma_counting.count_from_records([])
         assert counts.violations == 0

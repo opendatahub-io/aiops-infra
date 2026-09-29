@@ -1775,3 +1775,203 @@ class TestMain:
         monkeypatch.setattr(mod, "cmd_audit", lambda: (_ for _ in ()).throw(RuntimeError("no active run")))
         assert mod.main() == 1
         assert "ERROR: no active run" in capsys.readouterr().err
+
+
+class TestRemainingCoveragePaths:
+    def test_version_evidence_ignores_invalid_values_and_unparseable_text(self, monkeypatch):
+        monkeypatch.setattr(mod.conforma_release_component_ops, "parse_release", lambda value: None)
+        monkeypatch.setattr(mod.conforma_release_component_ops, "parse_component", lambda value: {})
+        ticket = {
+            "fix_versions": [None, "   "],
+            "target_versions": [None, "   "],
+            "affected_versions": [],
+            "summary": "component-v3-6",
+            "description": "rhoai-3.6",
+            "components": ["component-v3-6"],
+        }
+        assert mod._version_values(ticket) == []
+        assert mod._version_evidence(ticket, "rhoai-3.6") == []
+
+    def test_classification_uses_jira_component_intersection(self, monkeypatch):
+        ticket = {
+            "summary": "unrelated text",
+            "description": "rhoai-3.6",
+            "components": ["AI-Guardrails"],
+            "target_versions": ["rhoai-3.6"],
+            "labels": [],
+        }
+        result = mod.classify_ticket_evidence(
+            ticket,
+            _violation(rule="different-rule", uncovered_components=["unknown-v3-6"], jira_components=["AI-Guardrails"]),
+            "rhoai-3.6",
+        )
+        assert result["component_match"] is True
+        assert result["classification"] == "possible_conforma_related"
+        no_intersection = dict(ticket, components=["Other"])
+        result = mod.classify_ticket_evidence(
+            no_intersection,
+            _violation(rule="different-rule", uncovered_components=["unknown-v3-6"], jira_components=["AI-Guardrails"]),
+            "rhoai-3.6",
+        )
+        assert result["component_match"] is False
+
+    def test_evidence_sources_and_adjudication_negative_paths(self, monkeypatch):
+        ticket = {"summary": "no match", "description": "", "labels": ["conforma"], "components": []}
+        monkeypatch.setattr(mod, "discover_conforma_tickets", lambda **kwargs: [ticket])
+        result = mod.discover_conforma_evidence(
+            [_violation(rule="other-rule", uncovered_components=[])],
+            "rhoai-3.6",
+            adjudicator=lambda payload: {
+                "decision": "general",
+                "confidence": "high",
+                "evidence_references": [],
+            },
+        )
+        assert result[0]["match_sources"] == ["label"]
+        assert result[0]["adjudication"]["status"] == "insufficient_evidence"
+
+    def test_audit_ticket_records_mapping_and_evidence_fetch_errors(self, monkeypatch):
+        ticket = {"key": "UNKNOWN-1", "summary": "", "description": "", "labels": []}
+        monkeypatch.setattr(mod.jira_ops, "search_issues", lambda *args, **kwargs: {"issues": [ticket]})
+        monkeypatch.setattr(
+            mod.conforma_jira_mapping_ops,
+            "load_project_mapping",
+            lambda: {"mapping_version": "v1", "projects": {}},
+        )
+        monkeypatch.setattr(mod.jira_ops, "get_comments", lambda key: {"ok": False})
+        monkeypatch.setattr(mod.jira_ops, "get_issue_history", lambda key: {"ok": False})
+        result = mod.audit_ticket_evidence("UNKNOWN-1", _violation(), "rhoai-3.6")
+        assert result["ticket"]["jira_field_mapping_status"] == "unavailable"
+        assert result["ticket"]["comment_evidence_error"] == "unknown error"
+        assert result["ticket"]["history_evidence_error"] == "unknown error"
+
+    def test_repair_index_handles_missing_components_without_mapping_and_closed_target(self, monkeypatch):
+        ticket = {
+            "key": "K-1",
+            "summary": "unrelated",
+            "description": "",
+            "labels": ["conforma"],
+            "priority": "Blocker",
+            "components": [],
+            "target_versions": [],
+            "status": "Closed",
+        }
+        monkeypatch.setattr(mod, "self_heal_labels", lambda tickets: [])
+        monkeypatch.setattr(mod.component_catalog_ops, "resolve_jira_components", lambda *args: {})
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("no update expected"))
+        assert mod.repair_index([ticket], "rhoai-3.6", []) == []
+
+    def test_discover_candidates_handles_duplicate_passes_and_successful_details(self, monkeypatch):
+        calls = []
+
+        def search(jql, **kwargs):
+            calls.append(jql)
+            return {
+                "issues": [dict(OPEN_TICKET), dict(OPEN_TICKET)],
+                "total": 1,
+                "pages": [{"start_at": 0, "count": 1, "total": 1}],
+                "complete": True,
+            }
+
+        monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", search)
+        monkeypatch.setattr(mod.conforma_mr_ops, "discover_jira_references", lambda: [])
+        monkeypatch.setattr(mod.jira_ops, "get_comments", lambda key: {"ok": True, "comments": []})
+        monkeypatch.setattr(mod.jira_ops, "get_issue_history", lambda key: {"ok": True, "history": []})
+        result = mod.discover_conforma_candidates([_violation()], "rhoai-3.6", include_details=True)
+        assert len(result["tickets"]) == 1
+        assert len(calls) == 4
+        assert result["tickets"][0]["comment_evidence_status"] == "available"
+
+    def test_discover_candidates_handles_empty_rule_and_component_clauses(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "search_issues_paginated",
+            lambda *args, **kwargs: {"issues": [], "total": 0, "pages": [], "complete": True},
+        )
+        monkeypatch.setattr(mod.conforma_mr_ops, "discover_jira_references", lambda: [])
+        result = mod.discover_conforma_candidates(
+            [{"rule": "", "uncovered_components": [""]}], ""
+        )
+        assert result["tickets"] == []
+
+    def test_discover_candidates_marks_duplicate_direct_reference(self, monkeypatch):
+        def search(jql, **kwargs):
+            issue = dict(OPEN_TICKET)
+            return {"issues": [issue], "total": 1, "pages": [], "complete": True}
+
+        monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", search)
+        monkeypatch.setattr(
+            mod.conforma_mr_ops,
+            "discover_jira_references",
+            lambda: [{"key": OPEN_TICKET["key"], "source": "merge_request"}],
+        )
+        result = mod.discover_conforma_candidates([_violation()], "rhoai-3.6")
+        assert result["tickets"][0]["match_sources"].count("direct_reference") == 1
+
+    def test_discover_tickets_does_not_annotate_unreferenced_ticket(self, monkeypatch):
+        monkeypatch.setattr(mod.jira_ops, "search_issues", lambda *args, **kwargs: {"issues": [dict(OPEN_TICKET)]})
+        monkeypatch.setattr(
+            mod.conforma_mr_ops,
+            "discover_jira_references",
+            lambda: [{"key": "RHOAIENG-999", "source": "merge_request"}],
+        )
+        calls = []
+
+        def search_referenced(jql, **kwargs):
+            calls.append(jql)
+            return {"issues": [] if jql.startswith("key in") else [dict(OPEN_TICKET)]}
+
+        monkeypatch.setattr(mod.jira_ops, "search_issues", search_referenced)
+        assert mod.discover_conforma_tickets(violations=[_violation()], release="rhoai-3.6")
+        assert calls[-1] == "key in (RHOAIENG-999)"
+
+    def test_sync_records_create_failure_without_prior_link(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {"application": {"release": "rhoai-3.6"}}))
+        monkeypatch.setattr(mod, "_load_coverage_violations", lambda run_dir: [_violation()])
+        monkeypatch.setattr(mod, "_load_catalog", lambda: CATALOG)
+        monkeypatch.setattr(mod, "discover_conforma_tickets", lambda **kwargs: [])
+        monkeypatch.setattr(mod, "create_violation_ticket", lambda *args, **kwargs: {"error": "denied"})
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
+        result = mod.sync()
+        assert any(action.startswith("create-failed") for action in result["actions"])
+
+    def test_sync_records_extension_without_error_and_prior_without_key(self, monkeypatch, tmp_path):
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
+        monkeypatch.setattr(mod, "prepare_violation_groups", lambda *args: {
+            "rule": "r", "coverage": "not_covered", "uncovered_components": ["a"],
+            "groups": [{"jira_component": "J", "team": None, "konflux_components": ["a"],
+                        "existing": {"key": "K-1", "components": []}, "prior_issues": [{"status": "Closed"}],
+                        "unique_labels": ["label"]}],
+        })
+        monkeypatch.setattr(mod, "_map_jira_components", lambda groups: ["J"])
+        monkeypatch.setattr(mod, "_existing_component_names", lambda key: [])
+        monkeypatch.setattr(mod, "extend_partial_match", lambda *args: {"extended": None})
+        monkeypatch.setattr(mod, "self_heal_labels", lambda *args, **kwargs: [])
+        monkeypatch.setattr(mod, "discover_conforma_tickets", lambda **kwargs: [])
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
+        result = mod.sync()
+        assert result["violations"][0]["groups"][0]["unique_labels"] == ["label"]
+
+    def test_sync_does_not_link_prior_issue_without_key(self, monkeypatch, tmp_path):
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
+        _mock_create_success(monkeypatch)
+        monkeypatch.setattr(mod, "prepare_violation_groups", lambda *args: {
+            "rule": "r", "coverage": "not_covered", "uncovered_components": ["a"],
+            "groups": [{"jira_component": "J", "team": None, "konflux_components": ["a"],
+                        "existing": None, "prior_issues": [{"status": "Closed"}], "unique_labels": ["label"]}],
+        })
+        monkeypatch.setattr(mod, "_map_jira_components", lambda groups: ["J"])
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mod.jira_ops, "link_issues", lambda *args, **kwargs: pytest.fail("no link expected"))
+        result = mod.sync()
+        assert any(action.startswith("created ") for action in result["actions"])
+
+    def test_main_prefill_dispatch_returns_command_result(self, monkeypatch):
+        self = TestMain()
+        self._set_argv(monkeypatch, "prefill-url", "--rule", "r", "--components", "a", "--project-id", "1")
+        monkeypatch.setattr(mod, "cmd_prefill_url", lambda rule, components, project_id: 7)
+        assert mod.main() == 7
+
+    def test_main_returns_zero_for_unhandled_command(self, monkeypatch):
+        monkeypatch.setattr(mod.argparse.ArgumentParser, "parse_args", lambda self: type("Args", (), {"command": "other"})())
+        assert mod.main() == 0

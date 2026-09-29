@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import conforma_constants
 
 
@@ -106,6 +108,38 @@ class TestDiscoveryScope:
         assert "conforma" in conforma_constants.CONFORMA_DISCOVERY_LABELS
         assert "conforma-violation" in conforma_constants.CONFORMA_DISCOVERY_LABELS
         assert "conforma-exception-ai-skill" in conforma_constants.CONFORMA_DISCOVERY_LABELS
+
+
+class TestJiraStatus:
+    @pytest.mark.parametrize("status", [None, "", "   "])
+    def test_missing_status_is_open(self, status):
+        assert conforma_constants.is_open_jira_status(status) is True
+
+    @pytest.mark.parametrize("status", ["done", "CLOSED", " canceled ", "cancelled"])
+    def test_terminal_status_is_closed(self, status):
+        assert conforma_constants.is_open_jira_status(status) is False
+
+    @pytest.mark.parametrize("status", ["To Do", "in progress", "unknown"])
+    def test_non_terminal_status_is_open(self, status):
+        assert conforma_constants.is_open_jira_status(status) is True
+
+
+class TestFixedCsvPath:
+    def test_production_nightly_path(self):
+        assert conforma_constants.fixed_csv_path("prod", "nightly") == (
+            conforma_constants.PRODUCTION_NIGHTLY_CSV_PATH
+        )
+
+    def test_stage_latest_path(self):
+        assert conforma_constants.fixed_csv_path("stage", "latest") == conforma_constants.STAGE_LATEST_CSV_PATH
+
+    @pytest.mark.parametrize(
+        ("environment", "build_type"),
+        [("prod", "latest"), ("stage", "nightly"), ("qa", "latest"), ("prod", "unknown")],
+    )
+    def test_unsupported_selection_raises(self, environment, build_type):
+        with pytest.raises(ValueError, match="Unsupported fixed report selection"):
+            conforma_constants.fixed_csv_path(environment, build_type)
 
 
 class TestBuildLabelDiscoveryJql:

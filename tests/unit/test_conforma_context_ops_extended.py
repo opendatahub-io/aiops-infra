@@ -5,6 +5,7 @@ _atomic_write failure cleanup, and CLI main() branches missed by the base test f
 from __future__ import annotations
 
 import json
+import runpy
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -71,6 +72,18 @@ class TestAtomicWrite:
         assert not target.exists()
         leftovers = [p for p in run_dir.iterdir() if p.suffix == ".tmp"]
         assert leftovers == []
+
+    def test_cleanup_error_does_not_mask_original_failure(self, tmp_path):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        target = run_dir / "context.yaml"
+
+        with (
+            patch.object(ctx.yaml, "dump", side_effect=RuntimeError("simulated yaml failure")),
+            patch.object(ctx.os, "unlink", side_effect=OSError("simulated unlink failure")),
+        ):
+            with pytest.raises(RuntimeError, match="simulated yaml failure"):
+                ctx._atomic_write(target, {"a": 1})
 
 
 class TestMainDirect:
@@ -155,3 +168,34 @@ class TestMainDirect:
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
         with pytest.raises(FileNotFoundError, match="No active conforma run"):
             self._main(["show"], monkeypatch)
+
+    def test_unknown_command_uses_defensive_return(self, monkeypatch):
+        monkeypatch.setattr(
+            ctx.argparse.ArgumentParser,
+            "parse_args",
+            lambda self: type("Args", (), {"command": "unknown", "run_dir": None})(),
+        )
+        monkeypatch.setattr(ctx, "discover_run_dir", lambda explicit: Path("/tmp/run"))
+        assert ctx.main() == 1
+
+    def test_module_entry_point(self, tmp_path, monkeypatch):
+        run_dir = tmp_path / "run"
+        monkeypatch.setattr(sys, "argv", ["conforma_context_ops.py", "--run-dir", str(run_dir), "create"])
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(str(Path(ctx.__file__).resolve()), run_name="__main__")
+        assert exc_info.value.code == 0
+
+
+class TestPathFieldValidation:
+    def test_non_mapping_and_non_string_path_fields_are_ignored(self):
+        data = {
+            "run": {"run_dir": 123},
+            "steps": {"coverage": {"clone_dir": 456}},
+        }
+        assert ctx._expand_path_fields(data) == data
+        assert ctx._contract_path_fields(data) == data
+
+    def test_missing_path_field_parents_are_ignored(self):
+        data = {"run": "not-a-mapping", "steps": {"coverage": "not-a-mapping"}}
+        assert ctx._expand_path_fields(data) == data
+        assert ctx._contract_path_fields(data) == data
