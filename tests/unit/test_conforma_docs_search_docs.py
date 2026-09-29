@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import runpy
+import sys
 import textwrap
 from pathlib import Path
 
@@ -52,6 +55,14 @@ class TestSearch:
     def test_max_results_respected(self):
         results = search_docs.search("policy", max_results=2)
         assert len(results) <= 2
+
+    def test_ignores_documents_without_matches(self, monkeypatch):
+        monkeypatch.setattr(search_docs, "_load_policy_rules", lambda: [{"name": "unrelated"}])
+        monkeypatch.setattr(search_docs, "_load_markdown_docs", lambda: [{"content": "unrelated", "title": "doc", "source": "doc"}])
+        monkeypatch.setattr(search_docs, "_load_yaml_docs", lambda: [{"content": "unrelated", "title": "yaml", "source": "yaml"}])
+        monkeypatch.setattr(search_docs, "_load_skill_docs", lambda: [{"content": "unrelated", "title": "skill", "source": "skill"}])
+
+        assert search_docs.search("match") == []
 
 
 class TestDiscoverConformaDirs:
@@ -151,6 +162,61 @@ class TestStripFrontmatterAndCodeBlocks:
         assert "Final text." in result
 
 
+class TestLoadPolicyRules:
+    def test_loads_list_rules(self, tmp_path, monkeypatch):
+        references = tmp_path / "references"
+        references.mkdir()
+        (references / "conforma-release-policy-rules.yaml").write_text(
+            "- code: list-rule\n  title: List rule\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(search_docs, "_collect_dirs", lambda subdir: [references] if subdir == "references" else [])
+
+        assert search_docs._load_policy_rules() == [{"code": "list-rule", "title": "List rule"}]
+
+    def test_loads_rules_key_from_mapping(self, tmp_path, monkeypatch):
+        references = tmp_path / "references"
+        references.mkdir()
+        (references / "conforma-release-policy-rules.yaml").write_text(
+            "rules:\n  - code: mapped-rule\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(search_docs, "_collect_dirs", lambda subdir: [references] if subdir == "references" else [])
+
+        assert search_docs._load_policy_rules() == [{"code": "mapped-rule"}]
+
+    def test_loads_policies_key_from_mapping(self, tmp_path, monkeypatch):
+        references = tmp_path / "references"
+        references.mkdir()
+        (references / "conforma-release-policy-rules.yaml").write_text(
+            "policies:\n  - name: mapped-policy\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(search_docs, "_collect_dirs", lambda subdir: [references] if subdir == "references" else [])
+
+        assert search_docs._load_policy_rules() == [{"name": "mapped-policy"}]
+
+    def test_ignores_mapping_without_rules_or_policies(self, tmp_path, monkeypatch):
+        references = tmp_path / "references"
+        references.mkdir()
+        (references / "conforma-release-policy-rules.yaml").write_text("metadata: none\n", encoding="utf-8")
+        monkeypatch.setattr(search_docs, "_collect_dirs", lambda subdir: [references] if subdir == "references" else [])
+
+        assert search_docs._load_policy_rules() == []
+
+    def test_ignores_non_mapping_rule_data(self, tmp_path, monkeypatch):
+        references = tmp_path / "references"
+        references.mkdir()
+        (references / "conforma-release-policy-rules.yaml").write_text("just text\n", encoding="utf-8")
+        monkeypatch.setattr(search_docs, "_collect_dirs", lambda subdir: [references] if subdir == "references" else [])
+
+        assert search_docs._load_policy_rules() == []
+
+    def test_returns_empty_when_rule_file_is_absent(self, tmp_path, monkeypatch):
+        references = tmp_path / "references"
+        references.mkdir()
+        monkeypatch.setattr(search_docs, "_collect_dirs", lambda subdir: [references] if subdir == "references" else [])
+
+        assert search_docs._load_policy_rules() == []
+
+
 class TestExtractSnippet:
     def test_extracts_around_match(self):
         content = "x" * 200 + "hermetic build required" + "y" * 200
@@ -191,6 +257,19 @@ class TestLoadYamlDocs:
         if docs:
             assert all(d["source"].endswith(".yaml") or d["source"].endswith(".yml") for d in docs)
 
+    def test_includes_yml_files(self, tmp_path, monkeypatch):
+        references = tmp_path / "references"
+        references.mkdir()
+        yml_file = references / "example.yml"
+        yml_file.write_text("key: value\n", encoding="utf-8")
+        monkeypatch.setattr(search_docs, "_collect_dirs", lambda subdir: [references] if subdir == "references" else [])
+
+        docs = search_docs._load_yaml_docs()
+        assert len(docs) == 1
+        assert docs[0]["source"].endswith("/references/example.yml")
+        assert docs[0]["title"] == "Example"
+        assert docs[0]["content"] == "key: value\n"
+
 
 class TestLoadMarkdownDocs:
     def test_loads_exception_references(self):
@@ -205,6 +284,73 @@ class TestLoadMarkdownDocs:
         for doc in docs:
             parts = doc["source"].split("/")
             assert len(parts) >= 3, f"source should be skill/subdir/file: {doc['source']}"
+
+
+class TestLoadSkillDocsMissingFiles:
+    def test_skips_skill_without_skill_markdown(self, tmp_path, monkeypatch):
+        skill_dir = tmp_path / "conforma-empty"
+        skill_dir.mkdir()
+        monkeypatch.setattr(search_docs, "_discover_conforma_dirs", lambda: [skill_dir])
+
+        assert search_docs._load_skill_docs() == []
+
+
+class TestMain:
+    def test_text_output(self, monkeypatch, capsys):
+        monkeypatch.setattr(search_docs, "search", lambda query, max_results: [
+            {
+                "type": "policy_rule",
+                "code": "rule-code",
+                "description": "description",
+                "snippet": "snippet",
+                "source": "source.yaml",
+                "score": 3,
+            }
+        ])
+        monkeypatch.setattr(search_docs.sys, "argv", ["search_docs.py", "--query", "policy"])
+
+        assert search_docs.main() == 0
+        output = capsys.readouterr().out
+        assert "1 results for: policy" in output
+        assert "rule-code" in output
+        assert "description" in output
+        assert "...snippet..." in output
+
+    def test_text_output_without_optional_fields(self, monkeypatch, capsys):
+        monkeypatch.setattr(search_docs, "search", lambda query, max_results: [
+            {"type": "documentation", "title": "Title", "source": "doc.md", "score": 1}
+        ])
+        monkeypatch.setattr(search_docs.sys, "argv", ["search_docs.py", "--query", "docs", "--max-results", "1"])
+
+        assert search_docs.main() == 0
+        output = capsys.readouterr().out
+        assert "[documentation] Title" in output
+        assert "Source: doc.md" in output
+
+    def test_json_output(self, monkeypatch, capsys):
+        results = [{"type": "documentation", "title": "Title", "source": "doc.md", "score": 1}]
+        monkeypatch.setattr(search_docs, "search", lambda query, max_results: results)
+        monkeypatch.setattr(search_docs.sys, "argv", ["search_docs.py", "--query", "docs", "--format", "json"])
+
+        assert search_docs.main() == 0
+        assert json.loads(capsys.readouterr().out) == results
+
+    def test_no_results_returns_error(self, monkeypatch, capsys):
+        monkeypatch.setattr(search_docs, "search", lambda query, max_results: [])
+        monkeypatch.setattr(search_docs.sys, "argv", ["search_docs.py", "--query", "missing"])
+
+        assert search_docs.main() == 1
+        assert "No results found for: missing" in capsys.readouterr().err
+
+    def test_direct_execution_guard(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", ["search_docs.py", "--query", "missing-query-abc123"])
+
+        try:
+            runpy.run_path(str(_REPO_ROOT / "skills/conforma-docs/scripts/search_docs.py"), run_name="__main__")
+        except SystemExit as error:
+            assert error.code == 1
+
+        assert "No results found for: missing-query-abc123" in capsys.readouterr().err
 
 
 class TestIntegration:
