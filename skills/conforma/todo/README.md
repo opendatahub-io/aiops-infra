@@ -3,7 +3,7 @@
 Suite-level items that span multiple conforma skills. Per-skill items live in
 each skill's own `todo/` directory (e.g. `skills/conforma-analyze/todo/`,
 `skills/conforma-remedy/todo/`). Completed work is archived in
-[done/README.md](../done/README.md) once created. This index contains only
+`done/README.md` once that directory is created. This index contains only
 active and outstanding work.
 
 ## Status at a glance

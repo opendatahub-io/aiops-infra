@@ -1,0 +1,427 @@
+# Conforma Script Coverage Implementation Plan
+
+> **For agentic workers:** Execute this plan phase by phase. Keep the handover section current after every phase. Do not begin implementation until the user approves this reviewed plan. Commit the plan together with the implementation, not in a plan-only commit.
+
+**Goal:** Bring every Python script in the Conforma execution graph to at least 99% line and branch coverage, with every testable function and method executed, including every `_setup_env.py`.
+
+**Architecture:** Extend the existing coverage and test-file hooks instead of creating a second coverage system. Discover skill-local scripts from the filesystem and root scripts through the transitive Conforma import/command graph. Use pytest's normal `test_*.py` discovery, Coverage.py JSON for lines and branches, and a small AST analyzer for callable execution. Raise coverage skill by skill in independently testable phases, preserving behavior through tests and only using small behavior-preserving refactors when needed for isolation.
+
+**Tech Stack:** Python 3.11, pytest, pytest-cov/Coverage.py, Python `ast`, `pathlib`, `pytest` mocks, existing repository hooks and tests.
+
+**Spec:** [Conforma Script Coverage Design](../../docs/superpowers/specs/2026-09-29-conforma-script-coverage-design.md)
+
+## Context and Problem
+
+The repository has 46 Python files in Conforma skill script directories and additional root scripts used by those skills. Existing tests produce an aggregate baseline near 59%, while multiple individual scripts are far below the requested threshold. The current coverage helper uses a hand-maintained target list, excludes `_setup_env.py` from test-file enforcement, checks only line and branch coverage, and has no callable coverage check. The full unit suite also has three broken documentation path references exposed by one pre-existing test.
+
+The work must cover the real Conforma execution graph without creating a static inventory that needs maintenance. It must preserve existing behavior, use deterministic unit tests with external systems mocked, and leave a fresh model enough evidence to resume after interruption.
+
+The diagram below is proposed in this plan.
+
+```mermaid
+flowchart TD
+    A[Discover Conforma skill scripts] --> B[Resolve root script dependencies]
+    B --> C[Derive pytest ownership paths]
+    C --> D[Run full unit suite with Coverage.py branch data]
+    D --> E[Parse JSON lines and branches]
+    D --> F[Analyze AST callables against executed lines]
+    E --> G{Every script >= 99%?}
+    F --> G
+    G -->|no| H[Add or refactor deterministic unit tests]
+    H --> D
+    G -->|yes| I[Check duplicate tests and documentation]
+    I --> J[Independent review and final validation]
+```
+
+## Decisions
+
+- The threshold is 99% per discovered script, not aggregate-only.
+- Include `skills/conforma*/scripts/**/*.py`, including every `_setup_env.py`.
+- Include every root Python script directly used by a Conforma skill, found through transitive Python imports and repository-local command references. Do not maintain a root-script list.
+- Use pytest's established `test_*.py` / `*_test.py` discovery behavior. Keep the repository's existing ownership convention: `scripts/foo.py` maps to `tests/unit/test_foo.py`; `skills/name/scripts/foo.py` maps to `tests/unit/test_name_foo.py`.
+- Require every target to have its derived ownership file, but allow one test file to cover multiple targets.
+- Use Coverage.py JSON for line and branch results. A branch is passed only when the exact covered/total ratio is at least 99%; do not round early.
+- Use `covered_lines / num_statements` for line coverage. Use `covered_branches / num_branches` when `num_branches > 0`; report `not_applicable` when `num_branches == 0`; fail when branch fields are missing or malformed. Compare integer ratios, not rounded display values.
+- Discover functions and methods with the Python abstract syntax tree. Emit callable records containing file, qualified name, kind, definition line, body lines, status, and exclusion reason. Support synchronous/async functions, methods, properties, generators, nested functions, and nested classes. A callable passes when a meaningful line in its own body appears in Coverage.py executed lines; nested-definition lines do not count for the parent. Exclude only bodies consisting of `pass`, `...`, or abstract/protocol stubs, with a recorded reason. Unsupported dynamic definitions fail.
+- Add behavior-preserving refactors only where they isolate logic for deterministic tests. Add regression tests before or with each refactor.
+- Consolidate tests only when equivalent behavior is demonstrable. Preserve distinct inputs, error paths, and assertions; record every consolidation in the handover.
+- Fix the existing path-reference failure before relying on full-suite results.
+- Update `CONTRIBUTING.md` with the 99% per-file requirement. Update relevant `README.md`, `SKILL.md`, or `AGENTS.md` files only when their purpose requires the new rule. Do not add Playwright tests because this is a Python script and unit-test gate.
+- Keep the plan in `.agents/plans/` and commit it with implementation changes. Include the plan path in implementation commit messages.
+
+## Exact Discovery and Ownership Contracts
+
+Implement these rules literally; do not replace them with a hand-maintained
+manifest:
+
+1. Discover regular, non-symlink Python files below every
+   `skills/conforma*/scripts/` directory. Include `_setup_env.py`; exclude
+   only `__init__.py`.
+2. Scan only live `SKILL.md`, `README.md`, `workflows/**/*.md`, and
+   `references/**/*.md` below `skills/conforma*/`. Exclude `todo/`, `done/`,
+   `.agents/plans/`, and historical documents.
+3. Resolve literal repository-local `python3`, `python`, `python -m`, and
+   script-path commands in those documents. Parse discovered Python files and
+   resolve literal local imports, relative imports, module names, and literal
+   script paths passed to subprocess or exec calls. Repeat to a fixed point.
+4. Reject unresolved local literals, dynamic local dispatch, repository-
+   escaping symlinks, and parse failures with source path, line, and expression.
+   Never silently omit a target.
+5. Normalize targets to repository-relative POSIX paths and sort them.
+
+Ownership derivation is deterministic:
+
+- `scripts/foo.py` -> `tests/unit/test_foo.py`;
+- `skills/conforma-name/scripts/foo.py` ->
+  `tests/unit/test_conforma_name_foo.py`;
+- `_setup_env.py` becomes `setup_env` in the owner name;
+- nested path separators become `_` after the skill name;
+- `_extended.py` and similar files are supplementary, not ownership
+  substitutes;
+- duplicate owner paths fail discovery;
+- the owner file must exist and be present in `pytest --collect-only` output.
+
+Phase gates use dynamic path scopes, not target lists. The checker accepts a
+`--scope-prefix` argument and selects discovered targets whose normalized path
+starts with that prefix; the final gate omits the argument and checks all
+targets. Root dependencies use their discovered `scripts/` paths as the
+scope. A scope that selects no targets fails.
+
+For `_setup_env.py`, tests must load each file by absolute path under a unique
+module name, for example `conforma_setup_env_<skill>`, using
+`importlib.util.spec_from_file_location`. Tests must remove the unique module
+from `sys.modules`, restore `sys.path` and environment changes, and redirect
+bootstrap writes to `tmp_path`. They must not rely on importing the shared
+module name `_setup_env`.
+
+## Global Constraints
+
+- Do not add a static target list or static script-to-test mapping.
+- Do not silently skip a discovered script, missing test file, missing report entry, malformed report, or unresolved dependency.
+- Do not lower the threshold or use aggregate coverage to mask an individual failure.
+- Do not use network services, credentials, external repositories, or integration tests to obtain coverage.
+- Do not change externally observable behavior solely to improve coverage.
+- Run the focused tests after each implementation step and the full unit suite after each phase.
+- Preserve unrelated user changes and the three existing checkpoint commits.
+- Never use a coverage pragma unless the checker has a narrow documented reason and a test proving the exclusion.
+
+## Review Focus
+
+- Dynamic discovery must include a newly added skill script without a code change to the checker; test by creating a temporary repository tree.
+- A root helper reached through a Markdown command or transitive import must be included; test both discovery paths.
+- `_setup_env.py` must no longer be silently exempted; test ownership and runtime branches for each copy.
+- One uncovered branch must fail when it makes the ratio fall below 99%; test exact boundary arithmetic without rounded percentages.
+- A callable containing only a docstring or decorator must not be falsely counted as executed; test AST normalization and narrow exclusions.
+- Duplicate tests must not be removed unless inputs and assertions are equivalent; test the consolidation review output or record.
+
+## Phase 1 — Repair Baseline and Build Dynamic Gate
+
+### Phase 1.1 — Repair the blocking path references
+
+**Files:**
+
+- Modify: `skills/conforma-remedy/todo/README.md`
+- Modify: `skills/conforma/TODO.md`
+- Modify: `skills/conforma/todo/README.md`
+- Test: `tests/unit/test_path_references.py`
+
+**Steps:**
+
+- [x] Inspect each reported link and resolve it to the current repository location; do not add an allowlist entry for a live broken link.
+- [x] Update only the broken relative links, preserving the document meaning.
+- [x] Run `pytest tests/unit/test_path_references.py -q` and expect it to pass.
+- [x] Run `git diff --check`.
+
+**Definition of Done:** The path-reference test passes and no unrelated documentation is changed.
+
+### Phase 1.1 Handover
+
+- Status: complete
+- Files changed: `skills/conforma-remedy/todo/README.md`, `skills/conforma/TODO.md`, `skills/conforma/todo/README.md`
+- Focused tests: `pytest tests/unit/test_path_references.py -q` — 30 passed
+- Full unit suite: not run in this step
+- Dynamic coverage gate: not yet implemented
+- Resolution: replaced two future-directory links with literal paths and corrected the resolution-report link to the existing `conforma-analyze/done` record
+- Exact next command: `pytest tests/unit/test_check_script_coverage.py tests/unit/test_check_test_coverage.py tests/unit/test_path_references.py -q`
+- Notes for a fresh worker: the path-reference baseline is green; continue Phase 1.2 and Phase 1.4.
+
+### Phase 1.2 — Generalize test-file ownership discovery
+
+**Files:**
+
+- Modify: `tests/check_test_coverage.py`
+- Modify: `tests/.test-ignore-list` only if an existing non-Conforma exception is affected
+- Test: `tests/unit/test_check_test_coverage.py` (create if absent)
+
+**Steps:**
+
+- [x] Preserve pytest-compatible `test_*.py` / `*_test.py` discovery; retain the repository's derived ownership naming for diagnostics.
+- [x] Remove `_setup_env.py` from the unconditional skip set. A Conforma `_setup_env.py` is checkable; only `__init__.py` and non-target infrastructure files may remain excluded by a narrow documented rule.
+- [x] Implement the exact ownership derivation from the contract above, including root scripts, skill names, nested paths, `_setup_env.py`, collision detection, and POSIX normalization.
+- [x] Add dynamic filesystem discovery for `skills/conforma*/scripts/**/*.py`; accept root script paths only from the graph resolver, never from a static list.
+- [x] Make missing derived ownership files fail with deterministic, sorted output and run `pytest --collect-only` to verify the owner is collected.
+- [x] Add tests for skill-local scripts, `_setup_env.py`, root scripts, nested scripts, path normalization, duplicate ownership paths, collection absence, and non-target files.
+- [x] Run `pytest tests/unit/test_check_test_coverage.py -q`.
+
+**Definition of Done:** The checker has no hardcoded Conforma target list, reports every missing ownership file, and directly tests `_setup_env.py` ownership.
+
+### Phase 1.3 — Implement dynamic Conforma target and dependency discovery
+
+**Files:**
+
+- Modify: `tests/check_script_coverage.py`
+- Modify: `tests/check_test_coverage.py` if shared discovery is extracted there
+- Test: `tests/unit/test_check_script_coverage.py`
+- Test: `tests/unit/test_check_test_coverage.py`
+
+**Steps:**
+
+- [x] Scan only live `SKILL.md`, `README.md`, `workflows/**/*.md`, and `references/**/*.md`; exclude `todo/`, `done/`, `.agents/plans/`, and historical documents.
+- [x] Resolve literal `python3`, `python`, `python -m`, and script-path commands in Markdown. Resolve literal local imports, relative imports, module names, and subprocess/exec script paths in Python.
+- [x] Traverse the graph to a fixed point. Reject unresolved local literals, dynamic local dispatch, repository-escaping symlinks, and parse failures with source path, line, and expression.
+- [x] Normalize every target to a repository-relative POSIX path and sort it before reporting.
+- [x] Add tests using temporary directory trees for every discovery rule, including imports, transitive imports, Markdown commands, historical-document exclusion, dynamic dispatch failure, symlinks, parse failure, and stable ordering.
+- [x] Run the focused discovery tests.
+
+**Definition of Done:** Adding a new Conforma skill script or reachable root helper changes the discovered target set automatically, without editing a manifest.
+
+### Phase 1.4 — Add AST callable analysis and 99% gate
+
+**Files:**
+
+- Modify: `tests/check_script_coverage.py`
+- Modify: `pyproject.toml` only if the existing Coverage.py configuration cannot report discovered files
+- Test: `tests/unit/test_check_script_coverage.py`
+
+**Steps:**
+
+- [x] Parse each target with `ast` and collect records for module, class, method, property, generator, nested-function, nested-class, and async-function definitions with the exact schema in the contract.
+- [x] Identify meaningful executable body lines after removing decorators and a leading docstring. Do not count nested-definition lines toward a parent callable.
+- [x] Mark only `pass`, `...`, and abstract/protocol stubs as exclusions, record the reason, and fail unsupported dynamic definitions.
+- [x] Read Coverage.py JSON `summary`, `executed_lines`, and exact target paths. Calculate line and branch ratios from integer counts; use `not_applicable` only for `num_branches == 0` and fail missing/malformed fields.
+- [x] Canonicalize report paths exactly to repository-relative POSIX paths; do not suffix-match files.
+- [x] Fail for missing test ownership/collection, missing coverage entries, malformed JSON, missing callable data, and unresolved discovery errors.
+- [x] Preserve a machine-readable result structure and a concise deterministic display report.
+- [x] Test 99.0% pass, 98.99% fail, zero-branch `not_applicable`, missing branch fields, malformed reports, exact path matching, callable boundaries, nested methods, docstrings, decorators, abstract methods, unsupported definitions, and stable output.
+- [x] Run `pytest tests/unit/test_check_script_coverage.py -q`.
+
+**Definition of Done:** The gate dynamically discovers targets and enforces per-script line, branch, and callable requirements with no static Conforma list.
+
+### Phase 1.5 — Validate Phase 1 and hand over
+
+**Steps:**
+
+- [x] Run the repaired path-reference test and all Phase 1 focused tests.
+- [x] Run the full unit suite; record pass, skip, and failure counts.
+- [x] Run the dynamic discovery and ownership gate at `--min 99.0`; record every failing target and its missing ownership file.
+- [x] Add a `Phase 1 Handover` section below with files changed, commit identifier, tests, coverage output, unresolved issues, and exact next command.
+- [ ] Commit Phase 1 with a message containing `.agents/plans/2026-09-29-conforma-script-coverage.md`.
+
+**Definition of Done:** The dynamic gate is operational, baseline failures are explicit, and a fresh worker can start Phase 2 from the handover.
+
+### Phase 1 Handover
+
+- Status: ready to commit; the implementation gate is operational and target ownership is intentionally incomplete
+- Commits: none yet; commit the plan and implementation together as instructed
+- Files changed: revised design and plan, three path-reference documents, `tests/check_script_coverage.py`, `tests/check_test_coverage.py`, and their unit tests
+- Discovered target count: 79
+- Focused tests: `pytest tests/unit/test_check_script_coverage.py tests/unit/test_check_test_coverage.py tests/unit/test_path_references.py -q` — 41 passed
+- Full unit suite: `pytest tests/unit -q` — 2926 passed, 5 skipped
+- Dynamic discovery: `python3 tests/check_script_coverage.py --discover-only` — 79 targets, no discovery errors
+- Ownership gate: `python3 tests/check_test_coverage.py --all-conforma` — expected failure; 19 target files still need canonical owner tests
+- Coverage gate: not run because ownership is intentionally incomplete; Phase 2 adds the missing owner tests
+- Callable exclusions: only structurally empty/stub bodies are excluded by the current analyzer
+- Duplicate tests reviewed/consolidated: none yet
+- Refactors and behavior evidence: no production refactor in Phase 1
+- Exact next command: begin Phase 2.1 by adding unique-loader tests for each discovered `_setup_env.py`
+- Notes for a fresh worker: the hook reports missing owner files deterministically; do not add an ignore-list exception for Conforma targets
+
+## Phase 2 — Shared Runtime and Setup Scripts
+
+### Phase 2.1 — Cover `_setup_env.py` copies
+
+**Files:**
+
+- Modify: each discovered `skills/conforma*/scripts/_setup_env.py` only when behavior-preserving isolation is required
+- Create or modify: each derived `tests/unit/test_<skill>_setup_env.py`
+
+**Steps:**
+
+- [ ] Use temporary repository roots and patched environment variables to test repository-root discovery, fallback paths, and invalid locations.
+- [ ] Load each setup file by absolute path under a unique module name with `importlib.util.spec_from_file_location`; remove it from `sys.modules` after each case and restore `sys.path` and environment mutations.
+- [ ] Test dependency-already-importable, `uv` available, pip fallback, cached-install, and dependency-install failure paths without installing packages.
+- [ ] Test `sys.path` insertion, idempotence, import-time behavior, and failure reporting.
+- [ ] Redirect all bootstrap writes to `tmp_path`; prove that the real runtime directory is not modified.
+- [ ] Refactor duplicated setup logic only if a test first pins the current behavior; keep each copy independently attributable.
+- [ ] Run every setup test and the dynamic gate for the touched files.
+
+### Phase 2.2 — Cover reachable root runtime scripts
+
+**Files:**
+
+- Modify or refactor only dynamically discovered root scripts used by Conforma
+- Create or modify their derived `tests/unit/test_<script>.py` files
+
+**Steps:**
+
+- [ ] Work from the Phase 1 generated target output; do not create a manual list.
+- [ ] Add deterministic tests for normal, empty, malformed, subprocess, permission, environment, CLI, and serialization paths.
+- [ ] Mock subprocess and external clients at the boundary.
+- [ ] Run focused tests and the per-target 99% gate after each script group.
+
+### Phase 2.3 — Validate and hand over
+
+- [ ] Run all Phase 2 tests, the full unit suite, and the dynamic gate.
+- [ ] Review duplicate setup/runtime tests and consolidate only demonstrably equivalent cases.
+- [ ] Record commits, tests, coverage table, refactors, duplicate decisions, failures, and next command in `Phase 2 Handover`.
+
+## Phase 3 — `conforma-analyze`
+
+### Phase 3.1 — Close coverage gaps
+
+**Files:** dynamically discovered scripts and their derived unit tests under `skills/conforma-analyze/scripts/` and `tests/unit/`.
+
+**Steps:**
+
+- [ ] Start from the gate's missing-line, missing-branch, and missing-callable report.
+- [ ] Extend existing tests before creating new files.
+- [ ] Cover parser formats, empty and malformed reports, history boundaries, coverage fallbacks, renderer branches, CLI failures, filesystem failures, and external command failures.
+- [ ] Use behavior-preserving extraction for mixed I/O/business logic only after adding regression tests.
+- [ ] Run focused tests and the dynamic gate after each script group.
+
+### Phase 3.2 — Validate and hand over
+
+- [ ] Run all `conforma-analyze` tests, the full unit suite, and the dynamic gate.
+- [ ] Record exact per-script results, refactors, duplicate-test decisions, and next command in `Phase 3 Handover`.
+
+## Phase 4 — `conforma-exception`
+
+### Phase 4.1 — Close coverage gaps
+
+**Files:** dynamically discovered scripts and their derived unit tests under `skills/conforma-exception/scripts/` and `tests/unit/`.
+
+**Steps:**
+
+- [ ] Cover validation, policy editing, scanner outcomes, Jira/GitLab client success and failure, report generation, CLI dispatch, and permission/authentication failures using mocks.
+- [ ] Test all exception lifecycle branches without creating external tickets or Merge Requests.
+- [ ] Refactor oversized functions into behavior-preserving units where this is required to reach 99% branch coverage.
+- [ ] Run focused tests and the dynamic gate after each script group.
+
+### Phase 4.2 — Validate and hand over
+
+- [ ] Run all `conforma-exception` tests, the full unit suite, and the dynamic gate.
+- [ ] Record exact results and duplicate-test decisions in `Phase 4 Handover`.
+
+## Phase 5 — Remaining Conforma Skills
+
+### Phase 5.1 — Cover docs, feedback, release readiness, remedy, report fetch, and tooling health
+
+**Files:** dynamically discovered scripts and derived unit tests for:
+
+- `conforma-docs`
+- `conforma-feedback`
+- `conforma-release-readiness`
+- `conforma-remedy`
+- `conforma-report-fetch`
+- `conforma-tooling-health`
+
+**Steps:**
+
+- [ ] Process one skill at a time using the gate's current failure report.
+- [ ] Cover success, empty, malformed, CLI, filesystem, subprocess, and external-service failure paths with deterministic mocks.
+- [ ] Preserve no-network unit-test behavior.
+- [ ] Run focused tests and the dynamic gate after each skill.
+
+### Phase 5.2 — Validate and hand over
+
+- [ ] Run all remaining-skill tests, the full unit suite, and the dynamic gate.
+- [ ] Record results and remaining failures in `Phase 5 Handover`.
+
+## Phase 6 — Documentation, Duplicate Cleanup, and Final Enforcement
+
+### Phase 6.1 — Consolidate demonstrably duplicate tests
+
+**Files:** only test files identified by comparison of inputs, mocks, exercised branches, and assertions.
+
+**Steps:**
+
+- [ ] Generate a candidate duplicate report from test names, normalized source, and coverage context; treat it as a review aid, not an automatic deletion authority.
+- [ ] For each candidate, prove equivalent behavior and assertions before consolidation.
+- [ ] Remove only the redundant test and retain the test that has clearer ownership or broader diagnostic value.
+- [ ] Run the affected tests and confirm no target loses callable, line, or branch coverage.
+
+### Phase 6.2 — Update documentation and CI enforcement
+
+**Files:**
+
+- Modify: `CONTRIBUTING.md`
+- Modify only where relevant: Conforma `README.md`, `SKILL.md`, or `AGENTS.md` files
+- Modify: `.pre-commit-config.yaml`
+- Modify: `.github/workflows/scripts-test.yaml`
+- Modify: `.github/workflows/skills-test.yaml`
+- Test: documentation/contract tests where existing repository checks cover these files
+
+**Steps:**
+
+- [ ] Document that every Conforma target file must have at least 99% line and branch coverage and executed callable bodies.
+- [ ] Document the standard pytest test-file convention and the dynamic ownership diagnostic.
+- [ ] Document that `_setup_env.py` files are covered and tested.
+- [ ] Make pre-commit invoke the dynamic gate without a static target list and rename its current greater-than-97% description to the exact per-file 99% line/branch/callable contract.
+- [ ] Make `scripts-test.yaml` and `skills-test.yaml` run the same dynamic gate after their unit tests, with the exact command and structured failure output documented in `CONTRIBUTING.md`.
+- [ ] Run workflow-determinism, path-reference, test-file, lint, and coverage checks.
+
+### Phase 6.3 — Final validation and independent review
+
+**Steps:**
+
+- [ ] Run the complete unit suite and record the final result.
+- [ ] Run the dynamic 99% per-script line, branch, and callable gate.
+- [ ] Confirm no target is missing from discovery, ownership, coverage output, or handover records.
+- [ ] Run `git diff --check` and inspect the complete diff for unrelated changes.
+- [ ] Ask a fresh-context reviewer to inspect the final changes and all handover sections. Address every Critical or Important finding.
+- [ ] Add `Phase 6 Handover` with final commits, tests, coverage report, documentation updates, duplicate consolidations, reviewer findings, and any explicitly accepted limitations.
+
+## Handover Template
+
+Each phase must append a section in this format:
+
+```markdown
+## Phase N Handover
+
+- Status: complete | blocked
+- Commits:
+- Files changed:
+- Focused tests:
+- Full unit suite:
+- Dynamic coverage gate:
+- Per-script failures remaining:
+- Discovered target count and ownership paths:
+- Callable exclusions and reasons:
+- Duplicate tests reviewed/consolidated:
+- Refactors and behavior evidence:
+- Exact commands and tool versions:
+- Reviewer feedback:
+- Exact next command:
+- Notes for a fresh worker:
+```
+
+## Plan Self-Review
+
+- The plan contains no static Conforma target list; all target sets are filesystem or execution-graph discoveries.
+- The plan covers lines, branches, callable execution, ownership files, `_setup_env.py`, root dependencies, duplicate tests, documentation, handovers, and independent review.
+- Every phase ends with focused tests, the full unit suite, and the dynamic gate.
+- The existing path-reference failure is addressed before full-suite evidence is used.
+- No Playwright work is included because no browser-facing behavior is in scope.
+
+## Independent Fresh-Context Review Amendment
+
+The first fresh-context review found the earlier draft not ready for a small
+model because discovery, ownership, `_setup_env.py` loading, zero-branch
+semantics, callable records, scoped gates, and CI commands were underspecified.
+This revision addresses those findings by adding exact discovery and ownership
+algorithms, unique setup-module loading, `not_applicable` zero-branch status,
+an explicit callable schema, `--scope-prefix` phase gates, exact workflow file
+changes, and required handover fields. The reviewer also identified the
+contradiction between repairing the path-reference failure and calling that
+repair out of scope; this plan now explicitly treats the repair as Phase 1.1
+scope.

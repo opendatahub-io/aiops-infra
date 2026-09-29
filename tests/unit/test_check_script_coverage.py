@@ -1,4 +1,4 @@
-"""Tests for tests/check_script_coverage.py (pure functions only — no subprocess)."""
+"""Unit tests for the dynamic Conforma coverage gate."""
 
 from __future__ import annotations
 
@@ -6,107 +6,100 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import check_script_coverage as hook
+import check_script_coverage as gate
 
 
-def _report(*entries: tuple[str, float]) -> dict:
-    """Build a synthetic coverage JSON report from (path, pct) pairs.
-
-    Usage: _report(("scripts/a.py", 99.0), ("scripts/b.py", 50.0))
-    """
-    files = {}
-    for path, pct in entries:
-        files[path] = {
-            "summary": {
-                "percent_covered": pct,
-                "covered_lines": int(round(pct / 100.0 * 100)),
-                "num_statements": 100,
-                "covered_branches": 100,
-                "num_branches": 100,
-            }
-        }
-    return {"files": files}
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
-class TestFindFileInReport:
-    def test_finds_by_suffix(self):
-        report = _report(("scripts/jira_ops.py", 99.0))
-        match = hook.find_file_in_report(report, "scripts/jira_ops.py")
-        assert match is not None
-        assert match[0] == "scripts/jira_ops.py"
-
-    def test_not_found(self):
-        report = _report(("scripts/jira_ops.py", 99.0))
-        assert hook.find_file_in_report(report, "scripts/nope.py") is None
-
-    def test_matches_on_suffix_for_nested(self):
-        report = _report(("some/deep/path/target_script.py", 50.0))
-        assert hook.find_file_in_report(report, "target_script.py") is not None
+def _report(path: str, *, covered: int = 100, statements: int = 100, covered_branches: int = 100, branches: int = 100) -> dict:
+    return {"files": {path: {"summary": {"covered_lines": covered, "num_statements": statements, "covered_branches": covered_branches, "num_branches": branches}, "executed_lines": list(range(1, covered + 1))}}}
 
 
-class TestCoveragePct:
-    def test_returns_float(self):
-        entry = {"summary": {"percent_covered": 98.5}}
-        assert hook.coverage_pct(entry) == 98.5
-
-    def test_none_when_absent(self):
-        assert hook.coverage_pct({"summary": {}}) is None
+def test_expected_owner_paths_cover_root_skill_setup_and_nested_files(tmp_path):
+    assert gate.expected_test_file("scripts/example.py", tmp_path) == tmp_path / "tests/unit/test_example.py"
+    assert gate.expected_test_file("skills/conforma-demo/scripts/_setup_env.py", tmp_path) == tmp_path / "tests/unit/test_conforma_demo_setup_env.py"
+    assert gate.expected_test_file("skills/conforma-demo/scripts/nested/tool.py", tmp_path) == tmp_path / "tests/unit/test_conforma_demo_nested_tool.py"
 
 
-class TestCheckTargets:
-    def test_pass_above_threshold(self):
-        report = _report(("scripts/jira_ops.py", 98.0))
-        results = hook.check_targets(report, ["scripts/jira_ops.py"], 97.0)
-        assert results[0]["status"] == "PASS"
-        assert results[0]["pct"] == 98.0
+def test_discover_targets_finds_skill_scripts_and_transitive_root_imports(tmp_path):
+    _write(tmp_path / "skills/conforma-demo/SKILL.md", "run `scripts/entry.py`\n")
+    _write(tmp_path / "skills/conforma-demo/scripts/entry.py", "import helper\n")
+    _write(tmp_path / "scripts/helper.py", "VALUE = 1\n")
+    _write(tmp_path / "skills/conforma-demo/scripts/_setup_env.py", "VALUE = 2\n")
 
-    def test_fail_below_threshold(self):
-        report = _report(("scripts/jira_ops.py", 90.0))
-        results = hook.check_targets(report, ["scripts/jira_ops.py"], 97.0)
-        assert results[0]["status"] == "FAIL"
+    targets, errors = gate.discover_targets(tmp_path)
 
-    def test_missing_target_fails(self):
-        report = _report(("scripts/other.py", 99.0))
-        results = hook.check_targets(report, ["scripts/missing.py"], 97.0)
-        assert results[0]["status"] == "FAIL"
-
-    def test_missing_branch_data_fails(self):
-        report = {
-            "files": {"scripts/empty.py": {"summary": {"covered_lines": 100, "num_statements": 100}}}
-        }
-        results = hook.check_targets(report, ["scripts/empty.py"], 97.0)
-        assert results[0]["status"] == "FAIL"
-
-    def test_boundary_97_is_pass(self):
-        report = _report(("scripts/jira_ops.py", 97.0))
-        results = hook.check_targets(report, ["scripts/jira_ops.py"], 97.0)
-        assert results[0]["status"] == "PASS"
-
-    def test_multiple_targets_mixed(self):
-        report = _report(("scripts/a.py", 99.0), ("scripts/b.py", 50.0))
-        results = hook.check_targets(report, ["scripts/a.py", "scripts/b.py", "scripts/c.py"], 97.0)
-        assert [r["status"] for r in results] == ["PASS", "FAIL", "FAIL"]
+    assert errors == []
+    assert [path.relative_to(tmp_path).as_posix() for path in targets] == [
+        "scripts/helper.py",
+        "skills/conforma-demo/scripts/_setup_env.py",
+        "skills/conforma-demo/scripts/entry.py",
+    ]
 
 
-class TestFormatReport:
-    def test_includes_all_statuses(self):
-        results = [
-            {"target": "scripts/a.py", "status": "PASS", "pct": 99.0, "covered": 99, "total": 100},
-            {"target": "scripts/b.py", "status": "FAIL", "pct": 50.0, "covered": 50, "total": 100},
-            {"target": "scripts/c.py", "status": "FAIL", "pct": None, "branch_pct": None, "covered": 0, "total": 0},
-        ]
-        text = hook.format_report(results, 97.0)
-        assert "scripts/a.py" in text
-        assert "PASS" in text
-        assert "FAIL" in text
-        assert "skip" in text
+def test_discovery_ignores_historical_documents_and_reports_missing_literal_scripts(tmp_path):
+    _write(tmp_path / "skills/conforma-demo/SKILL.md", "run scripts/missing.py\n")
+    _write(tmp_path / "skills/conforma-demo/todo/old.md", "run scripts/ignored.py\n")
+    _write(tmp_path / "skills/conforma-demo/scripts/entry.py", "VALUE = 1\n")
 
-    def test_threshold_shown(self):
-        text = hook.format_report([], 95.5)
-        assert "95.5" in text
+    targets, errors = gate.discover_targets(tmp_path)
+
+    assert [path.relative_to(tmp_path).as_posix() for path in targets] == ["skills/conforma-demo/scripts/entry.py"]
+    assert errors[0].expression == "scripts/missing.py"
 
 
-class TestPlanCoverageTargets:
-    def test_manifest_lists_shared_exception_workflow_scripts(self):
-        assert "scripts/conforma_policy_ops.py" in hook.PLAN_COVERAGE_TARGETS
-        assert "skills/conforma-exception/scripts/exception_policy_file_ops.py" in hook.PLAN_COVERAGE_TARGETS
+def test_callable_records_exclude_docstrings_and_record_nested_callables(tmp_path):
+    source = tmp_path / "skills/conforma-demo/scripts/example.py"
+    _write(source, 'class Worker:\n    """Docs."""\n    @property\n    def value(self):\n        return 1\n\ndef outer():\n    def inner():\n        return 2\n    return inner()\n')
+
+    records = gate.callable_records(source, tmp_path)
+
+    assert [(record.qualified_name, record.kind) for record in records] == [
+        ("Worker.value", "method"),
+        ("outer", "function"),
+        ("outer.inner", "function"),
+    ]
+    assert records[0].body_lines == (5,)
+    assert records[2].body_lines == (9,)
+
+
+def test_callable_records_mark_empty_and_stub_bodies(tmp_path):
+    source = tmp_path / "example.py"
+    _write(source, "def empty():\n    pass\n\ndef stub():\n    ...\n")
+
+    records = gate.callable_records(source, tmp_path)
+
+    assert [record.exclusion_reason for record in records] == ["structurally_empty_or_stub", "structurally_empty_or_stub"]
+
+
+def test_check_targets_uses_exact_paths_and_zero_branch_not_applicable(tmp_path):
+    owner = tmp_path / "tests/unit/test_example.py"
+    _write(owner, "def test_example(): pass\n")
+    _write(tmp_path / "scripts/example.py", "VALUE = 1\n")
+    report = _report("/different/repository/scripts/example.py", branches=0, covered_branches=0)
+
+    result = gate.check_targets(report, ["scripts/example.py"], 99.0, tmp_path)[0]
+
+    assert result["status"] == "FAIL"
+    assert result["error"] == "missing_coverage_entry"
+    report = _report("scripts/example.py", branches=0, covered_branches=0)
+    result = gate.check_targets(report, ["scripts/example.py"], 99.0, tmp_path)[0]
+    assert result["status"] == "PASS"
+    assert result["branch_status"] == "not_applicable"
+
+
+def test_check_targets_applies_exact_threshold_without_rounding(tmp_path):
+    _write(tmp_path / "tests/unit/test_example.py", "def test_example(): pass\n")
+    _write(tmp_path / "scripts/example.py", "VALUE = 1\n")
+    result = gate.check_targets(_report("scripts/example.py", covered=9899, statements=10000), ["scripts/example.py"], 99.0, tmp_path)[0]
+    assert result["status"] == "FAIL"
+    result = gate.check_targets(_report("scripts/example.py", covered=99, statements=100, branches=0, covered_branches=0), ["scripts/example.py"], 99.0, tmp_path)[0]
+    assert result["status"] == "PASS"
+
+
+def test_format_report_is_deterministic():
+    text = gate.format_report([{"target": "scripts/example.py", "line_pct": 99.0, "branch_pct": None, "branch_status": "not_applicable", "status": "PASS"}], 99.0)
+    assert "scripts/example.py: line=99.00% branch=not_applicable PASS" in text

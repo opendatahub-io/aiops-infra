@@ -1,6 +1,6 @@
 # Outstanding work — conforma-remedy
 
-Completed work is archived in [done/README.md](../done/README.md) once created. This
+Completed work is archived in `done/README.md` once that directory is created. This
 index contains only active and outstanding work.
 
 ## Status at a glance

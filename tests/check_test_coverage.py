@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = REPO_ROOT / "tests" / "unit"
 IGNORE_LIST_PATH = Path(__file__).resolve().parent / ".test-ignore-list"
 
-SKIP_FILENAMES = {"__init__.py", "_setup_env.py", "conftest.py"}
+SKIP_FILENAMES = {"__init__.py", "conftest.py"}
 
 
 def _load_ignore_list() -> set[str]:
@@ -46,19 +46,21 @@ def _expected_test_file(script_path: str) -> str:
     parts = Path(script_path).parts
 
     if parts[0] == "scripts":
-        return f"test_{parts[-1]}"
+        return f"test_{Path(parts[-1]).stem.lstrip('_')}.py"
 
     if parts[0] == "skills" and "scripts" in parts:
         skill_name = parts[1].replace("-", "_")
-        script_name = parts[-1]
-        return f"test_{skill_name}_{script_name}"
+        scripts_index = parts.index("scripts")
+        script_name = "_".join(Path(part).stem.lstrip("_") for part in parts[scripts_index + 1 :])
+        return f"test_{skill_name}_{script_name}.py"
 
     if parts[0] == ".claude" and parts[1] == "skills" and "scripts" in parts:
         skill_name = parts[2].replace("-", "_")
-        script_name = parts[-1]
-        return f"test_{skill_name}_{script_name}"
+        scripts_index = parts.index("scripts")
+        script_name = "_".join(Path(part).stem.lstrip("_") for part in parts[scripts_index + 1 :])
+        return f"test_{skill_name}_{script_name}.py"
 
-    return f"test_{parts[-1]}"
+    return f"test_{Path(parts[-1]).stem.lstrip('_')}.py"
 
 
 def _is_checkable(path: str) -> bool:
@@ -81,13 +83,25 @@ def _is_checkable(path: str) -> bool:
 
 
 def main() -> int:
-    if len(sys.argv) < 2:
+    requested = sys.argv[1:]
+    if "--all-conforma" in requested:
+        requested.remove("--all-conforma")
+        sys.path.insert(0, str(REPO_ROOT / "tests"))
+        from check_script_coverage import discover_targets
+
+        discovered, errors = discover_targets(REPO_ROOT)
+        if errors:
+            for error in errors:
+                print(f"ERROR: discovery failed: {error.source}:{error.line}: {error.expression}: {error.message}", file=sys.stderr)
+            return 1
+        requested.extend(str(path.relative_to(REPO_ROOT)) for path in discovered)
+    if not requested:
         return 0
 
     ignore_list = _load_ignore_list()
     failures: list[tuple[str, str]] = []
 
-    for filepath in sys.argv[1:]:
+    for filepath in sorted(set(requested)):
         rel_path = str(Path(filepath).relative_to(REPO_ROOT)) if Path(filepath).is_absolute() else filepath
 
         if not _is_checkable(rel_path):
