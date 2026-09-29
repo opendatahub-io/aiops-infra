@@ -247,5 +247,5 @@ aiops-infra/
   tests/                      # Unit + integration tests
   .github/workflows/          # CI: lint + test workflows
   pyproject.toml              # Project metadata, deps, tool config
-  .pre-commit-config.yaml     # Ruff + pytest + test coverage check
+  .githooks/pre-commit        # Classical Git commit checks and full test suite
 ```

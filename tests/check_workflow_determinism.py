@@ -9,7 +9,7 @@ permission prompt churn.
 
 Auto-discovers workflow .md files via ``git ls-files``.
 
-Usage (as pre-commit hook — see .pre-commit-config.yaml):
+Usage (as the classical Git hook — see .githooks/pre-commit):
     python tests/check_workflow_determinism.py
 
 The same logic is exercised by tests/unit/test_check_workflow_determinism.py.

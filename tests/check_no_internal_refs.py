@@ -8,7 +8,7 @@ domains, and similar infrastructure details.
 Legitimate references to these services must use environment variables
 (e.g. $GITLAB_HOST) or the ~/.conforma/.env mechanism — never hardcoded values.
 
-Usage (as pre-commit hook — see .pre-commit-config.yaml):
+Usage (as the classical Git hook — see .githooks/pre-commit):
     python tests/check_no_internal_refs.py
 
 Manual run (scan all tracked files):

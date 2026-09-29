@@ -9,7 +9,7 @@ git clone https://github.com/opendatahub-io/aiops-infra.git
 cd aiops-infra
 
 uv sync --group dev        # or: pip install -e ".[dev]"
-pre-commit install
+git config core.hooksPath .githooks
 ```
 
 ## Infrastructure Configuration

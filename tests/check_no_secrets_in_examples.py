@@ -4,7 +4,7 @@
 Checks ~/.conforma/.env.example for values that look like real tokens, passwords,
 or infrastructure details rather than empty placeholders.
 
-Usage (as pre-commit hook — see .pre-commit-config.yaml):
+Usage (as the classical Git hook — see .githooks/pre-commit):
     python tests/check_no_secrets_in_examples.py
 
 Exit codes:

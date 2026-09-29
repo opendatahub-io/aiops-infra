@@ -8,3 +8,30 @@ cd "$REPO_ROOT"
 
 echo "Running the complete default test suite before commit..."
 python3 -m pytest
+
+mapfile -t staged_files < <(git diff --cached --name-only --diff-filter=ACMR)
+python_files=()
+for file in "${staged_files[@]}"; do
+    if [[ "$file" == *.py ]]; then
+        python_files+=("$file")
+    fi
+done
+
+if ((${#python_files[@]} > 0)); then
+    echo "Checking staged Python files with Ruff..."
+    ruff check "${python_files[@]}"
+    ruff format --check "${python_files[@]}"
+fi
+
+echo "Checking staged script ownership..."
+if ((${#python_files[@]} > 0)); then
+    python3 tests/check_test_coverage.py "${python_files[@]}"
+fi
+
+echo "Running repository and Conforma safeguards..."
+python3 tests/check_no_internal_refs.py
+python3 tests/check_no_secrets_in_examples.py
+python3 tests/check_no_dotwork_paths.py
+python3 tests/check_path_references.py
+python3 tests/check_workflow_determinism.py
+python3 tests/check_script_coverage.py

@@ -26,9 +26,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for how to write scripts, add tests, str
   before every commit. This uses the repository configuration in
   `pyproject.toml`; tests explicitly marked `integration` remain excluded from
   the default local suite.
-- `.pre-commit-config.yaml` is retained as an optional configuration for the
-  separate `pre-commit` tool. It is not required for the repository-managed
-  classical hook.
+- The classical hook also runs staged-file Ruff checks, test ownership checks,
+  repository safety checks, Conforma workflow checks, and the dynamic
+  per-script coverage gate.
 
 ## Plans
 

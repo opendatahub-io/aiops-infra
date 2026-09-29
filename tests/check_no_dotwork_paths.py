@@ -5,7 +5,7 @@ All conforma runtime state (secrets, runs, clones, binaries) lives in
 ~/.conforma/, not in .work/ relative to the repo root.  This scanner
 catches regressions after the migration.
 
-Usage (as pre-commit hook — see .pre-commit-config.yaml):
+Usage (as the classical Git hook — see .githooks/pre-commit):
     python tests/check_no_dotwork_paths.py
 
 The same scan is exercised by tests/unit/test_no_dotwork_paths.py in pytest.
@@ -27,7 +27,6 @@ EXCLUDE_PATHS: set[str] = {
     ".venv",
     "tests/check_no_dotwork_paths.py",
     "tests/unit/test_no_dotwork_paths.py",
-    ".pre-commit-config.yaml",
 }
 
 EXCLUDE_GLOBS: list[str] = [

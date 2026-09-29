@@ -15,7 +15,7 @@ Both categories auto-discover references via regex — no hardcoded file list.
 An allowlist at ``tests/.path-reference-allowlist`` suppresses false positives
 for runtime-generated files that are legitimately absent from git.
 
-Usage (as pre-commit hook — see .pre-commit-config.yaml):
+Usage (as the classical Git hook — see .githooks/pre-commit):
     python tests/check_path_references.py
 
 The same scan is exercised by tests/unit/test_path_references.py in pytest.

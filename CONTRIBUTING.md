@@ -22,10 +22,6 @@ test suite (`python3 -m pytest`) before every commit. The hook is versioned in
 the repository, but Git does not activate repository hooks automatically after
 clone; run the `git config` command above once in each clone.
 
-The repository also retains `.pre-commit-config.yaml` for contributors who
-intentionally use the separate `pre-commit` tool. It is optional and is not
-required to install or run the classical Git hook.
-
 ## Where to Put Code
 
 ### Decision tree
@@ -234,10 +230,15 @@ After `git config core.hooksPath .githooks`, every commit runs:
 1. **the complete default test suite** — runs `python3 -m pytest`, which uses
    the repository's `pyproject.toml` configuration and excludes only tests
    explicitly marked `integration`
+2. **staged Python Ruff checks** — checks lint and formatting without modifying
+   the contributor's working tree
+3. **test ownership and repository safety checks** — verifies staged scripts,
+   secrets, internal references, path references, and workflow determinism
+4. **Conforma safeguards** — checks Conforma script discovery and the dynamic
+   per-script coverage gate
 
 The hook is intentionally a plain executable Git hook and has no dependency on
-the external `pre-commit` tool. The existing `.pre-commit-config.yaml` remains
-available as an optional alternative for contributors who choose that tool.
+the external `pre-commit` tool.
 
 To bypass hooks in emergencies: `git commit --no-verify` (use sparingly).
 

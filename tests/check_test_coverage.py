@@ -5,7 +5,7 @@ Scans staged files for .py files in scripts/ and skills/*/scripts/,
 checks that a corresponding test file exists in tests/unit/, and fails
 the commit if any are missing (unless the file is on the ignore list).
 
-Usage (as pre-commit hook — see .pre-commit-config.yaml):
+Usage (as the classical Git hook — see .githooks/pre-commit):
     python tests/check_test_coverage.py <staged-files...>
 
 Manual run:
@@ -92,7 +92,10 @@ def main() -> int:
         discovered, errors = discover_targets(REPO_ROOT)
         if errors:
             for error in errors:
-                print(f"ERROR: discovery failed: {error.source}:{error.line}: {error.expression}: {error.message}", file=sys.stderr)
+                print(
+                    f"ERROR: discovery failed: {error.source}:{error.line}: {error.expression}: {error.message}",
+                    file=sys.stderr,
+                )
             return 1
         requested.extend(str(path.relative_to(REPO_ROOT)) for path in discovered)
     if not requested:
