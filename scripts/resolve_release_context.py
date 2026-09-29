@@ -381,7 +381,7 @@ def _format_error(messages: list[str]) -> str:
             "Run prerequisites check first:",
             "",
             "```",
-            "python3 scripts/verify_conforma_prerequisites.py --fix",
+            "~/.conforma/bin/conforma_run.sh scripts/verify_conforma_prerequisites.py --fix",
             "```",
         ]
     )
@@ -449,6 +449,16 @@ def validate_resolved_context(result: dict) -> list[str]:
     if upcoming_release_date and str(upcoming_release_date) not in display:
         errors.append(f"Confirmation display is missing upcoming release date: {upcoming_release_date}")
     return errors
+
+
+def _selection_prompt(items: list[dict], label: str) -> tuple[str, list[str]]:
+    """Build deterministic question text and options for candidate selection."""
+    question = f"Select the {label} to use for this Conforma workflow."
+    options = [
+        f"{index}. {item.get('release', item.get('version_dir', 'unknown'))} ({item.get('version_dir', 'unknown')})"
+        for index, item in enumerate(items, start=1)
+    ]
+    return question, options
 
 
 # ---------------------------------------------------------------------------
@@ -584,19 +594,21 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             "available_versions": available,
             "links": links,
             "confirmation_display": display,
-            # Keep the confirmation prompt self-contained. Some agent clients
-            # do not display the preceding intermediate assistant message that
-            # rendered confirmation_display, so the user must receive the
-            # resolved context together with the choices.
             "question_text": (
-                f"{display}\n\nAre the above details correct for {release_branch}? If not, select 'No' to fix them."
+                f"Are the above details correct for {release_branch}? "
+                "If not, select 'No, something needs to change'."
             ),
             "question_options": ["Yes, continue", "No, something needs to change"],
         }
         validation_errors = validate_resolved_context(result)
         if validation_errors:
             display = _format_error(["Resolved context validation failed:"] + [f"  - {error}" for error in validation_errors])
-            return {"status": "error", "confirmation_display": display}
+            result["status"] = "error"
+            result["confirmation_display"] = display
+            result["validation_errors"] = validation_errors
+            result.pop("question_text", None)
+            result.pop("question_options", None)
+            return result
         return result
 
     if len(matches) > 1:
@@ -609,11 +621,14 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             }
             for v in matches
         ]
+        question_text, question_options = _selection_prompt(candidates, "release context")
         return {
             "status": "ambiguous",
             "candidates": candidates,
             "available_versions": available,
             "confirmation_display": display,
+            "question_text": question_text,
+            "question_options": question_options,
         }
 
     # No match
@@ -663,7 +678,7 @@ def list_all() -> dict:
         app = version_to_konflux_app(v)
         lines.append(f"| {v} | {release} | {app} |")
 
-    return {
+    result = {
         "status": "list",
         "available_versions": available,
         "versions": [
@@ -676,6 +691,13 @@ def list_all() -> dict:
         ],
         "confirmation_display": "\n".join(lines),
     }
+    if result["versions"]:
+        result["question_text"] = "Select the release version to use for this Conforma workflow."
+        result["question_options"] = [
+            f"{index}. {version['release']} ({version['version_dir']})"
+            for index, version in enumerate(result["versions"], start=1)
+        ]
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -692,6 +714,28 @@ def create_rundir(output_dir: str) -> str:
     rundir = Path(output_dir) / timestamp
     rundir.mkdir(parents=True, exist_ok=True)
     return str(rundir)
+
+
+def _ensure_result_run(args: argparse.Namespace) -> Path | None:
+    """Return an active run for non-resolved results when one can be created."""
+    try:
+        return conforma_context_ops.discover_run_dir()
+    except FileNotFoundError:
+        if not args.output_dir:
+            return None
+
+    base_dir = Path(args.output_dir)
+    existing_context = base_dir / "context.yaml"
+    if existing_context.is_file():
+        rundir_path = base_dir
+    else:
+        rundir_path = Path(create_rundir(str(base_dir)))
+        conforma_context_ops.create(
+            rundir_path,
+            {"user_query": args.query or ""},
+        )
+    conforma_context_ops.set_active(rundir_path)
+    return rundir_path
 
 
 def main() -> int:
@@ -711,8 +755,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--output-dir",
-        help="Create a timestamped run directory under this path and save context.yaml into it. "
-        "Only takes effect when status is 'resolved'.",
+        help="Use an existing run under this path or create a timestamped run there when no active run can be reused; "
+        "save context.yaml for every resolver status.",
     )
     args = parser.parse_args()
 
@@ -728,7 +772,8 @@ def main() -> int:
                 parser.error("--query is required when no context.yaml with user_query exists")
         result = resolve(query, environment_override=args.environment)
 
-    if result.get("status") == "resolved":
+    result_status = result.get("status")
+    if result_status == "resolved":
         context_data = {
             "application": {
                 "name": "rhoai",
@@ -769,6 +814,7 @@ def main() -> int:
 
         if merge_mode:
             rundir_path = active_run_dir
+            conforma_context_ops.put(rundir_path, "steps.resolve.result", result.copy())
             for key, value in context_data.items():
                 conforma_context_ops.put(rundir_path, key, value)
             print(f"Enriched existing run directory: {rundir_path}", file=sys.stderr)
@@ -787,10 +833,19 @@ def main() -> int:
                 print(f"Run directory created: {rundir}", file=sys.stderr)
 
             rundir_path = Path(rundir)
-            conforma_context_ops.create(rundir_path, context_data)
+            if not existing_context.is_file():
+                conforma_context_ops.create(rundir_path, {})
             conforma_context_ops.set_active(rundir_path)
+            conforma_context_ops.put(rundir_path, "steps.resolve.result", result.copy())
+            for key, value in context_data.items():
+                conforma_context_ops.put(rundir_path, key, value)
 
         result["rundir"] = str(rundir_path)
+    else:
+        result_run_dir = _ensure_result_run(args)
+        if result_run_dir is not None:
+            conforma_context_ops.put(result_run_dir, "steps.resolve.result", result)
+            result["rundir"] = str(result_run_dir)
 
     json.dump(result, sys.stdout, indent=2)
     print()

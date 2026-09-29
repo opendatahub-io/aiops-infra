@@ -424,13 +424,14 @@ class TestQuestionText:
         assert "correct" in result["question_text"].lower()
         assert "rhoai-3.4" in result["question_text"]
 
-    def test_question_contains_context_when_intermediate_display_is_hidden(self, mock_env):
+    def test_question_contains_only_confirmation_prompt(self, mock_env):
         with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
             result = mod.resolve("3.4")
 
-        assert result["confirmation_display"] in result["question_text"]
-        assert "| **Environment** | prod |" in result["question_text"]
-        assert "| **Konflux Application** |" in result["question_text"]
+        assert result["confirmation_display"] not in result["question_text"]
+        assert "| **Environment** | prod |" not in result["question_text"]
+        assert "| **Konflux Application** |" not in result["question_text"]
+        assert "Are the above details correct" in result["question_text"]
 
     def test_question_options_offer_continue_or_change(self, mock_env):
         with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
@@ -855,13 +856,17 @@ class TestOutputDir:
         assert output["rundir"] == str(rundir)
         assert not list(p for p in rundir.iterdir() if p.is_dir())
 
-    def test_main_error_status_skips_output_dir(self, mock_env, tmp_path, capsys):
+    def test_main_error_status_persists_result_in_output_dir(self, mock_env, tmp_path, capsys):
         with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
             with patch("sys.argv", ["prog", "--query", "9.9", "--output-dir", str(tmp_path)]):
                 exit_code = mod.main()
 
         assert exit_code == 1
-        assert not list(tmp_path.iterdir())
+        output = json.loads(capsys.readouterr().out)
+        rundir = Path(output["rundir"])
+        ctx = yaml.safe_load((rundir / "context.yaml").read_text())
+        assert ctx["steps"]["resolve"]["result"]["status"] == "not_found"
+        assert "Version Not Found" in ctx["steps"]["resolve"]["result"]["confirmation_display"]
 
 
 # ---------------------------------------------------------------------------
@@ -927,7 +932,7 @@ class TestContextYaml:
         assert "created_at" in ctx["run"]
         assert "run_dir" in ctx["run"]
 
-    def test_context_yaml_excludes_display_fields(self, mock_env, tmp_path, monkeypatch, capsys):
+    def test_context_yaml_contains_complete_resolver_result(self, mock_env, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
         with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
             with patch("sys.argv", ["prog", "--query", "3.4"]):
@@ -937,9 +942,11 @@ class TestContextYaml:
         output = json.loads(stdout)
         rundir = Path(output["rundir"])
         ctx = yaml.safe_load((rundir / "context.yaml").read_text())
-        assert "confirmation_display" not in ctx
-        assert "question_text" not in ctx
-        assert "question_options" not in ctx
+        result = ctx["steps"]["resolve"]["result"]
+        assert result["status"] == "resolved"
+        assert result["confirmation_display"]
+        assert result["question_text"] == output["question_text"]
+        assert result["question_options"] == output["question_options"]
 
 
 class TestConformaActiveSymlink:

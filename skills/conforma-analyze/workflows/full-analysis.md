@@ -66,11 +66,9 @@ If the shell reports `script not found`, especially for a path under `~/.conform
 
 ### Auto-continue on routine confirmations
 
-Do not prompt the user for confirmation on:
-1. **Optional prerequisite failures** (e.g. Slack auth) — show the prerequisites summary, then continue automatically.
-2. **Release context resolution** — show the resolved release info, then continue automatically.
+Do not invent confirmation prompts. For optional Slack setup, follow the prerequisite script’s emitted question when present; otherwise show the prerequisites summary and continue automatically.
 
-Still prompt for genuinely ambiguous situations (e.g. multiple candidate releases returned by `--list`).
+Release context resolution is confirmation-gated: always present the deterministic context output and ask its exact emitted question before continuing. Ambiguous and version-selection results also require the exact emitted question.
 
 ### Steps
 
@@ -121,24 +119,39 @@ python3 scripts/bootstrap_conforma_runtime.py
    ~/.conforma/bin/conforma_run.sh scripts/resolve_release_context.py
    ```
 
-   Parse the JSON output. Present the `confirmation_display` field **verbatim as markdown** (NOT in a code block) so that embedded links are clickable.
+   The resolver persists its complete result under `steps.resolve.result` in the active `context.yaml`. Do not relay its JSON stdout, parse it manually, reconstruct its Markdown, or compose a question from it.
 
-   Then act on the `status` field:
-   - **`"resolved"`**: Use AskQuestion with `question_text` and `question_options` from the resolved JSON verbatim. On "Yes", proceed to step 3. The script has enriched the existing context.yaml with release and environment data — all downstream scripts auto-discover these.
+   Immediately after the resolver command, run the deterministic presenter with Bash description: `"Present validated Conforma context confirmation verbatim"`:
 
-   **Upcoming release date (HARD REQUIREMENT):** Check the `upcoming_release_date` field in the resolved JSON. If it is `null` or missing, the workflow **MUST NOT proceed**. Present the resolver's deterministic error and stop; do not manually inject a date into `context.yaml`.
-     The resolver also validates the rendered confirmation display. It must contain the complete environment-specific Conforma policy-file inventory and self-service exception-file inventory. A missing code-freeze date does not stop the workflow, but the display must say `Unknown` with the deterministic lookup reason. The display may say `already passed` only when the fetched code-freeze date has been compared with today. Relay `confirmation_display` verbatim; do not reconstruct or omit rows.
-   - **`"ambiguous"`**: Use AskQuestion with the numbered candidates from `candidates[]`. After the user selects, update `user_query` in context.yaml and re-run the resolve script:
+   ```bash
+   ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py context-confirmation
+   ```
+
+   Relay the presenter output exactly as emitted, including all markers, before asking any question. The presenter is the only source for the user-visible context confirmation. If it exits non-zero, report its exact stderr and stop; never present a partial context.
+
+   Route using the emitted `BEGIN_CONTEXT_CONFIRMATION_STATUS` marker:
+   - **`resolved`**: Relay the complete context block, then ask the exact question and options from `BEGIN_CONTEXT_CONFIRMATION_QUESTION` verbatim. On `Yes, continue`, proceed to step 3. Before continuing, verify through the persisted resolver result that `upcoming_release_date` is present; if it is missing, the resolver’s deterministic error must already have changed the status to `error` and the workflow must stop. The display must contain every environment-specific policy and self-service exception file, and a missing code-freeze date must include its deterministic reason.
+   - **`ambiguous`**: Relay the complete candidate block, then ask the exact emitted selection question and options. After selection, put the selected version directory into `user_query` and rerun context resolution and presentation sequentially:
+     Run each command in a separate tool call, waiting for successful completion before starting the next:
      ```bash
      ~/.conforma/bin/conforma_run.sh scripts/conforma_context_ops.py put user_query "<selected_version_dir>"
+     ```
+     ```bash
      ~/.conforma/bin/conforma_run.sh scripts/resolve_release_context.py
      ```
-   - **`"not_found"`** or **`"error"`**: Present the `confirmation_display` verbatim and **stop**. Do NOT attempt to guess or proceed without a resolved context.
+     ```bash
+     ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py context-confirmation
+     ```
+   - **`list`**: If versions are available, relay the complete available-version block, then ask the exact emitted selection question and options. After selection, use the same `conforma_context_ops.py put user_query`, resolver, and presenter commands above. If the list is empty, relay the deterministic block and stop; do not ask an empty selection question or guess a version.
+   - **`not_found`** or **`error`**: Relay the complete deterministic failure block and stop. Do not guess a release or continue with incomplete context.
 
-   If the user did not mention any release and you cannot extract one from their query, use `--list` to show available versions and ask the user to pick:
+   If the user did not mention any release and no version can be extracted, use the resolver’s `--list` mode. It persists the list result when run in the active workflow context:
 
    ```bash
    ~/.conforma/bin/conforma_run.sh scripts/resolve_release_context.py --list
+   ```
+   ```bash
+   ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py context-confirmation
    ```
 
 3. **Check tooling health**: Before fetching reports, check the health of conforma infrastructure tools. Run the health check with Bash description: `"Check conforma-reporter workflow health"`:
@@ -319,8 +332,8 @@ python3 scripts/bootstrap_conforma_runtime.py
 
    Run the presentation command with Bash description: `"Present validated Conforma TODO/DONE preview verbatim"`:
 
-```bash
-~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_report.py
+   ```bash
+~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py todo-done
 ```
 
    If this command exits non-zero, stop and report the validation error. Do NOT present a partial preview. Do NOT rely on the tool result alone — the marked TODO/DONE content must appear as literal text in the agent's response. Render it as markdown (not in a code block), preserving every marker, heading, table, link, and line exactly.

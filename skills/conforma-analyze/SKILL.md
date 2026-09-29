@@ -27,7 +27,7 @@ Prohibited actions — the agent MUST NEVER:
 
 **Output presentation**: See [script-output-presentation.md](../references/script-output-presentation.md). In short: plain-text output goes in a code block (copy-to-clipboard), markdown output is rendered directly. Content is always verbatim — no LLM interpretation. If output is not informative enough, the fix belongs in the script.
 
-**TODO/DONE presentation gate**: After generating the resolution guide, always run `present_conforma_report.py`. It validates the complete TODO/DONE contract and emits the complete `conforma-todo-and-done.md` preview between `BEGIN_VERBATIM_TODO_AND_DONE` and `END_VERBATIM_TODO_AND_DONE` markers, followed by the mandatory GitHub submission question between `BEGIN_SUBMISSION_QUESTION` and `END_SUBMISSION_QUESTION`. Relay the complete marked report verbatim; never stop after the TODO group, omit DONE sections, reconstruct, summarize, or replace any generated table with prose.
+**Presentation gate**: Use `present_conforma_output.py context-confirmation` immediately after release-context resolution and `present_conforma_output.py todo-done` after resolution-guide generation. These are the only scripts that add presentation markers or relay-envelope instructions. Relay their complete marked output verbatim; never relay resolver JSON, stop after the TODO group, omit DONE sections, reconstruct, summarize, or replace any generated table with prose.
 
 If the user only asks "does a report exist?" — answer the existence question (branch check + fetch attempt) and then **ask** whether to run the full analysis. Never produce partial analysis output as a substitute for the full workflow.
 
@@ -82,7 +82,7 @@ This single command verifies:
 - Jira authentication (token + email)
 - Slack authentication (slackdump + session)
 
-**All checks must pass** before proceeding to the workflow. If any fail, the `--fix` flag shows remediation instructions. For first-time setup, the primary path is infrastructure discovery (GITLAB_HOST + TENANT) — see the conforma [README.md](README.md).
+All required checks must pass before proceeding to the workflow. Slack is optional: follow its emitted question when present, and continue with Slack coverage disabled when the user declines or Slack is unavailable. If any required check fails, the `--fix` flag shows remediation instructions. For first-time setup, the primary path is infrastructure discovery (GITLAB_HOST + TENANT) — see the conforma [README.md](README.md).
 
 **Component-maturity catalog** (required for Jira Component enrichment): The parse step enriches every component with its owning Jira Component from the component-maturity catalog. This requires VPN and GitLab auth. The parse script will clone/refresh the catalog automatically and fail hard if the catalog is unreachable:
 

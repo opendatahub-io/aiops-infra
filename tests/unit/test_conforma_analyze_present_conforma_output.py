@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 import pytest
 
-import present_conforma_report as mod
+import conforma_context_ops
+import present_conforma_output as mod
 
 
 SECTION_KINDS = (
@@ -234,3 +236,111 @@ def test_validate_rejects_context_confirmation_without_table():
     assert mod.validate_todo_content(content) == [
         "Context confirmation section is missing its Markdown table"
     ]
+
+
+def _context_result(status: str = "resolved") -> dict:
+    result = {
+        "status": status,
+        "confirmation_display": "### Context\n\n| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |",
+    }
+    if status == "resolved":
+        result.update({"release": "rhoai-3.6", "version_dir": "v3.6", "environment": "prod"})
+    if status in {"resolved", "ambiguous", "list"}:
+        result["question_text"] = "Select or confirm this context."
+        result["question_options"] = ["Yes, continue", "No, change"]
+    if status == "ambiguous":
+        result["candidates"] = [{"release": "rhoai-3.6", "version_dir": "v3.6"}]
+    if status == "list":
+        result["versions"] = [{"release": "rhoai-3.6", "version_dir": "v3.6"}]
+    return result
+
+
+def _context_run(tmp_path: Path, result: dict) -> Path:
+    run_dir = tmp_path / "run"
+    conforma_context_ops.create(run_dir, {"steps": {"resolve": {"result": result}}})
+    return run_dir
+
+
+@pytest.mark.parametrize("status", ("resolved", "ambiguous", "list"))
+def test_present_context_confirmation_emits_exact_marked_fields(tmp_path: Path, status: str):
+    result = _context_result(status)
+    output = mod.present_context_confirmation(_context_run(tmp_path, result))
+
+    assert f"{mod.BEGIN_CONTEXT_STATUS_MARKER}\n{status}\n{mod.END_CONTEXT_STATUS_MARKER}" in output
+    assert result["confirmation_display"] in output
+    assert result["question_text"] in output
+    assert "- Yes, continue\n- No, change" in output
+
+
+def test_present_context_confirmation_emits_failure_display_without_question(tmp_path: Path):
+    result = _context_result("error")
+    output = mod.present_context_confirmation(_context_run(tmp_path, result))
+
+    assert f"{mod.BEGIN_CONTEXT_MARKER}\n{result['confirmation_display']}" in output
+    assert mod.BEGIN_CONTEXT_QUESTION_MARKER not in output
+
+
+def test_present_context_confirmation_accepts_empty_version_list_without_question(tmp_path: Path):
+    result = {
+        "status": "list",
+        "versions": [],
+        "available_versions": [],
+        "confirmation_display": "No versions available.",
+    }
+
+    output = mod.present_context_confirmation(_context_run(tmp_path, result))
+
+    assert "No versions available." in output
+    assert mod.BEGIN_CONTEXT_QUESTION_MARKER not in output
+
+
+def test_present_context_confirmation_rejects_stale_empty_list_question(tmp_path: Path):
+    result = {
+        "status": "list",
+        "versions": [],
+        "confirmation_display": "No versions available.",
+        "question_text": "Choose a version.",
+        "question_options": ["1. stale"],
+    }
+
+    with pytest.raises(ValueError, match="empty list result must not contain a question"):
+        mod.present_context_confirmation(_context_run(tmp_path, result))
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        ({"status": "unknown", "confirmation_display": "display"}, "unsupported"),
+        ({"status": "resolved", "confirmation_display": "display"}, "question_text"),
+        ({"status": "error"}, "confirmation_display"),
+        ([], "must be a mapping"),
+        ({"status": [], "confirmation_display": "display"}, "status must be a non-empty string"),
+        ({"status": "error", "confirmation_display": "display", "question_text": "unexpected"}, "must not contain a question"),
+    ],
+)
+def test_present_context_confirmation_rejects_invalid_result(tmp_path: Path, result: object, message: str):
+    with pytest.raises(ValueError, match=message):
+        mod.present_context_confirmation(_context_run(tmp_path, result))
+
+
+def test_main_context_confirmation_writes_no_stdout_for_invalid_context(tmp_path: Path, monkeypatch, capsys):
+    run_dir = _context_run(tmp_path, {"status": "error"})
+    monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+    conforma_context_ops.set_active(run_dir)
+    monkeypatch.setattr(sys, "argv", ["present_conforma_output.py", "context-confirmation"])
+
+    assert mod.main() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "confirmation_display" in captured.err
+
+
+def test_help_exposes_both_presentation_modes(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["present_conforma_output.py", "--help"])
+
+    with pytest.raises(SystemExit, match="0"):
+        mod.main()
+
+    output = capsys.readouterr().out
+    assert "context-confirmation" in output
+    assert "todo-done" in output

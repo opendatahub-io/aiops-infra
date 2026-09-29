@@ -34,9 +34,9 @@ The active run must already contain completed inputs. If the `.conforma-active` 
 
    This is the complete command — it takes no arguments. On failure (missing inputs, unreadable context.yaml), report the exact error and stop; do not fall back to manual guide composition.
 
-2. **Present the complete TODO/DONE preview and deterministic submission question**: Run `present_conforma_report.py`. Copy the content between `BEGIN_VERBATIM_TODO_AND_DONE` and `END_VERBATIM_TODO_AND_DONE` verbatim into the response text, rendered as markdown (not in a code block), followed by the question and options between `BEGIN_SUBMISSION_QUESTION` and `END_SUBMISSION_QUESTION`. The agent MUST NOT paste the full guide, omit DONE sections, summarize, or add commentary. The complete report block must appear before the submission question, and the question MUST be asked in a subsequent turn (display-before-question rule).
+2. **Present the complete TODO/DONE preview and deterministic submission question**: Run `present_conforma_output.py todo-done`. Copy the content between `BEGIN_VERBATIM_TODO_AND_DONE` and `END_VERBATIM_TODO_AND_DONE` verbatim into the response text, rendered as markdown (not in a code block), followed by the question and options between `BEGIN_SUBMISSION_QUESTION` and `END_SUBMISSION_QUESTION`. The agent MUST NOT paste the full guide, omit DONE sections, summarize, or add commentary. The complete report block must appear before the submission question, and the question MUST be asked in a subsequent turn (display-before-question rule).
 
-3. **Offer re-submission** (requires user confirmation — separate turn after step 2): Use the deterministic question emitted by `present_conforma_report.py`. Do NOT auto-submit.
+3. **Offer re-submission** (requires user confirmation — separate turn after step 2): Use the deterministic question emitted by `present_conforma_output.py todo-done`. Do NOT auto-submit.
 
    The dry-run command remains available when the submission prompt must be regenerated or inspected independently:
 

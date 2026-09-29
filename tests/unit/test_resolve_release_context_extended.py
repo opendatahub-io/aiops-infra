@@ -105,6 +105,12 @@ class TestListAll:
         assert result["versions"][0]["release"] == "rhoai-3.4"
         assert result["versions"][0]["konflux_app"] == "rhoai-v3-4"
         assert "| v3.4 | rhoai-3.4 | rhoai-v3-4 |" in result["confirmation_display"]
+        assert result["question_text"] == "Select the release version to use for this Conforma workflow."
+        assert result["question_options"] == [
+            "1. rhoai-3.4 (v3.4)",
+            "2. rhoai-3.5 (v3.5)",
+            "3. rhoai-3.5-ea.1 (v3.5-ea.1)",
+        ]
 
     def test_empty_versions_list(self, monkeypatch):
         monkeypatch.setenv("KONFLUX_CLUSTER_DOMAIN", "test.example.com")
@@ -178,8 +184,28 @@ class TestMainMergeMode:
         ctx_data = conforma_context_ops.load(run_dir)
         assert "aiops_infra_root" in ctx_data
         assert ctx_data["application"]["release"] == "rhoai-3.4"
+        assert ctx_data["steps"]["resolve"]["result"]["status"] == "resolved"
         captured = capsys.readouterr()
         assert "Enriched existing run directory" in captured.err
+
+    def test_non_resolved_result_is_persisted_in_active_context(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "20260101-000000"
+        conforma_context_ops.create(run_dir, {"aiops_infra_root": "/repo", "application": {"release": "rhoai-3.4"}})
+        conforma_context_ops.set_active(run_dir)
+
+        monkeypatch.setattr(sys, "argv", ["resolve_release_context.py", "--query", "9.9"])
+        with patch.object(mod, "resolve", return_value={"status": "not_found", "confirmation_display": "not found"}):
+            rc = mod.main()
+
+        assert rc == 1
+        ctx_data = conforma_context_ops.load(run_dir)
+        assert ctx_data["application"]["release"] == "rhoai-3.4"
+        assert ctx_data["steps"]["resolve"]["result"] == {
+            "status": "not_found",
+            "confirmation_display": "not found",
+        }
+        capsys.readouterr()
 
     def test_merge_mode_not_triggered_with_application(self, tmp_path, monkeypatch, capsys):
         """Context has application key already → no merge, new run dir created."""

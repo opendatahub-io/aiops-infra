@@ -1,6 +1,16 @@
 # Script Output Presentation Rules
 
-All conforma workflow scripts produce self-explanatory, user-facing output. The agent presents this output **verbatim** — never interpreting, summarizing, or reformatting the content. The rendering format depends on the output type.
+Workflow scripts persist structured results in the active `context.yaml`. The `present_conforma_output.py` presenter is the only script that adds chat-facing markers and relay-envelope instructions. The agent presents presenter output **verbatim** — never interpreting, summarizing, or reformatting it. The rendering format depends on the output type.
+
+## Context confirmation
+
+After `resolve_release_context.py`, run:
+
+```bash
+~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py context-confirmation
+```
+
+Relay everything between `BEGIN_CONTEXT_CONFIRMATION_STATUS`, `BEGIN_VERBATIM_CONTEXT_CONFIRMATION`, and any `BEGIN_CONTEXT_CONFIRMATION_QUESTION` markers exactly as emitted. Do not relay resolver JSON, read `context.yaml` manually, reconstruct the confirmation table, or compose the question. If the presenter exits non-zero, relay its deterministic stderr and stop.
 
 ## Plain-text output
 

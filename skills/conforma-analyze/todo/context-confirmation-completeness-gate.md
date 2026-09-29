@@ -192,7 +192,7 @@ flowchart TD
 - Modify: `skills/conforma-analyze/SKILL.md`
 - Modify: `skills/conforma-analyze/workflows/full-analysis.md`
 - Modify: `skills/references/script-output-presentation.md` only if required to state the confirmation completeness contract.
-- Test: `tests/unit/test_conforma_analyze_present_conforma_report.py` if the preview validator is extended to validate the confirmation inventory.
+- Test: `tests/unit/test_conforma_analyze_present_conforma_output.py` if the preview validator is extended to validate the confirmation inventory.
 
 **Definition of done:** Skill instructions require the exact generated confirmation display to be rendered verbatim, and the report presentation gate rejects incomplete confirmation metadata.
 

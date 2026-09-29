@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and present the generated Conforma TODO/DONE/WARNINGS preview verbatim.
+"""Validate and present deterministic Conforma workflow output verbatim.
 
 The generated file is the source of truth. This script only validates its
 required TODO/DONE/WARNINGS structure and wraps the unchanged file content in markers
@@ -17,13 +17,22 @@ from pathlib import Path
 
 import _setup_env  # noqa: F401
 import conforma_context_ops
+import yaml
 from submit_resolution_guide import build_submission_prompt
 
 BEGIN_MARKER = "BEGIN_VERBATIM_TODO_AND_DONE"
 END_MARKER = "END_VERBATIM_TODO_AND_DONE"
 BEGIN_SUBMISSION_MARKER = "BEGIN_SUBMISSION_QUESTION"
 END_SUBMISSION_MARKER = "END_SUBMISSION_QUESTION"
+BEGIN_CONTEXT_STATUS_MARKER = "BEGIN_CONTEXT_CONFIRMATION_STATUS"
+END_CONTEXT_STATUS_MARKER = "END_CONTEXT_CONFIRMATION_STATUS"
+BEGIN_CONTEXT_MARKER = "BEGIN_VERBATIM_CONTEXT_CONFIRMATION"
+END_CONTEXT_MARKER = "END_VERBATIM_CONTEXT_CONFIRMATION"
+BEGIN_CONTEXT_QUESTION_MARKER = "BEGIN_CONTEXT_CONFIRMATION_QUESTION"
+END_CONTEXT_QUESTION_MARKER = "END_CONTEXT_CONFIRMATION_QUESTION"
 CONTEXT_CONFIRMATION_HEADING = "### Conforma Workflow — Context Confirmation"
+CONTEXT_STATUSES = {"resolved", "ambiguous", "list", "not_found", "error"}
+QUESTION_STATUSES = {"resolved", "ambiguous", "list"}
 SECTION_MARKER_RE = re.compile(r"^<!-- conforma-section: ([a-z0-9-]+) -->$", re.MULTILINE)
 SECTION_HEADING_RE = re.compile(r"^### (TODO|DONE) #(\d+) — (.+?)\s*$", re.MULTILINE)
 WARNINGS_HEADING_RE = re.compile(r"^## WARNINGS$", re.MULTILINE)
@@ -212,9 +221,141 @@ def present_todo(todo_path: Path, run_dir: Path | None = None) -> str:
     return output
 
 
+def validate_context_result(result: object) -> list[str]:
+    """Return deterministic validation errors for a persisted resolver result."""
+    if not isinstance(result, dict):
+        return ["steps.resolve.result must be a mapping"]
+
+    errors: list[str] = []
+    status = result.get("status")
+    if not isinstance(status, str) or not status:
+        errors.append("steps.resolve.result.status must be a non-empty string")
+        status_kind = None
+    elif status not in CONTEXT_STATUSES:
+        errors.append(f"steps.resolve.result.status is unsupported: {status}")
+        status_kind = None
+    else:
+        status_kind = status
+
+    display = result.get("confirmation_display")
+    if not isinstance(display, str) or not display:
+        errors.append("steps.resolve.result.confirmation_display must be a non-empty string")
+    elif any(
+        marker in display
+        for marker in (
+            BEGIN_CONTEXT_STATUS_MARKER,
+            END_CONTEXT_STATUS_MARKER,
+            BEGIN_CONTEXT_MARKER,
+            END_CONTEXT_MARKER,
+            BEGIN_CONTEXT_QUESTION_MARKER,
+            END_CONTEXT_QUESTION_MARKER,
+        )
+    ):
+        errors.append("confirmation_display must not contain presentation markers")
+
+    versions = result.get("versions")
+    requires_question = status_kind in {"resolved", "ambiguous"} or (
+        status_kind == "list" and isinstance(versions, list) and bool(versions)
+    )
+    if requires_question:
+        question = result.get("question_text")
+        if not isinstance(question, str) or not question:
+            errors.append(f"{status} result requires a non-empty question_text")
+        options = result.get("question_options")
+        if not isinstance(options, list) or not options or any(not isinstance(option, str) or not option for option in options):
+            errors.append(f"{status} result requires a non-empty question_options list of strings")
+    elif status_kind in {"not_found", "error"} and ("question_text" in result or "question_options" in result):
+        errors.append(f"{status} result must not contain a question")
+    elif status_kind == "list" and isinstance(versions, list) and not versions and (
+        "question_text" in result or "question_options" in result
+    ):
+        errors.append("empty list result must not contain a question")
+    if status_kind == "resolved":
+        for field in ("release", "version_dir", "environment"):
+            if not isinstance(result.get(field), str) or not result[field]:
+                errors.append(f"resolved result requires a non-empty {field}")
+    if status_kind == "ambiguous":
+        candidates = result.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            errors.append("ambiguous result requires a non-empty candidates list")
+        else:
+            for index, candidate in enumerate(candidates, start=1):
+                if not isinstance(candidate, dict) or not candidate.get("release") or not candidate.get("version_dir"):
+                    errors.append(f"ambiguous candidate {index} must contain release and version_dir")
+    if status_kind == "list":
+        if not isinstance(versions, list):
+            errors.append("list result requires a versions list")
+        else:
+            for index, version in enumerate(versions, start=1):
+                if not isinstance(version, dict) or not version.get("release") or not version.get("version_dir"):
+                    errors.append(f"list version {index} must contain release and version_dir")
+    validation_errors = result.get("validation_errors")
+    if validation_errors is not None and (
+        not isinstance(validation_errors, list)
+        or any(not isinstance(error, str) or not error for error in validation_errors)
+    ):
+        errors.append("validation_errors must be a list of non-empty strings")
+    return errors
+
+
+def resolve_context_result(run_dir: Path) -> dict:
+    """Read the complete resolver result from the active context."""
+    context_path = run_dir / conforma_context_ops.CONTEXT_FILENAME
+    with context_path.open(encoding="utf-8") as context_file:
+        context = yaml.safe_load(context_file)
+    if not isinstance(context, dict):
+        raise ValueError("context.yaml root must be a mapping")
+    steps = context.get("steps")
+    if not isinstance(steps, dict):
+        raise ValueError("context.yaml steps must be a mapping")
+    resolve_step = steps.get("resolve")
+    if not isinstance(resolve_step, dict):
+        raise ValueError("context.yaml steps.resolve must be a mapping")
+    result = resolve_step.get("result")
+    if result is None:
+        raise ValueError("context.yaml steps.resolve.result is required")
+    errors = validate_context_result(result)
+    if errors:
+        raise ValueError("Persisted context confirmation failed validation:\n- " + "\n- ".join(errors))
+    return result
+
+
+def present_context_confirmation(run_dir: Path) -> str:
+    """Present the persisted resolver result without reconstructing its content."""
+    result = resolve_context_result(run_dir)
+    status = result["status"]
+    display = result["confirmation_display"]
+    output = (
+        f"{BEGIN_CONTEXT_STATUS_MARKER}\n{status}\n{END_CONTEXT_STATUS_MARKER}\n"
+        f"{BEGIN_CONTEXT_MARKER}\n{display}"
+    )
+    if not display.endswith("\n"):
+        output += "\n"
+    output += f"{END_CONTEXT_MARKER}\n"
+    if "question_text" in result and "question_options" in result:
+        question = result["question_text"]
+        options = "\n".join(f"- {option}" for option in result["question_options"])
+        output += f"{BEGIN_CONTEXT_QUESTION_MARKER}\n{question}\n\n{options}\n{END_CONTEXT_QUESTION_MARKER}\n"
+    return output
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate and present the generated Conforma TODO/DONE preview verbatim")
-    parser.add_argument(
+    parser = argparse.ArgumentParser(description="Validate and present deterministic Conforma workflow output verbatim")
+    subparsers = parser.add_subparsers(dest="mode", required=True)
+    context_parser = subparsers.add_parser(
+        "context-confirmation",
+        help="Present the persisted release-context result from context.yaml verbatim",
+    )
+    context_parser.add_argument(
+        "--run-dir",
+        default=None,
+        help="Path to the run directory; auto-discovered from .conforma-active when omitted",
+    )
+    todo_parser = subparsers.add_parser(
+        "todo-done",
+        help="Validate and present the generated TODO/DONE preview verbatim",
+    )
+    todo_parser.add_argument(
         "--run-dir",
         default=None,
         help="Path to the run directory; auto-discovered from .conforma-active when omitted",
@@ -223,9 +364,12 @@ def main() -> int:
 
     try:
         run_dir = conforma_context_ops.discover_run_dir(args.run_dir)
-        todo_path = resolve_todo_path(run_dir)
-        output = present_todo(todo_path, run_dir)
-    except (FileNotFoundError, KeyError, OSError, ValueError) as exc:
+        if args.mode == "context-confirmation":
+            output = present_context_confirmation(run_dir)
+        else:
+            todo_path = resolve_todo_path(run_dir)
+            output = present_todo(todo_path, run_dir)
+    except (FileNotFoundError, KeyError, OSError, ValueError, TypeError, yaml.YAMLError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
