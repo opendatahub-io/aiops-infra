@@ -320,7 +320,7 @@ def main() -> int:
         if run_coverage(data_file):
             return 1
         report_path = Path(directory) / "coverage.json"
-        result = subprocess.run([sys.executable, "-m", "coverage", "json", "--branch", f"--data-file={data_file}", "-o", str(report_path)], cwd=REPO_ROOT, capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "-m", "coverage", "json", f"--data-file={data_file}", "-o", str(report_path)], cwd=REPO_ROOT, capture_output=True, text=True)
         if result.returncode:
             print(result.stderr, file=sys.stderr, end="")
             return 1

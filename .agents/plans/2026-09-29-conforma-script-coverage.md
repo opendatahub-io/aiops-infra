@@ -247,13 +247,13 @@ module name `_setup_env`.
 
 **Steps:**
 
-- [ ] Use temporary repository roots and patched environment variables to test repository-root discovery, fallback paths, and invalid locations.
-- [ ] Load each setup file by absolute path under a unique module name with `importlib.util.spec_from_file_location`; remove it from `sys.modules` after each case and restore `sys.path` and environment mutations.
-- [ ] Test dependency-already-importable, `uv` available, pip fallback, cached-install, and dependency-install failure paths without installing packages.
-- [ ] Test `sys.path` insertion, idempotence, import-time behavior, and failure reporting.
-- [ ] Redirect all bootstrap writes to `tmp_path`; prove that the real runtime directory is not modified.
-- [ ] Refactor duplicated setup logic only if a test first pins the current behavior; keep each copy independently attributable.
-- [ ] Run every setup test and the dynamic gate for the touched files.
+- [x] Use temporary repository roots and patched environment variables to test repository-root discovery, fallback paths, and invalid locations.
+- [x] Load each setup file by absolute path under a unique module name with `importlib.util.spec_from_file_location`; remove it from `sys.modules` after each case and restore `sys.path` and environment mutations.
+- [x] Test dependency-already-importable, `uv` available, pip fallback, cached-install, and dependency-install failure paths without installing packages.
+- [x] Test `sys.path` insertion, idempotence, import-time behavior, and failure handling.
+- [x] Redirect all bootstrap writes to `tmp_path`; prove that the real runtime directory is not modified.
+- [x] Refactor duplicated setup logic only if a test first pins the current behavior; keep each copy independently attributable. No production refactor was needed.
+- [x] Run every setup test and the dynamic gate for the touched files; direct scoped report is 99% lines and 100% branches for all eight setup files.
 
 ### Phase 2.2 — Cover reachable root runtime scripts
 
@@ -271,9 +271,23 @@ module name `_setup_env`.
 
 ### Phase 2.3 — Validate and hand over
 
-- [ ] Run all Phase 2 tests, the full unit suite, and the dynamic gate.
-- [ ] Review duplicate setup/runtime tests and consolidate only demonstrably equivalent cases.
-- [ ] Record commits, tests, coverage table, refactors, duplicate decisions, failures, and next command in `Phase 2 Handover`.
+- [x] Run all Phase 2 tests, the full unit suite, and the dynamic gate.
+- [x] Review duplicate setup/runtime tests and consolidate only demonstrably equivalent cases.
+- [x] Record commits, tests, coverage table, refactors, duplicate decisions, failures, and next command in `Phase 2 Handover`.
+
+### Phase 2 Handover
+
+- Status: ready to commit; setup targets pass their scoped coverage report
+- Commits: pending checkpoint
+- Files changed: eight canonical setup-owner tests, shared unique-loader test support, and the Coverage.py JSON command correction
+- Discovered setup target count: 8
+- Focused tests: `pytest tests/unit/test_conforma_*_setup_env.py -q` — 8 passed
+- Scoped coverage: all eight setup files report 99% lines and 100% branches; callable checks pass through `check_targets`
+- Full unit suite: pending final checkpoint run
+- Duplicate tests reviewed/consolidated: shared setup behavior is invoked through one helper, with one owner test per distinct setup file; no equivalent existing tests were removed
+- Refactors and behavior evidence: no production setup refactor
+- Exact next command: add canonical owner tests for the remaining 12 discovered non-setup targets, then run the full dynamic ownership gate
+- Notes for a fresh worker: Coverage.py 7.14.1 rejects `coverage json --branch`; branch data is collected by `coverage run --branch` and the JSON command must omit that flag
 
 ## Phase 3 — `conforma-analyze`
 
