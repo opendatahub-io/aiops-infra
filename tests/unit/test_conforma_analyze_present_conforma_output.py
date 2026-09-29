@@ -22,6 +22,7 @@ SECTION_KINDS = (
     "warnings-before-release",
     "warnings-after-release",
     "covered-violations",
+    "policy-changed-resolutions",
 )
 
 
@@ -74,7 +75,11 @@ def _preview(
             "| | No generic exception-expiry records |",
         ]
     )
-    return context + "<!-- conforma-violation-accounting: source=11; todo=1; done=10 -->\n\n" + "\n".join(sections)
+    source_count = len(todo_kinds) + len(done_kinds)
+    return context + (
+        f"<!-- conforma-violation-accounting: source={source_count}; "
+        f"todo={len(todo_kinds)}; done={len(done_kinds)} -->\n\n"
+    ) + "\n".join(sections)
 
 
 def test_validate_accepts_complete_mixed_inventory():
@@ -85,6 +90,16 @@ def test_validate_accepts_all_sections_in_done_group():
     assert mod.validate_todo_content(_preview(todo_kinds=(), done_kinds=SECTION_KINDS)) == []
 
 
+def test_validate_accepts_policy_changed_done_section_without_table():
+    content = _preview()
+    marker = "<!-- conforma-section: policy-changed-resolutions -->"
+    policy_start = content.index(marker)
+    table_start = content.index(_table(), policy_start)
+    content = content[:table_start] + "These violations were resolved by a recent policy change." + content[table_start + len(_table()) :]
+
+    assert mod.validate_todo_content(content) == []
+
+
 def test_validate_rejects_missing_section_marker():
     content = _preview().replace("<!-- conforma-section: warnings-after-release -->\n", "", 1)
 
@@ -92,7 +107,7 @@ def test_validate_rejects_missing_section_marker():
 
 
 def test_validate_rejects_missing_inventory_section():
-    content = _preview(done_kinds=SECTION_KINDS[1:-1])
+    content = _preview(done_kinds=SECTION_KINDS[1:-2])
 
     assert "covered-violations" in "\n".join(mod.validate_todo_content(content))
 

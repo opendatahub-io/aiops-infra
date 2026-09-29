@@ -76,6 +76,7 @@ EXPECTED_SECTION_KINDS = (
     "warnings-before-release",
     "warnings-after-release",
     "covered-violations",
+    "policy-changed-resolutions",
 )
 
 
@@ -154,7 +155,7 @@ def validate_todo_content(content: str) -> list[str]:
                 errors.append(f"Tooling must always be {status} #0")
             if not body.strip():
                 errors.append(f"{status} #{number} has an empty body")
-            elif kind != "tooling":
+            elif kind not in {"tooling", "policy-changed-resolutions"}:
                 if not TABLE_HEADER_RE.search(body):
                     errors.append(f"{status} #{number} is missing its Markdown table")
                 elif not TABLE_SEPARATOR_RE.search(body):
