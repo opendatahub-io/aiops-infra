@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import runpy
 from unittest.mock import MagicMock, patch
 
 import conforma_mr_ops as mod
@@ -146,6 +148,16 @@ class TestSearchOpenExceptionMrs:
         assert mock_glab.call_count == 1
 
     @patch("conforma_mr_ops._glab_get_mrs")
+    def test_skips_suffix_when_truncated_search_already_equals_suffix(self, mock_glab):
+        prefix = "a" * 60
+        rule = f"{prefix}:{prefix}"
+        mock_glab.return_value = []
+
+        mod.search_open_exception_mrs(rule)
+
+        mock_glab.assert_called_once_with(prefix)
+
+    @patch("conforma_mr_ops._glab_get_mrs")
     def test_handles_author_as_dict(self, mock_glab):
         """Test handles author field as dict with username."""
         mock_glab.return_value = [
@@ -230,6 +242,242 @@ class TestMrCachePrefetch:
         assert mod._mr_cache.has(401)
         assert mod._mr_cache.get_changes(400) == []
         assert mod._mr_cache.get_changes(401) == []
+
+    @patch("conforma_mr_ops._get_project")
+    def test_preserves_cached_iid_when_project_connection_fails(self, mock_get_project):
+        mock_get_project.side_effect = Exception("Connection failed")
+        mod._mr_cache.store(400, [{"diff": "cached"}])
+
+        mod._mr_cache.prefetch([400, 401])
+
+        assert mod._mr_cache.get_changes(400) == [{"diff": "cached"}]
+        assert mod._mr_cache.get_changes(401) == []
+
+
+class TestAdditionalEdgeCoverage:
+    def setup_method(self):
+        mod._mr_cache._diffs.clear()
+        mod._thread_local.__dict__.clear()
+
+    @patch("conforma_mr_ops.gitlab_ops.get_client")
+    @patch("conforma_mr_ops.gitlab_ops.discover_token", return_value=None)
+    def test_get_project_is_cached_per_thread(self, mock_token, mock_get_client, monkeypatch):
+        project = MagicMock()
+        mock_get_client.return_value.projects.get.return_value = project
+        monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+
+        assert mod._get_project() is project
+        assert mod._get_project() is project
+
+        mock_token.assert_called_once()
+        mock_get_client.assert_called_once_with(instance_url=mod.GITLAB_HOST)
+        mock_get_client.return_value.projects.get.assert_called_once_with(mod.GITLAB_PROJECT)
+
+    def test_discover_jira_references_deduplicates_same_key_from_commits(self, monkeypatch):
+        project = MagicMock()
+        merge_request = MagicMock(iid=22104, title="", description="", web_url="url")
+        merge_request.commits.return_value = [
+            MagicMock(message="RHOAIENG-88509 first"),
+            MagicMock(message="RHOAIENG-88509 second"),
+        ]
+        project.mergerequests.list.return_value = [merge_request]
+        monkeypatch.setattr(mod, "_get_project", lambda: project)
+
+        result = mod.discover_jira_references()
+
+        assert [(item["key"], item["source"]) for item in result] == [("RHOAIENG-88509", "commit")]
+
+    def test_extract_rules_filters_nonmatching_relevant_basename_and_odh_bare_rule(self):
+        changes = [
+            {
+                "new_path": "EnterpriseContractPolicy/other.yaml",
+                "diff": "+  - value: hermetic_task.hermetic\n",
+            },
+            {
+                "new_path": "EnterpriseContractPolicy/selected.yaml",
+                "diff": "+  - odh-component.foo\n+",
+            },
+        ]
+
+        assert mod._extract_all_rules_from_changes(changes, ["selected.yaml"]) == set()
+
+    def test_parse_components_ignores_empty_component_name(self):
+        diff = "+- value: hermetic_task.hermetic\n+  componentNames:\n+    - \"\"\n"
+
+        assert mod._parse_components_from_diff(diff, "hermetic_task.hermetic") == []
+
+    def test_effective_until_parser_ignores_empty_values(self):
+        diff = (
+            "+- value: hermetic_task.hermetic\n"
+            "+  componentNames:\n"
+            "+    - \"\"\n"
+            "+  metadata: retained-context\n"
+            "+  effectiveUntil: \"\"\n"
+        )
+
+        assert mod.extract_effective_until_by_component(diff, "hermetic_task.hermetic") == {}
+        assert mod.extract_effective_until_from_diff(diff, "hermetic_task.hermetic") is None
+
+    def test_description_parser_ignores_non_rhoai_heading_and_prose(self):
+        description = """### Components
+- `comp-a`
+not a component
+### Other section
+ignored
+### rhoai-3.5
+**Components**:
+- `comp-b`
+"""
+
+        assert mod._parse_components_from_description(description) == ["comp-a", "comp-b"]
+
+    def test_description_parser_handles_blank_and_bare_dash_lines(self):
+        description = "### Components\n\n-\n"
+
+        assert mod._parse_components_from_description(description) == []
+
+    @patch("conforma_mr_ops._mr_touches_policy_files")
+    @patch("conforma_mr_ops._get_project")
+    def test_discover_mrs_handles_object_author_and_future_failure(self, mock_get_project, mock_touches):
+        first = MagicMock(iid=10, title="one", web_url="url1", description="", created_at="")
+        first.author = MagicMock(username="alice")
+        second = MagicMock(iid=20, title="two", web_url="url2", description="", created_at="")
+        second.author = None
+        mock_get_project.return_value.mergerequests.list.return_value = [first, second]
+        mock_touches.side_effect = [RuntimeError("worker failure"), None]
+
+        assert mod._discover_mrs_by_diff() == {}
+
+    @patch("conforma_mr_ops._mr_cache.prefetch")
+    @patch("conforma_mr_ops.search_open_exception_mrs", return_value=[])
+    @patch("conforma_mr_ops._discover_mrs_by_diff", return_value={1: {"iid": 1}})
+    def test_prefetch_calls_cache_for_uncached_diff_discovery(
+        self, mock_discover, mock_search, mock_prefetch
+    ):
+        result = mod.prefetch_open_mrs(["hermetic_task.hermetic"])
+
+        assert result == {"hermetic_task.hermetic": []}
+        mock_prefetch.assert_called_once_with([1])
+
+    @patch("conforma_mr_ops._mr_cache.prefetch")
+    @patch("conforma_mr_ops.search_open_exception_mrs", side_effect=RuntimeError("search failure"))
+    @patch("conforma_mr_ops._discover_mrs_by_diff", return_value={})
+    def test_prefetch_converts_text_search_failure_to_empty_results(
+        self, mock_discover, mock_search, mock_prefetch
+    ):
+        assert mod.prefetch_open_mrs(["hermetic_task.hermetic"]) == {"hermetic_task.hermetic": []}
+        mock_prefetch.assert_not_called()
+
+    @patch("conforma_mr_ops._mr_cache.prefetch")
+    @patch("conforma_mr_ops.search_open_exception_mrs", return_value=[])
+    @patch(
+        "conforma_mr_ops._discover_mrs_by_diff",
+        return_value={1: {"iid": 1, "title": "policy", "url": "url", "author": "", "created_at": "", "description": ""}},
+    )
+    def test_prefetch_does_not_stamp_unrelated_existing_entry(
+        self, mock_discover, mock_search, mock_prefetch
+    ):
+        mod._mr_cache.store(1, [{"new_path": "EnterpriseContractPolicy/r.yaml", "diff": "+- value: hermetic_task.hermetic\n"}])
+        mod.prefetch_open_mrs(["hermetic_task.hermetic"])
+
+        # The discovered entry is added by the cross-index pass, while no stale
+        # entry with a different IID is present to receive the diff metadata.
+        mock_prefetch.assert_not_called()
+
+    @patch("conforma_mr_ops._mr_cache.prefetch")
+    @patch(
+        "conforma_mr_ops.search_open_exception_mrs",
+        return_value=[{"iid": 2, "title": "other", "web_url": "url", "author": "", "created_at": "", "description": ""}],
+    )
+    @patch(
+        "conforma_mr_ops._discover_mrs_by_diff",
+        return_value={1: {"iid": 1, "title": "policy", "url": "url", "author": "", "created_at": "", "description": ""}},
+    )
+    def test_prefetch_skips_entries_for_other_iids(
+        self, mock_discover, mock_search, mock_prefetch
+    ):
+        mod._mr_cache.store(
+            1,
+            [{"new_path": "EnterpriseContractPolicy/r.yaml", "diff": "+- value: hermetic_task.hermetic\n"}],
+        )
+
+        result = mod.prefetch_open_mrs(["hermetic_task.hermetic"])
+
+        assert result["hermetic_task.hermetic"][0]["iid"] == 2
+        mock_prefetch.assert_called_once_with([2])
+
+    def test_analyze_skips_nonmatching_relevant_policy_file(self):
+        mod._mr_cache.store(
+            10,
+            [{"new_path": "EnterpriseContractPolicy/other.yaml", "diff": "+- value: hermetic_task.hermetic\n"}],
+        )
+
+        result = mod.analyze_mr_component_coverage(
+            10,
+            "hermetic_task.hermetic",
+            ["comp-a"],
+            relevant_policy_files=["selected.yaml"],
+        )
+
+        assert result["source"] == "none"
+
+    def test_analyze_does_not_refetch_effective_until_after_first_policy_change(self):
+        diff = (
+            "+- value: hermetic_task.hermetic\n"
+            "+  componentNames:\n"
+            "+    - comp-a\n"
+            "+  effectiveUntil: 2026-09-30\n"
+        )
+        mod._mr_cache.store(
+            11,
+            [
+                {"new_path": "EnterpriseContractPolicy/one.yaml", "diff": diff},
+                {"new_path": "EnterpriseContractPolicy/two.yaml", "diff": diff},
+            ],
+        )
+
+        result = mod.analyze_mr_component_coverage(11, "hermetic_task.hermetic", ["comp-a"])
+
+        assert result["effective_until"] == "2026-09-30"
+
+    def test_analyze_returns_base_for_unstructured_description(self):
+        result = mod.analyze_mr_component_coverage(
+            12,
+            "hermetic_task.hermetic",
+            ["comp-a"],
+            mr_description="This description has no structured component section.",
+        )
+
+        assert result["source"] == "none"
+        assert result["missing"] == ["comp-a"]
+
+    def test_main_reports_unknown_command(self):
+        parser = MagicMock()
+        parser.parse_args.return_value = argparse.Namespace(command="unknown")
+        with patch("conforma_mr_ops.argparse.ArgumentParser", return_value=parser), patch(
+            "conforma_mr_ops.argparse.ArgumentParser.add_subparsers"
+        ):
+            try:
+                mod.main()
+            except SystemExit as exc:
+                assert exc.code == 1
+            else:
+                raise AssertionError("main() should reject an unknown command")
+        parser.print_help.assert_called_once()
+
+    @patch("conforma_mr_ops.gitlab_ops.get_client")
+    @patch("conforma_mr_ops.gitlab_ops.discover_token", return_value=None)
+    def test_module_entry_point_runs_main(self, mock_token, mock_get_client, monkeypatch):
+        project = MagicMock()
+        project.mergerequests.list.return_value = []
+        mock_get_client.return_value.projects.get.return_value = project
+        monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+        monkeypatch.setattr("sys.argv", ["conforma_mr_ops.py", "search-open-mrs", "--rule", "rule"])
+
+        with patch("builtins.print"):
+            runpy.run_path(mod.__file__, run_name="__main__")
+
+        mock_token.assert_called_once()
 
 
 class TestMainCli:

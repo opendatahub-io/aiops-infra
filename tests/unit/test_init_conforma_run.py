@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import runpy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,16 @@ import init_conforma_run
 
 
 class TestInitConformaRun:
+    def test_module_entry_point_invokes_main(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        monkeypatch.setattr("sys.argv", ["init_conforma_run.py", "rhoai-3.5ea2"])
+        script = Path(init_conforma_run.__file__).resolve()
+        with patch.object(init_conforma_run.conforma_context_ops, "install_wrapper"):
+            with pytest.raises(SystemExit) as exc_info:
+                runpy.run_path(str(script), run_name="__main__")
+
+        assert exc_info.value.code == 0
+
     def test_creates_run_dir_and_context(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
         monkeypatch.setattr("sys.argv", ["init_conforma_run.py", "rhoai-3.5ea2"])

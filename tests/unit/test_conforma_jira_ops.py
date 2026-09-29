@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 
 import pytest
 
@@ -654,6 +655,18 @@ class TestKonfluxStemsInText:
         ticket = {"summary": "conforma issue in odh-ogx-core"}
         assert mod._konflux_stems_in_text(ticket, ["odh-ogx-core-v3-5-ea-1"], None) == []
 
+    def test_component_overlap_without_explicit_scope_uses_aliases(self):
+        ticket = {"summary": "conforma issue with odh-llama-cpp-server-v3-5-ea-1"}
+        aliases = {
+            "odh-ogx-core-v3-5-ea-1": {
+                "odh-ogx-core-v3-5-ea-1",
+                "odh-llama-cpp-server-v3-5-ea-1",
+            }
+        }
+        assert mod._ticket_has_component_overlap(
+            ticket, ["odh-ogx-core-v3-5-ea-1"], aliases
+        ) is True
+
 
 class TestPrefetchPass2NoStem:
     def test_ticket_without_component_skipped(self, monkeypatch):
@@ -705,6 +718,44 @@ class TestExtractComponentsFromDescriptionEdges:
         assert mod._extract_components_from_description("no list here") == []
 
 
+def test_normalize_version_falls_back_for_unrecognized_release(monkeypatch):
+    monkeypatch.setattr(mod.conforma_release_component_ops, "normalize_release", lambda value: None)
+    assert mod._normalize_version("  custom-release  ") == "custom-release"
+
+
+def test_prefetch_analyzed_release_rejects_unconfirmed_evidence(monkeypatch):
+    ticket = _issue("RHOAIENG-91001", "Conforma violation: hermetic_task.hermetic in odh-a-v3-5")
+    _mock_discover(monkeypatch, [ticket])
+    monkeypatch.setattr(
+        "conforma_jira_ticket_ops.classify_ticket_evidence",
+        lambda *args, **kwargs: {"classification": "unconfirmed"},
+    )
+    result = mod.prefetch_open_jira_tickets(
+        ["hermetic_task.hermetic"], analyzed_release="rhoai-3.5"
+    )
+    assert result == {"hermetic_task.hermetic": []}
+
+
+def test_prefetch_analyzed_release_keeps_confirmed_evidence(monkeypatch):
+    ticket = _issue("RHOAIENG-91002", "Conforma violation: hermetic_task.hermetic in odh-a-v3-5")
+    _mock_discover(monkeypatch, [ticket])
+    monkeypatch.setattr(
+        "conforma_jira_ticket_ops.classify_ticket_evidence",
+        lambda *args, **kwargs: {"classification": "confirmed_conforma_violation"},
+    )
+    result = mod.prefetch_open_jira_tickets(
+        ["hermetic_task.hermetic"], analyzed_release="rhoai-3.5"
+    )
+    assert [item["key"] for item in result["hermetic_task.hermetic"]] == ["RHOAIENG-91002"]
+
+
+def test_prefetch_does_not_assign_duplicate_ticket_rule(monkeypatch):
+    ticket = _issue("RHOAIENG-91003", "Conforma violation: hermetic_task.hermetic in odh-a-v3-5")
+    _mock_discover(monkeypatch, [ticket, ticket.copy()])
+    result = mod.prefetch_open_jira_tickets(["hermetic_task.hermetic"])
+    assert [item["key"] for item in result["hermetic_task.hermetic"]] == ["RHOAIENG-91003"]
+
+
 class TestInferRuleFromTextEdges:
     def test_same_rule_prefix_different_suffix_confirmed_by_suffix_in_text(self):
         text = "about rpm_signature.allowed:aaaa111122223333 and 1234567890abcdef"
@@ -714,6 +765,9 @@ class TestInferRuleFromTextEdges:
         # rule.split(".")[0] contains a colon -> rule_family is re-split
         text = "weird:prefix.name:suffix appears here"
         assert mod._infer_rule_from_text(text, "weird:prefix.name:suffix") == "confirmed"
+
+    def test_colon_rule_with_unmatched_suffix_is_unconfirmed(self):
+        assert mod._infer_rule_from_text("unrelated text", "custom.rule:value") == "unconfirmed"
 
 
 class TestMain:
@@ -731,3 +785,9 @@ class TestMain:
         with pytest.raises(SystemExit):
             mod.main()
         assert "usage" in capsys.readouterr().out.lower()
+
+    def test_module_entry_point(self, monkeypatch, capsys):
+        monkeypatch.setattr("sys.argv", ["conforma_jira_ops.py", "search-tickets", "--rules", "r1"])
+        monkeypatch.setattr("conforma_jira_ticket_ops.discover_conforma_tickets", lambda **kw: [])
+        runpy.run_module("conforma_jira_ops", run_name="__main__")
+        assert json.loads(capsys.readouterr().out) == {"r1": []}

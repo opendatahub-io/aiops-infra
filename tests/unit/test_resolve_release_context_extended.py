@@ -4,6 +4,7 @@ list_all, and main() branches missed by the base test file.
 
 from __future__ import annotations
 
+import runpy
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -120,6 +121,30 @@ class TestListAll:
         assert result["status"] == "list"
         assert result["available_versions"] == []
 
+    def test_resolve_without_environment_filters_policy_files(self, monkeypatch):
+        monkeypatch.setenv("KONFLUX_CLUSTER_DOMAIN", "test.example.com")
+        monkeypatch.setenv("KONFLUX_TENANT", "test-tenant")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_FILES", "fbc-rhoai-prod.yaml")
+        monkeypatch.setenv("KONFLUX_SELF_SERVICE_FILES", "fbc-rhoai-prod.yaml")
+        with (
+            patch.object(mod.konflux_environment, "load"),
+            patch.object(mod, "extract_environment", return_value=("3.4", "")),
+            patch.object(mod, "list_version_dirs", return_value=["v3.4"]),
+            patch.object(mod.release_dates, "get_eos_date_with_source", return_value=(None, "")),
+            patch.object(
+                mod.release_dates,
+                "get_upcoming_release_date_with_details",
+                return_value=("2026-10-14", "fixture", ""),
+            ),
+            patch.object(
+                mod.release_dates,
+                "get_code_freeze_date_with_details",
+                return_value=("2026-08-01", "fixture", ""),
+            ),
+        ):
+            result = mod.resolve("3.4")
+        assert result["status"] == "error"
+
 
 class TestMainListFlag:
     """Tests for main() with --list flag."""
@@ -145,6 +170,16 @@ class TestMainListFlag:
         with patch.object(mod, "list_all", return_value=mock_result):
             rc = mod.main()
         assert rc == 1
+
+    def test_module_entry_point_exits_with_error_status(self, monkeypatch, capsys):
+        monkeypatch.delenv("KONFLUX_CLUSTER_DOMAIN", raising=False)
+        monkeypatch.delenv("KONFLUX_TENANT", raising=False)
+        monkeypatch.delenv("KONFLUX_NAMESPACE", raising=False)
+        monkeypatch.setattr(sys, "argv", ["resolve_release_context.py", "--query", "3.4"])
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(mod.__file__, run_name="__main__")
+        assert exc_info.value.code == 1
+        assert "KONFLUX_CLUSTER_DOMAIN" in capsys.readouterr().out
 
 
 def _resolved(v="v3.4"):

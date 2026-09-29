@@ -149,6 +149,10 @@ class TestParseQuery:
     def test_rhoai_dot_separator_ga(self):
         assert mod.parse_query("rhoai.3-4") == "v3.4"
 
+    def test_prose_match_that_cannot_be_normalized_continues_search(self):
+        with patch.object(mod, "_normalize_version_candidate", return_value=None):
+            assert mod.parse_query("release 3.4") is None
+
 
 # ---------------------------------------------------------------------------
 # version derivation tests (pure logic)
@@ -634,6 +638,18 @@ class TestBuildLinks:
         )
         assert "cluster_console" not in links
 
+    def test_policy_directory_link_is_omitted_without_policy_directory(self):
+        links = mod._build_links(
+            cluster_domain="stone-stg-p01.hjvn.p1",
+            policy_dir="",
+            gitlab_host="gitlab.example.com",
+            gitlab_project="test/project",
+            policy_files=["fbc-rhoai-prod.yaml"],
+            app_slug="rhoai",
+            environment="prod",
+        )
+        assert "policy_dir" not in links
+
     def test_policy_files_filtered_by_environment(self):
         all_files = [
             "fbc-rhoai-prod.yaml",
@@ -867,6 +883,16 @@ class TestOutputDir:
         ctx = yaml.safe_load((rundir / "context.yaml").read_text())
         assert ctx["steps"]["resolve"]["result"]["status"] == "not_found"
         assert "Version Not Found" in ctx["steps"]["resolve"]["result"]["confirmation_display"]
+
+    def test_main_error_reuses_existing_output_directory_context(self, mock_env, tmp_path, capsys):
+        conforma_context_ops.create(tmp_path, {})
+        with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
+            with patch("sys.argv", ["prog", "--query", "9.9", "--output-dir", str(tmp_path)]):
+                exit_code = mod.main()
+
+        assert exit_code == 1
+        output = json.loads(capsys.readouterr().out)
+        assert output["rundir"] == str(tmp_path)
 
 
 # ---------------------------------------------------------------------------
