@@ -16,6 +16,10 @@ contains only active and outstanding work.
 | [exception-expiry-components-extra-args.md](exception-expiry-components-extra-args.md) | Show exception components and same-line extra arguments in expiry TODOs | NOT STARTED | Existing exception expiry extraction and TODO renderer |
 | [move-generic-expiring-exceptions-to-warnings.md](move-generic-expiring-exceptions-to-warnings.md) | Move generic expiring exceptions from TODO/DONE into a warning section | NOT STARTED | Existing expiry renderer, section ledger, and presentation validator |
 | [shared-policy-exception-matcher-variations.md](shared-policy-exception-matcher-variations.md) | Cover real current and historical policy exception formats in the shared matcher | NOT STARTED | Shared Conforma policy exception matcher plan |
+| [ec-based-violation-exception-coverage.md](ec-based-violation-exception-coverage.md) | Use Enterprise Contract validation for published-policy violation exception coverage | NOT STARTED | Existing `conforma_ec_validate.py` and published policy context |
+| [open-merge-request-enterprise-contract-coverage.md](open-merge-request-enterprise-contract-coverage.md) | Validate open Merge Request policy exceptions with isolated Enterprise Contract runs | NOT STARTED | [ec-based-violation-exception-coverage.md](ec-based-violation-exception-coverage.md), GitLab Merge Request discovery |
+| [local-policy-enterprise-contract-coverage.md](local-policy-enterprise-contract-coverage.md) | Run Enterprise Contract coverage with local copies of context-confirmed policy files | NOT STARTED | Existing published-policy Enterprise Contract coverage |
+| [context-confirmation-completeness-gate.md](context-confirmation-completeness-gate.md) | Require complete environment-specific context confirmation and date-aware release gating | PLAN READY — AWAITING IMPLEMENTATION | User-approved design |
 
 ## Execution order
 

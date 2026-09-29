@@ -236,9 +236,15 @@ def get_code_freeze_date(release: str) -> Optional[str]:
     or the milestone is absent (e.g. code freeze date already past and
     removed from the YAML).
     """
+    date, _, _ = get_code_freeze_date_with_details(release)
+    return date
+
+
+def get_code_freeze_date_with_details(release: str) -> tuple[Optional[str], str, str]:
+    """Return code-freeze date, source link, and a deterministic lookup reason."""
     data = _fetch_release_data()
     if data is None:
-        return None
+        return None, "", f"could not fetch or parse {_RELEASE_DATA_FILE}"
 
     base_version = _release_to_base_version(release)
     target_type = _release_to_milestone_type(release)
@@ -252,7 +258,7 @@ def get_code_freeze_date(release: str) -> Optional[str]:
         try:
             rhoai = entry["products"]["rhoai"]
         except (KeyError, TypeError):
-            return None
+            return None, "", f"RHOAI release data has no product metadata for {base_version}"
 
         for milestone in rhoai.get("milestones", []):
             if not isinstance(milestone, dict):
@@ -260,7 +266,7 @@ def get_code_freeze_date(release: str) -> Optional[str]:
             if milestone.get("type") == code_freeze_type:
                 date_val = milestone.get("date")
                 if date_val:
-                    return str(date_val)
+                    return str(date_val), RELEASE_DATA_LINK, ""
 
         if target_type == "ga":
             for milestone in rhoai.get("milestones", []):
@@ -269,19 +275,17 @@ def get_code_freeze_date(release: str) -> Optional[str]:
                 if milestone.get("type") == "code_freeze":
                     date_val = milestone.get("date")
                     if date_val:
-                        return str(date_val)
+                        return str(date_val), RELEASE_DATA_LINK, ""
 
-        return None
+        return None, "", f"no {code_freeze_type} milestone was found for {base_version}"
 
-    return None
+    return None, "", f"release {base_version} was not found in {_RELEASE_DATA_FILE}"
 
 
 def get_code_freeze_date_with_source(release: str) -> tuple[Optional[str], str]:
     """Return ``(date, source_link)`` for the code freeze date."""
-    date = get_code_freeze_date(release)
-    if date:
-        return date, RELEASE_DATA_LINK
-    return None, ""
+    date, source, _ = get_code_freeze_date_with_details(release)
+    return date, source
 
 
 def get_upcoming_release_date_with_source(release: str) -> tuple[Optional[str], str]:
@@ -293,6 +297,30 @@ def get_upcoming_release_date_with_source(release: str) -> tuple[Optional[str], 
     if date:
         return date, RELEASE_DATA_LINK
     return None, ""
+
+
+def get_upcoming_release_date_with_details(release: str) -> tuple[Optional[str], str, str]:
+    """Return upcoming release date, source link, and a deterministic reason."""
+    data = _fetch_release_data()
+    if data is None:
+        return None, "", f"could not fetch or parse {_RELEASE_DATA_FILE}"
+
+    base_version = _release_to_base_version(release)
+    target_type = _release_to_milestone_type(release)
+    for entry in data.get("supported", []):
+        if not isinstance(entry, dict) or str(entry.get("version", "")) != base_version:
+            continue
+        try:
+            rhoai = entry["products"]["rhoai"]
+        except (KeyError, TypeError):
+            return None, "", f"RHOAI release data has no product metadata for {base_version}"
+        for milestone in rhoai.get("milestones", []):
+            if not isinstance(milestone, dict):
+                continue
+            if milestone.get("type") == target_type and milestone.get("date"):
+                return str(milestone["date"]), RELEASE_DATA_LINK, ""
+        return None, "", f"no {target_type} milestone was found for {base_version}"
+    return None, "", f"release {base_version} was not found in {_RELEASE_DATA_FILE}"
 
 
 def get_effective_until(release: str) -> Optional[str]:

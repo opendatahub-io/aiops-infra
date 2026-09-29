@@ -390,6 +390,8 @@ class TestValidateEcAgainstCsv:
         assert result["validated"] is False
         assert result["divergence_count"] == 2
         assert len(result["divergences"]) == 2
+        assert result["policy_changed_count"] == 2
+        assert all(item["resolution"] == "policy_changed" for item in result["policy_changed_resolutions"])
 
     def test_mixed(self):
         csv_viols = {"comp1": {"rule.a", "rule.b", "rule.c"}}
@@ -600,6 +602,14 @@ class TestDownloadEcBinary:
 
 
 class TestRunEcValidate:
+    @pytest.mark.parametrize("value, expected", [("30m", 1860), ("30m0s", 1860), ("45s", 105)])
+    def test_timeout_seconds_accepts_enterprise_contract_duration(self, value, expected):
+        assert conforma_ec_validate._timeout_seconds(value) == expected
+
+    def test_timeout_seconds_rejects_unknown_duration(self):
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="Unsupported"):
+            conforma_ec_validate._timeout_seconds("30 minutes")
+
     @patch("subprocess.run")
     def test_hard_fails_on_missing_output(self, mock_run, tmp_path):
         mock_run.return_value = MagicMock(returncode=1, stderr="failed", stdout="")
@@ -659,3 +669,63 @@ class TestRunEcValidate:
         assert "--show-successes" in cmd
         assert "--images" in cmd
         assert "--policy" in cmd
+
+    @patch("subprocess.run")
+    def test_published_policy_uses_report_command(self, mock_run, tmp_path):
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stderr="",
+            stdout="components:\n  - name: comp1\n    violations: []\n    successes: []\n",
+        )
+
+        result = conforma_ec_validate.run_ec_validate_published(
+            ec_binary=Path("/usr/bin/ec"),
+            spec_json=str(tmp_path / "snapshot.json"),
+            policy_reference="rhtap-releng-tenant/registry-rhoai-stage",
+            output_dir=str(tmp_path / "output"),
+        )
+
+        assert result["components"][0]["name"] == "comp1"
+        cmd = mock_run.call_args[0][0]
+        assert "--file-path" in cmd
+        assert "--images" not in cmd
+        assert cmd[cmd.index("--policy") + 1] == "rhtap-releng-tenant/registry-rhoai-stage"
+        assert cmd[cmd.index("--public-key") + 1] == "k8s://openshift-pipelines/public-key"
+        assert (tmp_path / "output" / "ec-report.yaml").exists()
+
+    @patch("subprocess.run")
+    def test_published_policy_failure_is_hard_error(self, mock_run, tmp_path):
+        mock_run.return_value = MagicMock(
+            returncode=1,
+            stderr="policy unavailable",
+            stdout="",
+        )
+
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="policy unavailable"):
+            conforma_ec_validate.run_ec_validate_published(
+                ec_binary=Path("/usr/bin/ec"),
+                spec_json=str(tmp_path / "snapshot.json"),
+                policy_reference="rhtap-releng-tenant/registry-rhoai-stage",
+                output_dir=str(tmp_path / "output"),
+            )
+
+    @pytest.mark.parametrize("stdout", ["not: [yaml", "[]"])
+    @patch("subprocess.run")
+    def test_published_policy_requires_structured_yaml(self, mock_run, tmp_path, stdout):
+        mock_run.return_value = MagicMock(returncode=0, stderr="", stdout=stdout)
+        with pytest.raises(conforma_ec_validate.EcValidateError):
+            conforma_ec_validate.run_ec_validate_published(
+                Path("/usr/bin/ec"), "snapshot.json", "tenant/policy", str(tmp_path / "output")
+            )
+
+    @patch("subprocess.run")
+    def test_published_policy_keeps_structured_report_when_ec_fails(self, mock_run, tmp_path):
+        mock_run.return_value = MagicMock(
+            returncode=1,
+            stderr="active violations",
+            stdout="components: []\n",
+        )
+        result = conforma_ec_validate.run_ec_validate_published(
+            Path("/usr/bin/ec"), "snapshot.json", "tenant/policy", str(tmp_path / "output")
+        )
+        assert result == {"components": []}

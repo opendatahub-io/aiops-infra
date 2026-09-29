@@ -23,6 +23,7 @@ from guide_renderers import render_key_takeaways
 from guide_renderers import write_todo_preview
 from conforma_constants import TODO_PREVIEW_FILENAME
 from guide_renderers import _find_covering_mr
+from guide_renderers import _policy_file_link
 from guide_renderers import _violation_count
 from guide_renderers import _compute_violation_buckets
 from guide_renderers import _build_jira_cell
@@ -3813,6 +3814,62 @@ class TestTodoPreamble:
         output = render_key_takeaways(coverage, result, by_cr)
         assert "## TODO" in output
         assert "TODO #1" in output
+
+    def test_policy_change_is_done_with_source_details_and_policy_link(self):
+        coverage = _make_coverage_data(
+            violations=[
+                {
+                    "rule": "rule-a",
+                    "coverage": "policy_changed",
+                    "all_components": ["comp-a"],
+                    "covered_components": [],
+                    "uncovered_components": [],
+                    "resolved_components": ["comp-a"],
+                    "open_merge_requests": [],
+                }
+            ],
+            ec_validation={"policy_by_component": {"comp-a": "policy-a.yaml"}},
+        )
+        output = render_key_takeaways(
+            coverage,
+            _make_analysis_result(total_violations=1),
+            {("rule-a", "comp-a"): 1},
+            policy_files=[{"name": "policy-a.yaml", "url": "https://gitlab/policy-a.yaml"}],
+            source_records=[
+                {
+                    "type": "violation",
+                    "code": "rule-a",
+                    "full_violation_code": "rule-a:detail",
+                    "component_name": "comp-a",
+                    "semantic_detail": "detail",
+                }
+            ],
+        )
+        assert "DONE" in output
+        assert "`rule-a:detail`" in output
+        assert "detail" in output
+        assert "[policy-a.yaml](https://gitlab/policy-a.yaml)" in output
+        assert "changed recently" in output
+        assert "gone and solved" in output
+
+    def test_policy_change_without_context_policy_link_uses_safe_name(self):
+        assert _policy_file_link("policy-a.yaml", []) == "`policy-a.yaml`"
+
+    def test_policy_file_link_matches_by_stem(self):
+        assert _policy_file_link(
+            "dir/policy-a.yaml",
+            [
+                {"name": "other.yaml", "url": "https://gitlab/other.yaml"},
+                {"name": "policy-a.yaml", "url": "https://gitlab/policy-a.yaml"},
+            ],
+        ) == "[policy-a.yaml](https://gitlab/policy-a.yaml)"
+
+    def test_resolution_guide_does_not_repeat_policy_change_as_todo(self):
+        output = render_resolution_guide(
+            {"violations": [{"rule": "rule-a", "coverage": "policy_changed", "total_components": 1}]},
+            {"violations": []},
+        )
+        assert "`rule-a`" not in output
 
     def test_latest_build_missing_violations_are_always_todo_one(self):
         coverage = _make_coverage_data(

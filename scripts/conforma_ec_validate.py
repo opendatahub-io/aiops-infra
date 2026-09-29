@@ -12,6 +12,7 @@ import csv
 import json
 import os
 import platform
+import re
 import stat
 import subprocess
 import sys
@@ -38,6 +39,14 @@ EC_VALIDATE_TIMEOUT = "30m"
 
 class EcValidateError(Exception):
     """Hard failure from ec validate operations."""
+
+
+def _timeout_seconds(timeout: str) -> int:
+    """Convert Enterprise Contract duration syntax to a subprocess timeout."""
+    match = re.fullmatch(r"(?:(\d+)m)?(?:(\d+)s)?", timeout.strip())
+    if not match or not any(match.groups()):
+        raise EcValidateError(f"Unsupported Enterprise Contract timeout: {timeout}")
+    return int(match.group(1) or 0) * 60 + int(match.group(2) or 0) + 60
 
 
 def ensure_ec_binary() -> Path:
@@ -271,7 +280,7 @@ def run_ec_validate(
         cmd,
         capture_output=True,
         text=True,
-        timeout=int(timeout.rstrip("m")) * 60 + 60,
+        timeout=_timeout_seconds(timeout),
     )
 
     if not violations_path.exists():
@@ -284,6 +293,81 @@ def run_ec_validate(
     with open(violations_path, encoding="utf-8") as f:
         data = json.load(f)
 
+    return data
+
+
+def run_ec_validate_published(
+    ec_binary: Path,
+    spec_json: str,
+    policy_reference: str,
+    output_dir: str,
+    public_key: str = "k8s://openshift-pipelines/public-key",
+    extra_rule_data: str = "pipeline_intention=release",
+    timeout: str = EC_VALIDATE_TIMEOUT,
+) -> dict:
+    """Run ``ec validate image`` against a published policy reference.
+
+    This follows the published-policy invocation used by the Conforma
+    workflow. Unlike :func:`run_ec_validate`, it does not rewrite a local
+    policy or skip signature checks. The YAML report is retained in the run
+    directory and parsed into the same structure used by the extractors.
+    """
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report_path = out_dir / "ec-report.yaml"
+    cmd = [
+        str(ec_binary),
+        "validate",
+        "image",
+        "--file-path",
+        str(spec_json),
+        "--policy",
+        policy_reference,
+        "--public-key",
+        public_key,
+        "--extra-rule-data",
+        extra_rule_data,
+        "--ignore-rekor",
+        "true",
+        "--info",
+        "--output",
+        "yaml",
+        "--timeout",
+        timeout,
+    ]
+    print(f"Running: {' '.join(cmd)}", file=sys.stderr, flush=True)
+
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=_timeout_seconds(timeout),
+    )
+    if not result.stdout.strip():
+        raise EcValidateError(
+            f"ec validate image did not produce a YAML report for published policy {policy_reference}.\n"
+            f"stderr: {result.stderr}\n"
+            f"exit code: {result.returncode}"
+        )
+
+    try:
+        data = yaml.safe_load(result.stdout)
+    except yaml.YAMLError as exc:
+        raise EcValidateError(
+            f"ec validate image produced invalid YAML for published policy {policy_reference}: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise EcValidateError(
+            f"ec validate image produced no structured report for published policy {policy_reference}"
+        )
+    report_path.write_text(result.stdout, encoding="utf-8")
+    if result.returncode != 0:
+        print(
+            f"ec validate image returned exit code {result.returncode} for published policy "
+            f"{policy_reference}; using the structured report for coverage classification.",
+            file=sys.stderr,
+            flush=True,
+        )
     return data
 
 
@@ -370,6 +454,7 @@ def validate_ec_against_csv(
                     {
                         "component": comp,
                         "violation_code": code,
+                        "resolution": "policy_changed",
                         "reason": (
                             "The source CSV report lists this as a violation, but "
                             "running Conforma now does not evaluate this rule for "
@@ -389,6 +474,8 @@ def validate_ec_against_csv(
         "confirmed_covered": confirmed_covered,
         "divergence_count": len(divergences),
         "divergences": divergences,
+        "policy_changed_count": len(divergences),
+        "policy_changed_resolutions": divergences,
     }
 
 

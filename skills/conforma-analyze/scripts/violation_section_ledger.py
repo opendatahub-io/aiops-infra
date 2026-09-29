@@ -24,6 +24,7 @@ SECTION_OPEN_MR = "open-merge-requests-not-merged"
 SECTION_WARNINGS_BEFORE_RELEASE = "warnings-before-release"
 SECTION_WARNINGS_AFTER_RELEASE = "warnings-after-release"
 SECTION_COVERED = "covered-violations"
+SECTION_POLICY_CHANGED = "policy-changed-resolutions"
 SECTION_LATEST_BUILD_MISSING = "latest-build-missing-violations"
 
 VIOLATION_SECTION_IDS = (
@@ -127,6 +128,7 @@ def _coverage_for(identity: AtomicViolationIdentity, coverage_data: dict) -> dic
         components = set(item.get("all_components", []))
         components.update(item.get("covered_components", []))
         components.update(item.get("uncovered_components", []))
+        components.update(item.get("resolved_components", []))
         if identity.component in components:
             return item
     return None
@@ -163,8 +165,11 @@ def _owner_for(identity: AtomicViolationIdentity, item: dict | None, upcoming_re
 
     covered = set(item.get("covered_components", []))
     uncovered = set(item.get("uncovered_components", []))
+    resolved = set(item.get("resolved_components", []))
     coverage = item.get("coverage")
-    if coverage not in {"fully_covered", "partially_covered", "not_covered"}:
+    if identity.component in resolved:
+        return SECTION_POLICY_CHANGED, "DONE", ("current Conforma validation confirms the violation is gone",), set()
+    if coverage not in {"fully_covered", "partially_covered", "not_covered", "policy_changed"}:
         return SECTION_NO_EXCEPTION, "TODO", ("coverage status is unknown",), set()
     if identity.component not in covered and identity.component not in uncovered:
         return SECTION_NO_EXCEPTION, "TODO", ("component coverage is unknown",), set()

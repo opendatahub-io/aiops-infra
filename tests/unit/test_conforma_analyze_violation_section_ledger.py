@@ -6,6 +6,7 @@ from violation_section_ledger import (
     SECTION_EXPIRING_SOON,
     SECTION_NO_EXCEPTION,
     SECTION_OPEN_MR,
+    SECTION_POLICY_CHANGED,
     AtomicViolationIdentity,
     build_violation_section_ledger,
     section_marker,
@@ -76,6 +77,23 @@ def test_open_merge_request_remains_todo_even_when_it_has_coverage_data():
     entry = next(iter(ledger.entries.values()))
     assert entry.owner == SECTION_OPEN_MR
     assert entry.status == "TODO"
+
+
+def test_policy_change_resolution_has_only_done_owner():
+    ledger = build_violation_section_ledger(
+        [{"code": "rule.a", "component_name": "component-a", "semantic_detail": "old detail"}],
+        _coverage(
+            {
+                **_item("rule.a", "component-a", coverage="policy_changed"),
+                "resolved_components": ["component-a"],
+            }
+        ),
+    )
+
+    entry = next(iter(ledger.entries.values()))
+    assert entry.owner == SECTION_POLICY_CHANGED
+    assert entry.status == "DONE"
+    assert ledger.entries_for(SECTION_POLICY_CHANGED) == [entry]
 
 
 def test_missing_coverage_and_release_data_are_todo_not_done():

@@ -141,3 +141,33 @@ class TestPassthrough:
             ["skills/conforma-analyze/scripts/analyze_csv_report.py", "--help"],
         )
         assert result.returncode == 0
+        assert "usage: analyze_csv_report.py" in result.stdout
+        assert "Script not found" not in result.stderr
+        assert "/.conforma/bin/skills/" not in result.stderr
+
+    def test_skills_path_from_active_context_uses_repository_root(self, tmp_path):
+        conforma_dir = tmp_path / ".conforma"
+        active = conforma_dir / ".conforma-active"
+        run_dir = conforma_dir / "run1"
+        run_dir.mkdir(parents=True)
+        active.symlink_to(run_dir)
+
+        repo = tmp_path / "repo"
+        script = repo / "skills" / "conforma-analyze" / "scripts" / "analyze_csv_report.py"
+        script.parent.mkdir(parents=True)
+        (repo / "pyproject.toml").write_text("[project]\n")
+        script.write_text('print("analysis-from-context")\n')
+        (run_dir / "context.yaml").write_text(f"aiops_infra_root: {repo}\n")
+
+        env = {
+            "HOME": str(tmp_path),
+            "PATH": os.environ.get("PATH", ""),
+        }
+        result = _run(
+            ["skills/conforma-analyze/scripts/analyze_csv_report.py"],
+            env=env,
+            cwd=str(tmp_path),
+        )
+        assert result.returncode == 0
+        assert result.stdout.strip() == "analysis-from-context"
+        assert "/.conforma/bin/skills/" not in result.stderr

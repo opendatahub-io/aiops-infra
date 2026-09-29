@@ -403,6 +403,96 @@ class TestRunEcCoverage:
         assert result["successes"]["odh-a-v3-4"] == {"rule.y"}
 
 
+class TestPublishedEcCoverage:
+    def test_runs_once_per_published_policy(self, tmp_path, monkeypatch):
+        csv = _write_csv(tmp_path)
+        calls = []
+        monkeypatch.setattr(mod.conforma_ec_validate, "ensure_ec_binary", lambda: Path("/usr/bin/ec"))
+        monkeypatch.setattr(
+            mod.conforma_ec_validate,
+            "build_snapshot_from_csv",
+            lambda *_a, **_k: (tmp_path / "spec.json", [{"name": "odh-a-v3-4", "containerImage": "img@sha256:a"}]),
+        )
+        monkeypatch.setattr(
+            mod.conforma_ec_validate,
+            "build_snapshot_from_entries",
+            lambda _entries, output: Path(output),
+        )
+        monkeypatch.setattr(
+            mod,
+            "_load_component_policy_mapping",
+            lambda: [{"pattern": "odh-*", "policy_prefix": "fbc-"}],
+        )
+        monkeypatch.setattr(
+            mod.conforma_ec_validate,
+            "run_ec_validate_published",
+            lambda _binary, _snapshot, reference, _output: (
+                calls.append(reference)
+                or {"components": [{"name": "odh-a-v3-4", "violations": [], "successes": []}]}
+            ),
+        )
+        monkeypatch.setattr(
+            mod.conforma_ec_validate,
+            "extract_csv_violations",
+            lambda *_a, **_k: {"odh-a-v3-4": set()},
+        )
+
+        result = mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], "rhtap-releng-tenant")
+
+        assert calls == ["rhtap-releng-tenant/fbc-rhoai-stage"]
+        assert result["policy_references"] == {
+            "fbc-rhoai-stage.yaml": "rhtap-releng-tenant/fbc-rhoai-stage"
+        }
+        assert result["validation"]["validated"] is True
+
+    def test_requires_policy_tenant(self, tmp_path, monkeypatch):
+        csv = _write_csv(tmp_path)
+        monkeypatch.setattr(mod.conforma_ec_validate, "ensure_ec_binary", lambda: Path("/usr/bin/ec"))
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="policy tenant"):
+            mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], "")
+
+    def test_rejects_unexpected_policy_file_name(self):
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="unexpected policy file"):
+            mod._published_policy_reference("tenant", "policy.json")
+
+    def test_rejects_missing_policy_tenant_when_building_reference(self):
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="policy tenant"):
+            mod._published_policy_reference("", "policy.yaml")
+
+    def test_skips_published_policy_without_assigned_components(self, tmp_path, monkeypatch):
+        csv = _write_csv(tmp_path)
+        calls = []
+        monkeypatch.setattr(mod.conforma_ec_validate, "ensure_ec_binary", lambda: Path("/usr/bin/ec"))
+        monkeypatch.setattr(
+            mod.conforma_ec_validate,
+            "run_ec_validate_published",
+            lambda *_args, **_kwargs: calls.append(True) or {"components": []},
+        )
+        monkeypatch.setattr(mod, "_load_component_policy_mapping", lambda: [{"pattern": "odh-*", "policy_prefix": "fbc-"}])
+        result = mod._run_published_ec_coverage(
+            str(csv), ["fbc-rhoai-stage.yaml", "unused-rhoai-stage.yaml"], "tenant"
+        )
+        assert calls == [True]
+        assert "unused-rhoai-stage.yaml" not in result["policy_references"]
+
+    def test_requires_published_policy_files(self, tmp_path, monkeypatch):
+        csv = _write_csv(tmp_path)
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="policy files"):
+            mod._run_published_ec_coverage(str(csv), [], "tenant")
+
+    def test_fails_when_component_is_unmapped(self, tmp_path, monkeypatch):
+        csv = _write_csv(tmp_path)
+        monkeypatch.setattr(mod.conforma_ec_validate, "ensure_ec_binary", lambda: Path("/usr/bin/ec"))
+        monkeypatch.setattr(
+            mod.conforma_ec_validate,
+            "build_snapshot_from_csv",
+            lambda *_a, **_k: (tmp_path / "spec.json", [{"name": "unknown", "containerImage": "img@sha256:a"}]),
+        )
+        monkeypatch.setattr(mod, "_load_component_policy_mapping", lambda: [])
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="did not assign every"):
+            mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], "tenant")
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # check_violations_coverage
 # ──────────────────────────────────────────────────────────────────────────────
@@ -476,7 +566,7 @@ def _make_run_env(tmp_path, monkeypatch, components=None, ec_result=None):
                 "divergence_count": 0,
             },
         }
-    monkeypatch.setattr(mod, "_run_ec_coverage", lambda *a, **k: ec_result)
+    monkeypatch.setattr(mod, "_run_published_ec_coverage", lambda *a, **k: ec_result)
     return str(csv_path), str(clone_dir)
 
 
@@ -519,7 +609,7 @@ class TestCheckViolationsCoverageErrors:
         )
         assert "csv is required" in result["error"]
 
-    def test_ec_validation_is_disabled_by_default(self, tmp_path, monkeypatch):
+    def test_ec_validation_can_be_disabled_explicitly(self, tmp_path, monkeypatch):
         vpath = _write_violations_yaml(tmp_path)
         csv_path, clone_dir = _make_run_env(tmp_path, monkeypatch)
         _mock_auth(monkeypatch)
@@ -536,10 +626,28 @@ class TestCheckViolationsCoverageErrors:
             clone_dir=clone_dir,
             csv_path=csv_path,
             require_slack=False,
+            run_ec_validation=False,
         )
 
         assert "error" not in result
         assert result["ec_validation_enabled"] is False
+
+    def test_ec_validation_is_enabled_by_default(self, tmp_path, monkeypatch):
+        vpath = _write_violations_yaml(tmp_path)
+        csv_path, clone_dir = _make_run_env(tmp_path, monkeypatch)
+        _mock_auth(monkeypatch)
+
+        result = mod.check_violations_coverage(
+            vpath,
+            ["fbc.yaml"],
+            "prod",
+            clone_dir=clone_dir,
+            csv_path=csv_path,
+            require_slack=False,
+        )
+
+        assert "error" not in result
+        assert result["ec_validation_enabled"] is True
 
     def test_ec_validation_can_be_skipped_without_csv(self, tmp_path, monkeypatch):
         vpath = _write_violations_yaml(tmp_path)
@@ -1214,7 +1322,7 @@ class TestMainEdgeCases:
         assert captured["clone_dir"] == str(tmp_path / "konflux-release-data")
         assert captured["policy_files"] == ["fbc-rhoai-prod.yaml"]
         assert str(run_dir) in captured["csv_path"]
-        assert captured["run_ec_validation"] is False
+        assert captured["run_ec_validation"] is True
 
     def test_explicit_ec_validation_flag_is_forwarded(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))

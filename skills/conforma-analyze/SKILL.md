@@ -33,6 +33,16 @@ If the user only asks "does a report exist?" — answer the existence question (
 
 **Violation of this rule is a hard failure.** If you catch yourself about to do any of the above, STOP immediately and follow the workflow from step 1.
 
+## Execution Contract: One Workflow Stage at a Time
+
+The full analysis workflow is stateful. Every stage writes inputs for later stages, so dependent stages MUST run in order and in separate tool calls. Complete one command successfully before starting the next command.
+
+The agent MUST NOT use `Promise.all`, parallel shell commands, ad-hoc backgrounding, manual polling, or a manually reconstructed path for workflow stages. Use the exact wrapper command shown by the workflow. The only permitted background execution is the deterministic `run_long_task.py` runner, and every wait command it emits MUST be copied verbatim.
+
+Internal parallelism implemented by a deterministic workflow script, such as independent prefetches inside `violations_coverage.py`, is script-owned and does not permit the agent to run workflow stages concurrently.
+
+If a command reports `script not found` or a path under `~/.conforma/bin` instead of the repository root, STOP. Report the exact command and error, then retry only the canonical `~/.conforma/bin/conforma_run.sh <script-path> [args...]` command after confirming the wrapper's resolved repository root. Never bypass the wrapper or switch to manual exploration.
+
 ### Required prerequisite-failure presentation
 
 The prerequisite command returns a JSON object even when it exits with status 1. On a required-check failure, always present its `display` field verbatim first. That field is the authoritative, deterministic remediation message and must not be reduced to a generic authentication summary. After displaying it, report the exact failed check and error, then stop and ask the user to choose the applicable Script Failure Policy option.
@@ -53,7 +63,7 @@ When presenting violation data — whether standalone or when handing off to the
 
 **Output presentation:** Read and follow [`skills/references/script-output-presentation.md`](../references/script-output-presentation.md) — all script output must be presented verbatim using the format rules defined there.
 
-**Step 0 — Initialize run**: Before running any script, initialize a conforma run with `init_conforma_run.py` (see `workflows/full-analysis.md`). This creates `context.yaml` with `aiops_infra_root` and `user_query`, and is the **only command where user input appears on the command line**. All subsequent steps use fixed commands that read parameters from `context.yaml`. The prerequisites check (step 1) persists auth results, including Slack availability, to `context.yaml` via `update_step()`. Slack coverage and current-policy `ec validate` coverage are disabled by default; pass `--require-slack true` and/or `--run-ec-validation` to `violations_coverage.py` only when explicitly requested. All `python3` commands below use `$_R` as the repo root prefix, resolved from `context.yaml`.
+**Step 0 — Initialize run**: Before running any script, initialize a conforma run with `init_conforma_run.py` (see `workflows/full-analysis.md`). This creates `context.yaml` with `aiops_infra_root` and `user_query`, and is the **only command where user input appears on the command line**. All subsequent steps use fixed commands that read parameters from `context.yaml`. The prerequisites check (step 1) persists auth results, including Slack availability, to `context.yaml` via `update_step()`. Slack coverage is disabled by default. Published-policy `ec validate` coverage is mandatory for ordinary analysis and uses the policy tenant and policy files resolved into `context.yaml`. All `python3` commands below use `$_R` as the repo root prefix, resolved from `context.yaml`.
 
 **Always run the unified prerequisite check first**:
 
@@ -77,6 +87,8 @@ This single command verifies:
 ```bash
 ~/.conforma/bin/conforma_run.sh scripts/component_catalog_ops.py ensure-repo
 ```
+
+**Context confirmation gate:** Release context resolution must provide the upcoming release date before the workflow can continue. The confirmation display must list all environment-specific Conforma policy files and self-service exception files used by downstream checks. A code-freeze date is optional, but when unavailable it must be displayed as `Unknown` with a deterministic reason; `Already passed` is valid only when a fetched code-freeze date is earlier than today. Relay the generated confirmation display verbatim.
 
 ## Remote Data Access Policy
 

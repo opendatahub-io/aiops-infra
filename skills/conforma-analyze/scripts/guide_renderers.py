@@ -17,6 +17,7 @@ import conforma_release_component_ops  # noqa: E402
 import konflux_environment  # noqa: E402
 from violation_section_ledger import (  # noqa: E402
     SECTION_COVERED,
+    SECTION_POLICY_CHANGED,
     SECTION_LATEST_BUILD_MISSING,
     SECTION_TOOLING,
     build_violation_section_ledger,
@@ -317,6 +318,15 @@ def _truncate_detail(detail: str, max_len: int = 60) -> str:
     if detail.startswith(("http://", "https://")):
         return f"[{truncated}]({detail})"
     return truncated
+
+
+def _policy_file_link(policy_name: str, policy_files: list[dict[str, str]] | None) -> str:
+    """Link a policy file from context confirmation without inventing a URL."""
+    for policy_file in policy_files or []:
+        if policy_file.get("name") == policy_name or Path(policy_file.get("name", "")).stem == Path(policy_name).stem:
+            url = policy_file.get("url", "")
+            return f"[{policy_file.get('name', policy_name)}]({url})" if url else f"`{policy_name}`"
+    return f"`{policy_name}`"
 
 
 def _compute_violation_buckets(
@@ -1398,6 +1408,48 @@ def render_key_takeaways(
         }
     )
 
+    policy_changed_rows = sorted(
+        (
+            entry.identity.full_code,
+            entry.identity.component,
+            entry.identity.semantic_detail,
+            entry.evidence,
+        )
+        for entry in violation_ledger.entries_for(SECTION_POLICY_CHANGED)
+    )
+    policy_changed_body = [
+        "",
+        "These violations were present in the source CSV, but the current Conforma validation no longer reports them.",
+        "The current validation confirms that the violation is gone and solved.",
+        "",
+    ]
+    for rule, component, detail, _evidence in policy_changed_rows:
+        policy_name = (coverage_data.get("ec_validation") or {}).get("policy_by_component", {}).get(component, "")
+        policy_link = _policy_file_link(policy_name, policy_files)
+        policy_changed_body.extend(
+            [
+                f"**Violation:** `{rule}` — component `{component}`"
+                + (f" — {detail}" if detail else ""),
+                f"The policy {policy_link} has changed recently.",
+                "A Conforma report run just now confirms that this violation is gone and solved.",
+                "",
+            ]
+        )
+    if not policy_changed_rows:
+        policy_changed_body.append("No source violations were resolved by a recent policy change.")
+    policy_changed_body.extend(["", "---"])
+    todo_sections.append(
+        {
+            "title": f"{len(policy_changed_rows):,} violations resolved by a recent policy change",
+            "count": len(policy_changed_rows),
+            "body": policy_changed_body,
+            "section_id": SECTION_POLICY_CHANGED,
+            "status": "DONE",
+            "pinned": False,
+            "priority": 2,
+        }
+    )
+
     # Sort actionable sections first by their stable logical priority.  Every
     # section remains in the inventory; zero-count sections move to DONE.
     def _sort_key(section: dict) -> tuple:
@@ -1793,6 +1845,9 @@ def render_resolution_guide(
         covered_count = v.get("covered_count", 0)
         coverage = v.get("coverage", "not_covered")
 
+        if coverage == "policy_changed":
+            continue
+
         base_rule = rule.split(":")[0]
         all_comps = v.get("all_components", [])
         unique_details: list[str] = []
@@ -1880,7 +1935,7 @@ def render_csv_source_fields(lines: list[str], violation: dict) -> None:
 
 def render_divergence_warning(lines: list[str], violation: dict) -> None:
     """Render a warning when ec does not evaluate some violations from the source report."""
-    divergences = violation.get("ec_divergences", [])
+    divergences = [d for d in violation.get("ec_divergences", []) if d.get("resolution") != "policy_changed"]
     if not divergences:
         return
 

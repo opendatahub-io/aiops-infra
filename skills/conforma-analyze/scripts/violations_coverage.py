@@ -459,6 +459,105 @@ def _run_ec_coverage(
     }
 
 
+def _published_policy_reference(policy_tenant: str, policy_file: str) -> str:
+    """Build the published Enterprise Contract policy reference."""
+    tenant = policy_tenant.strip()
+    policy_name = Path(policy_file).name
+    if not tenant:
+        raise conforma_ec_validate.EcValidateError(
+            "Cannot run published-policy ec coverage: the resolved Conforma policy tenant is missing."
+        )
+    if not policy_name.endswith(".yaml"):
+        raise conforma_ec_validate.EcValidateError(
+            f"Cannot build published-policy reference from unexpected policy file name: {policy_file}"
+        )
+    return f"{tenant}/{Path(policy_name).stem}"
+
+
+def _run_published_ec_coverage(
+    csv_path: str,
+    policy_files: list[str],
+    policy_tenant: str,
+) -> dict:
+    """Run one Enterprise Contract validation per published policy.
+
+    The snapshot is built once. Components are assigned to the published
+    policy file selected by the existing component-policy mapping, and each
+    policy receives one validation run containing all of its assigned images.
+    No YAML exception matching contributes to the coverage result.
+    """
+    if not policy_files:
+        raise conforma_ec_validate.EcValidateError("No published policy files were resolved for ec coverage.")
+    if not policy_tenant.strip():
+        raise conforma_ec_validate.EcValidateError(
+            "Cannot run published-policy ec coverage: the resolved Conforma policy tenant is missing."
+        )
+
+    work_dir = Path(csv_path).parent / "ec-validate"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    ec_binary = conforma_ec_validate.ensure_ec_binary()
+    spec_path, all_entries = conforma_ec_validate.build_snapshot_from_csv(csv_path, str(work_dir / "spec.json"))
+
+    policy_paths = [Path(policy_file).name for policy_file in policy_files]
+    mapping_rules = _load_component_policy_mapping()
+    component_groups = _group_components_by_policy(
+        list(dict.fromkeys(entry["name"] for entry in all_entries)),
+        [Path(policy_path) for policy_path in policy_paths],
+        mapping_rules,
+    )
+    assigned_components = set().union(*(set(components) for components in component_groups.values()))
+    all_components = {entry["name"] for entry in all_entries}
+    if assigned_components != all_components:
+        missing = sorted(all_components - assigned_components)
+        raise conforma_ec_validate.EcValidateError(
+            "Published-policy mapping did not assign every snapshot component: " + ", ".join(missing)
+        )
+
+    merged_violations: dict[str, set[str]] = {}
+    merged_successes: dict[str, set[str]] = {}
+    policy_references: dict[str, str] = {}
+    policy_by_component: dict[str, str] = {}
+    for policy_path in policy_paths:
+        assigned = set(component_groups.get(Path(policy_path), []))
+        if not assigned:
+            continue
+        policy_reference = _published_policy_reference(policy_tenant, policy_path)
+        policy_references[policy_path] = policy_reference
+        for component in assigned:
+            policy_by_component[component] = policy_path
+        policy_dir = work_dir / Path(policy_path).stem
+        policy_dir.mkdir(parents=True, exist_ok=True)
+        policy_entries = [entry for entry in all_entries if entry["name"] in assigned]
+        policy_snapshot = conforma_ec_validate.build_snapshot_from_entries(
+            policy_entries,
+            str(policy_dir / "spec.json"),
+        )
+        ec_output = conforma_ec_validate.run_ec_validate_published(
+            ec_binary,
+            str(policy_snapshot),
+            policy_reference,
+            str(policy_dir),
+        )
+        for component, codes in conforma_ec_validate.extract_ec_violations(ec_output).items():
+            merged_violations.setdefault(component, set()).update(codes)
+        for component, codes in conforma_ec_validate.extract_ec_successes(ec_output).items():
+            merged_successes.setdefault(component, set()).update(codes)
+
+    validation = conforma_ec_validate.validate_ec_against_csv(
+        conforma_ec_validate.extract_csv_violations(csv_path),
+        merged_violations,
+        merged_successes,
+    )
+    return {
+        "violations": merged_violations,
+        "successes": merged_successes,
+        "validation": validation,
+        "policy_references": policy_references,
+        "policy_by_component": policy_by_component,
+        "snapshot": str(spec_path),
+    }
+
+
 def _ec_coverage_for_rule(
     rule: str,
     components: list[str],
@@ -474,6 +573,11 @@ def _ec_coverage_for_rule(
       - Component not in ec output at all → uncovered
 
     Returns (covered, uncovered, coverage, coverage_label, divergences).
+
+    A component absent from both Enterprise Contract result sets is retained as
+    a policy-change resolution rather than an active uncovered violation. The
+    caller receives it separately through the divergence record and stores it
+    as ``resolved_components``.
     """
     covered = []
     uncovered = []
@@ -484,31 +588,40 @@ def _ec_coverage_for_rule(
         ec_succ = ec_successes.get(comp, set()) if ec_successes is not None else None
 
         if ec_viols is None:
-            uncovered.append(comp)
+            divergences.append(
+                {
+                    "component": comp,
+                    "violation_code": rule,
+                    "resolution": "policy_changed",
+                    "reason": (
+                        "The source CSV report lists this as a violation, but the current Conforma validation "
+                        "does not evaluate it. The policy may have changed since the source report."
+                    ),
+                }
+            )
         elif rule in ec_viols:
             uncovered.append(comp)
         elif ec_succ is not None and rule in ec_succ:
             covered.append(comp)
         elif ec_succ is not None:
-            uncovered.append(comp)
             divergences.append(
                 {
                     "component": comp,
                     "violation_code": rule,
+                    "resolution": "policy_changed",
                     "reason": (
-                        "The source CSV report lists this as a violation, but "
-                        "running Conforma now does not evaluate this rule for "
-                        "this component. The Conforma policy may have changed "
-                        "since the report was generated (rule renamed, removed "
-                        "from the policy bundle, or evaluation error). Coverage "
-                        "cannot be verified automatically."
+                        "The source CSV report lists this as a violation, but the current Conforma validation "
+                        "does not evaluate it. The policy may have changed since the source report."
                     ),
                 }
             )
         else:
             covered.append(comp)
 
-    if not uncovered:
+    if not uncovered and divergences:
+        coverage = "policy_changed"
+        coverage_label = "resolved — current Conforma validation confirms the violation is gone"
+    elif not uncovered:
         coverage = "fully_covered"
         coverage_label = "fully covered (verified by Conforma engine)"
     elif not covered:
@@ -533,10 +646,13 @@ def check_violations_coverage(
     csv_path: str | None = None,
     self_service_files: list[str] | None = None,
     discovery_dir: str | Path | None = None,
-    run_ec_validation: bool = False,
+    run_ec_validation: bool = True,
+    policy_tenant: str | None = None,
 ) -> dict:
     """Batch coverage check: read a violations YAML and check each violation's components
-    against existing exceptions in the policy file.
+    against existing exceptions in the policy file. Enterprise Contract
+    validation is enabled by default; callers that intentionally run a
+    metadata-only check must pass ``run_ec_validation=False`` explicitly.
 
     Returns a per-violation summary with coverage status so the agent can present
     an informed violation list (covered vs uncovered) without per-violation round trips.
@@ -694,24 +810,26 @@ def check_violations_coverage(
         conforma_policy_ops.refresh_clone(clone_dir)
         _log(f"Policy clone refreshed ({time.monotonic() - t0:.1f}s)")
 
-    # Run ec validate image once for authoritative coverage when explicitly
-    # requested. The normal report workflow uses the policy exception gate
-    # below and keeps this expensive, current-policy comparison available for
-    # occasional use through --run-ec-validation.
+    # Run ec validate image once per published policy for authoritative
+    # coverage. YAML policy matching below is metadata-only and never supplies
+    # the coverage verdict.
     ec_violations: dict[str, set[str]] | None = None
     ec_successes: dict[str, set[str]] | None = None
     ec_validation: dict | None = None
-    if run_ec_validation and csv_path and clone_dir:
+    if run_ec_validation and csv_path:
         t0 = time.monotonic()
-        ec_result = _run_ec_coverage(csv_path, clone_dir, policy_files, environment)
+        ec_result = _run_published_ec_coverage(csv_path, policy_files, policy_tenant or "")
         ec_violations = ec_result["violations"]
         ec_successes = ec_result["successes"]
         ec_validation = ec_result["validation"]
+        ec_validation["policy_references"] = ec_result.get("policy_references", {})
+        ec_validation["policy_by_component"] = ec_result.get("policy_by_component", {})
+        ec_validation["snapshot"] = ec_result.get("snapshot")
         _log(f"ec validate coverage complete ({time.monotonic() - t0:.1f}s)")
     elif run_ec_validation and not csv_path:
         return {"error": "--csv is required for ec-based coverage checking"}
     else:
-        _log("Skipping ec validate coverage; using the existing policy exception gate")
+        _log("Skipping ec validate coverage because it was explicitly disabled")
 
     _log(f"Checking exception coverage for {len(by_rule)} rules...")
     results = []
@@ -806,6 +924,11 @@ def check_violations_coverage(
             }
 
         if not run_ec_validation:
+            # Deprecated metadata-only fallback. This YAML/rule-matching
+            # method does not cover global policy keys and other
+            # configurations such as `RPMs exclude`; it must not be used to
+            # determine violation exception coverage. Use Enterprise Contract
+            # validation instead.
             gate_covered = set(gate.get("covered_components", []))
             covered = sorted(set(covered) | gate_covered)
             uncovered = sorted(set(all_components) - set(covered))
@@ -949,6 +1072,7 @@ def check_violations_coverage(
             "covered_count": len(covered),
             "uncovered_count": len(uncovered),
             "ec_divergences": rule_divergences,
+            "resolved_components": [d["component"] for d in rule_divergences if d.get("resolution") == "policy_changed"],
             "display_components": display_components,
             "exception_expiry": exception_expiry,
             "exception_details_by_component": exception_details,
@@ -980,6 +1104,7 @@ def check_violations_coverage(
         "fully_covered": sum(1 for r in results if r["coverage"] == "fully_covered"),
         "partially_covered": sum(1 for r in results if r["coverage"] == "partially_covered"),
         "not_covered": sum(1 for r in results if r["coverage"] == "not_covered"),
+        "policy_changed": sum(1 for r in results if r["coverage"] == "policy_changed"),
         "total_violations": len(results),
     }
 
@@ -1082,7 +1207,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--run-ec-validation",
         action="store_true",
-        help="Run the optional current-policy ec validate comparison (disabled by default)",
+        help="Deprecated compatibility flag; published-policy ec validation is enabled by default",
     )
     parser.add_argument("--clone-dir", default=None)
     parser.add_argument("--environment", default=None, choices=["prod", "stage"])
@@ -1184,6 +1309,8 @@ def main() -> int:
         )
         return 1
 
+    policy_tenant = conforma_context_ops.get(run_dir, "resolve.tenant", None) if context else None
+
     output_file = args.output
     if output_file is None and run_dir:
         output_file = str(Path(run_dir) / "coverage.json")
@@ -1204,7 +1331,8 @@ def main() -> int:
         csv_path=csv_path,
         self_service_files=ssf,
         discovery_dir=run_dir,
-        run_ec_validation=args.run_ec_validation,
+        run_ec_validation=True,
+        policy_tenant=policy_tenant,
     )
     output_json = json.dumps(result, indent=2)
     if output_file:

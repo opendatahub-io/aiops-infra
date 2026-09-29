@@ -19,7 +19,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import conforma_context_ops
@@ -220,9 +220,11 @@ def _format_resolved(
     end_of_support: str | None = None,
     code_freeze_date: str | None = None,
     code_freeze_source: str = "",
+    code_freeze_reason: str = "",
     upcoming_release_date: str | None = None,
     upcoming_release_source: str = "",
     eos_source: str = "",
+    current_date: date | None = None,
 ) -> str:
     release = version_to_release(version_dir)
     app = version_to_konflux_app(version_dir)
@@ -240,8 +242,11 @@ def _format_resolved(
     policy_file_links = []
     if links and links.get("policy_files"):
         policy_file_links = [f"[{f['name']}]({f['url']})" for f in links["policy_files"]]
+    self_service_file_links = []
     if links and links.get("self_service_exception_files"):
-        policy_file_links.extend(f"[exceptions/{f['name']}]({f['url']})" for f in links["self_service_exception_files"])
+        self_service_file_links = [
+            f"[exceptions/{f['name']}]({f['url']})" for f in links["self_service_exception_files"]
+        ]
 
     import release_dates
     from conforma_constants import (
@@ -280,21 +285,28 @@ def _format_resolved(
         f"| **Conforma policy dir** | {policy_dir_text} |",
     ]
     if policy_file_links:
-        files_cell = " · ".join(policy_file_links)
-        lines.append(f"| **Policy files** | {files_cell} |")
-    if code_freeze_date and upcoming_release_date and code_freeze_date > upcoming_release_date:
-        lines.append(
-            f"| **Code freeze ({version_label})** | Already passed (next code freeze {code_freeze_date} is for a future release) |"
-        )
-    elif code_freeze_date:
+        files_cell = "<br>".join(f"- {link}" for link in policy_file_links)
+        lines.append(f"| **Conforma policy files** | {files_cell} |")
+    if self_service_file_links:
+        files_cell = "<br>".join(f"- {link}" for link in self_service_file_links)
+        lines.append(f"| **Conforma self-service exception files** | {files_cell} |")
+    if code_freeze_date:
+        comparison_date = current_date or date.today()
+        freeze_date = date.fromisoformat(code_freeze_date)
+        if freeze_date < comparison_date:
+            status = "already passed"
+        elif freeze_date == comparison_date:
+            status = "today"
+        else:
+            status = "upcoming"
         cf_source_text = f" based on {code_freeze_source}," if code_freeze_source else ""
         lines.append(
-            f"| **Code freeze ({version_label})** | {code_freeze_date} —{cf_source_text} verify on [Product Pages]({product_pages_url}) |"
+            f"| **Code freeze ({version_label})** | {code_freeze_date} — {status}{cf_source_text} "
+            f"verify on [Product Pages]({product_pages_url}) |"
         )
-    elif not code_freeze_date and upcoming_release_date:
-        lines.append(
-            f"| **Code freeze ({version_label})** | Already passed (not found in {release_dates.RELEASE_DATA_LINK}) |"
-        )
+    else:
+        reason = code_freeze_reason or f"code-freeze date was not found in {release_dates.RELEASE_DATA_LINK}"
+        lines.append(f"| **Code freeze ({version_label})** | Unknown — {reason} |")
     if upcoming_release_date:
         upcoming_source_text = f" based on {upcoming_release_source}," if upcoming_release_source else ""
         lines.append(
@@ -374,6 +386,69 @@ def _format_error(messages: list[str]) -> str:
     return "\n".join(lines)
 
 
+def validate_resolved_context(result: dict) -> list[str]:
+    """Validate required context fields and their rendered confirmation table."""
+    errors: list[str] = []
+    upcoming_release_date = result.get("upcoming_release_date")
+    if not upcoming_release_date:
+        reason = result.get("upcoming_release_reason") or "the release date could not be resolved"
+        errors.append(f"Upcoming release date is required: {reason}")
+    else:
+        try:
+            date.fromisoformat(str(upcoming_release_date))
+        except ValueError:
+            errors.append(f"Upcoming release date is not a valid YYYY-MM-DD date: {upcoming_release_date}")
+
+    policy_files = sorted(result.get("policy_files") or [])
+    self_service_files = sorted(result.get("self_service_files") or [])
+    if not policy_files:
+        errors.append(
+            f"No environment-specific Conforma policy files were resolved for {result.get('environment', '')}"
+        )
+    if not self_service_files:
+        errors.append(
+            f"No environment-specific Conforma self-service exception files were resolved for "
+            f"{result.get('environment', '')}"
+        )
+
+    display = result.get("confirmation_display") or ""
+    required_display_fields = (
+        ("Conforma policy files", policy_files, "policy_files", ""),
+        ("Conforma self-service exception files", self_service_files, "self_service_exception_files", "exceptions/"),
+    )
+    for heading, filenames, link_key, link_prefix in required_display_fields:
+        if f"**{heading}**" not in display:
+            errors.append(f"Confirmation display is missing the {heading} row")
+        linked_files = {
+            entry.get("name"): entry.get("url")
+            for entry in (result.get("links", {}).get(link_key, []) or [])
+            if isinstance(entry, dict)
+        }
+        for filename in filenames:
+            if filename not in display:
+                errors.append(f"Confirmation display is missing resolved file: {filename}")
+            url = linked_files.get(filename)
+            expected_link = f"[{link_prefix}{filename}]({url})" if url else ""
+            if not expected_link or expected_link not in display:
+                errors.append(f"Confirmation display is missing the resolved link for: {filename}")
+
+    release = result.get("release", "")
+    version_label = release_dates.format_version_label(release) if release else ""
+    if f"**Code freeze ({version_label})**" not in display:
+        errors.append("Confirmation display is missing the code-freeze row")
+    if result.get("code_freeze_date") and str(result["code_freeze_date"]) not in display:
+        errors.append(f"Confirmation display is missing code-freeze date: {result['code_freeze_date']}")
+    if not result.get("code_freeze_date"):
+        reason = result.get("code_freeze_reason")
+        if "Unknown —" not in display or not reason or reason not in display:
+            errors.append("Unknown code-freeze state must include a deterministic reason in the confirmation display")
+    if upcoming_release_date and f"Upcoming release date ({version_label})" not in display:
+        errors.append("Confirmation display is missing the upcoming release-date row")
+    if upcoming_release_date and str(upcoming_release_date) not in display:
+        errors.append(f"Confirmation display is missing upcoming release date: {upcoming_release_date}")
+    return errors
+
+
 # ---------------------------------------------------------------------------
 # Main resolution logic
 # ---------------------------------------------------------------------------
@@ -450,10 +525,12 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
         release_branch = version_to_release(v)
         konflux_app = version_to_konflux_app(v)
         eos_date, eos_source = release_dates.get_eos_date_with_source(release_branch)
-        upcoming_release_date, upcoming_release_source = release_dates.get_upcoming_release_date_with_source(
+        upcoming_release_date, upcoming_release_source, upcoming_release_reason = (
+            release_dates.get_upcoming_release_date_with_details(release_branch)
+        )
+        code_freeze_date, code_freeze_source, code_freeze_reason = release_dates.get_code_freeze_date_with_details(
             release_branch
         )
-        code_freeze_date, code_freeze_source = release_dates.get_code_freeze_date_with_source(release_branch)
         links = _build_links(
             cluster_domain,
             policy_dir,
@@ -477,11 +554,12 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             end_of_support=eos_date,
             code_freeze_date=code_freeze_date,
             code_freeze_source=code_freeze_source,
+            code_freeze_reason=code_freeze_reason,
             upcoming_release_date=upcoming_release_date,
             upcoming_release_source=upcoming_release_source,
             eos_source=eos_source,
         )
-        return {
+        result = {
             "status": "resolved",
             "release": release_branch,
             "konflux_app": konflux_app,
@@ -494,14 +572,11 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             "environment": environment,
             "end_of_support": eos_date,
             "upcoming_release_date": upcoming_release_date,
+            "upcoming_release_reason": upcoming_release_reason,
             "code_freeze_date": code_freeze_date,
+            "code_freeze_reason": code_freeze_reason,
             "code_freeze_already_passed": (
-                (
-                    code_freeze_date is not None
-                    and upcoming_release_date is not None
-                    and code_freeze_date > upcoming_release_date
-                )
-                or (code_freeze_date is None and upcoming_release_date is not None)
+                code_freeze_date is not None and date.fromisoformat(code_freeze_date) < date.today()
             ),
             "self_service_files": self_service_files,
             "available_versions": available,
@@ -516,6 +591,11 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             ),
             "question_options": ["Yes, continue", "No, something needs to change"],
         }
+        validation_errors = validate_resolved_context(result)
+        if validation_errors:
+            display = _format_error(["Resolved context validation failed:"] + [f"  - {error}" for error in validation_errors])
+            return {"status": "error", "confirmation_display": display}
+        return result
 
     if len(matches) > 1:
         display = _format_ambiguous(query, matches)
@@ -665,7 +745,9 @@ def main() -> int:
                 "self_service_files": result.get("self_service_files", []),
                 "end_of_support": result.get("end_of_support"),
                 "upcoming_release_date": result.get("upcoming_release_date"),
+                "upcoming_release_reason": result.get("upcoming_release_reason", ""),
                 "code_freeze_date": result.get("code_freeze_date"),
+                "code_freeze_reason": result.get("code_freeze_reason", ""),
                 "links": result.get("links", {}),
                 "confirmation_display": result.get("confirmation_display", ""),
             },

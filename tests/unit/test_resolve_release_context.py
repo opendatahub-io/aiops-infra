@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -217,6 +218,49 @@ def mock_env(monkeypatch):
     monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/stone-stg-p01.hjvn.p1/product/EnterpriseContractPolicy")
     monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.internal")
     monkeypatch.setenv("GITLAB_TOKEN", "fake-token")
+    monkeypatch.setenv(
+        "KONFLUX_CONFORMA_POLICY_FILES",
+        "fbc-rhoai-prod.yaml,fbc-rhoai-stage.yaml,registry-rhoai-chart-prod.yaml,"
+        "registry-rhoai-chart-stage.yaml,registry-rhoai-prod.yaml,registry-rhoai-stage.yaml",
+    )
+    monkeypatch.setenv(
+        "KONFLUX_SELF_SERVICE_FILES",
+        "fbc-rhoai-prod.yaml,fbc-rhoai-stage.yaml,registry-rhoai-prod.yaml,registry-rhoai-stage.yaml",
+    )
+    monkeypatch.setattr(
+        mod.release_dates,
+        "_fetch_release_data",
+        lambda: {
+            "supported": [
+                {
+                    "version": "3.4",
+                    "products": {
+                        "rhoai": {
+                            "milestones": [
+                                {"type": "ga", "date": "2026-10-14"},
+                                {"type": "ga_code_freeze", "date": "2026-08-01"},
+                            ]
+                        }
+                    },
+                },
+                {
+                    "version": "3.5",
+                    "products": {
+                        "rhoai": {
+                            "milestones": [
+                                {"type": "ga", "date": "2026-11-14"},
+                                {"type": "ga_code_freeze", "date": "2026-10-01"},
+                                {"type": "ea1", "date": "2026-08-15"},
+                                {"type": "ea1_code_freeze", "date": "2026-07-15"},
+                                {"type": "ea2", "date": "2026-09-15"},
+                                {"type": "ea2_code_freeze", "date": "2026-08-15"},
+                            ]
+                        }
+                    },
+                },
+            ]
+        },
+    )
 
 
 FAKE_TREE = [
@@ -321,8 +365,31 @@ class TestResolve:
         monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/x/product/EnterpriseContractPolicy")
         monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.internal")
         monkeypatch.setenv("GITLAB_TOKEN", "fake")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
+        monkeypatch.setenv("KONFLUX_SELF_SERVICE_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
 
-        with patch.object(mod, "list_version_dirs", return_value=["v3.4"]) as mock_list:
+        with (
+            patch.object(mod, "list_version_dirs", return_value=["v3.4"]) as mock_list,
+            patch.object(
+                mod.release_dates,
+                "_fetch_release_data",
+                return_value={
+                    "supported": [
+                        {
+                            "version": "3.4",
+                            "products": {
+                                "rhoai": {
+                                    "milestones": [
+                                        {"type": "ga", "date": "2026-10-14"},
+                                        {"type": "ga_code_freeze", "date": "2026-08-01"},
+                                    ]
+                                }
+                            },
+                        }
+                    ]
+                },
+            ),
+        ):
             result = mod.resolve("3.4")
 
         assert result["status"] == "resolved"
@@ -388,6 +455,91 @@ class TestConfirmationDisplay:
         assert "rhoai-tenant" in display
         assert "EnterpriseContractPolicy" in display
         assert "prod" in display
+
+    def test_resolved_lists_environment_policy_and_self_service_files(self, mock_env):
+        with patch.object(mod, "list_version_dirs", return_value=["v3.5-ea.1"]):
+            result = mod.resolve("3.5-ea.1")
+
+        display = result["confirmation_display"]
+        assert "**Conforma policy files**" in display
+        assert "- [fbc-rhoai-prod.yaml]" in display
+        assert "- [registry-rhoai-chart-prod.yaml]" in display
+        assert "**Conforma self-service exception files**" in display
+        assert "- [exceptions/fbc-rhoai-prod.yaml]" in display
+        assert "- [exceptions/registry-rhoai-prod.yaml]" in display
+
+    def test_context_validator_rejects_omitted_rendered_policy_row(self, mock_env):
+        with patch.object(mod, "list_version_dirs", return_value=["v3.5-ea.1"]):
+            result = mod.resolve("3.5-ea.1")
+
+        result["confirmation_display"] = result["confirmation_display"].replace(
+            "| **Conforma policy files**", "| **Omitted policy files**"
+        )
+        errors = mod.validate_resolved_context(result)
+        assert "Confirmation display is missing the Conforma policy files row" in errors
+
+    def test_context_validator_reports_incomplete_required_metadata(self):
+        errors = mod.validate_resolved_context(
+            {
+                "release": "rhoai-3.5",
+                "environment": "prod",
+                "upcoming_release_date": "not-a-date",
+                "policy_files": ["fbc-rhoai-prod.yaml"],
+                "self_service_files": ["fbc-rhoai-prod.yaml"],
+                "links": {},
+                "confirmation_display": "",
+            }
+        )
+        assert "Upcoming release date is not a valid YYYY-MM-DD date: not-a-date" in errors
+        assert "Confirmation display is missing the Conforma policy files row" in errors
+        assert "Confirmation display is missing the Conforma self-service exception files row" in errors
+        assert "Confirmation display is missing the code-freeze row" in errors
+        assert any(error.startswith("Unknown code-freeze state must include a deterministic reason") for error in errors)
+
+    def test_context_validator_reports_missing_self_service_and_code_freeze_date(self):
+        errors = mod.validate_resolved_context(
+            {
+                "release": "rhoai-3.5",
+                "environment": "prod",
+                "upcoming_release_date": "2026-10-14",
+                "policy_files": ["fbc-rhoai-prod.yaml"],
+                "self_service_files": [],
+                "links": {"policy_files": [{"name": "fbc-rhoai-prod.yaml", "url": "https://example.test/policy"}]},
+                "confirmation_display": "**Conforma policy files** [fbc-rhoai-prod.yaml](https://example.test/policy)",
+                "code_freeze_date": "2026-08-01",
+            }
+        )
+        assert any(error.startswith("No environment-specific Conforma self-service") for error in errors)
+        assert "Confirmation display is missing code-freeze date: 2026-08-01" in errors
+
+    def test_code_freeze_status_uses_today_comparison(self):
+        display = mod._format_resolved(
+            query="3.5",
+            version_dir="v3.5",
+            cluster_domain="cluster.example.com",
+            tenant="rhoai-tenant",
+            policy_dir="config/policy",
+            environment="prod",
+            code_freeze_date="2026-09-28",
+            code_freeze_source="source",
+            upcoming_release_date="2026-10-14",
+            current_date=date(2026, 9, 28),
+        )
+        assert "2026-09-28 — today" in display
+
+        future_display = mod._format_resolved(
+            query="3.5",
+            version_dir="v3.5",
+            cluster_domain="cluster.example.com",
+            tenant="rhoai-tenant",
+            policy_dir="config/policy",
+            environment="prod",
+            code_freeze_date="2026-10-01",
+            code_freeze_source="source",
+            upcoming_release_date="2026-10-14",
+            current_date=date(2026, 9, 28),
+        )
+        assert "2026-10-01 — upcoming" in future_display
 
     def test_resolved_contains_placeholder_rows_for_not_yet_known_values(self, mock_env):
         """Rows whose values are not known yet appear with a placeholder note so
@@ -842,7 +994,8 @@ class TestPolicyFilesInResult:
         with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
             result = mod.resolve("3.4")
 
-        assert result["policy_files"] == []
+        assert result["status"] == "error"
+        assert "No environment-specific Conforma policy files" in result["confirmation_display"]
 
 
 # ---------------------------------------------------------------------------
@@ -858,6 +1011,8 @@ class TestUpcomingReleaseDate:
         monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/x/product/EnterpriseContractPolicy")
         monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.internal")
         monkeypatch.setenv("GITLAB_TOKEN", "fake")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
+        monkeypatch.setenv("KONFLUX_SELF_SERVICE_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
 
     @pytest.fixture(autouse=True)
     def _clear_release_data_cache(self):
@@ -924,8 +1079,8 @@ class TestUpcomingReleaseDate:
         ):
             result = mod.resolve("3.5")
 
-        assert result["upcoming_release_date"] is None
-        assert "Upcoming release date" not in result["confirmation_display"]
+        assert result["status"] == "error"
+        assert "Upcoming release date is required" in result["confirmation_display"]
 
 
 # ---------------------------------------------------------------------------
@@ -941,6 +1096,8 @@ class TestCodeFreezeDate:
         monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/x/product/EnterpriseContractPolicy")
         monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.internal")
         monkeypatch.setenv("GITLAB_TOKEN", "fake")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
+        monkeypatch.setenv("KONFLUX_SELF_SERVICE_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
 
     @pytest.fixture(autouse=True)
     def _clear_release_data_cache(self):
@@ -1006,16 +1163,15 @@ class TestCodeFreezeDate:
         assert "based on [rhai-release-data.yaml]" in result["confirmation_display"]
         assert "Product Pages" in result["confirmation_display"]
 
-    def test_code_freeze_date_none_both_dates_unknown_omits_row(self):
+    def test_code_freeze_date_none_but_upcoming_date_missing_stops_workflow(self):
         with (
             patch.object(mod, "list_version_dirs", return_value=["v3.5"]),
             patch.object(mod.release_dates, "_fetch_release_data", return_value=None),
         ):
             result = mod.resolve("3.5")
 
-        assert result["code_freeze_date"] is None
-        assert result["code_freeze_already_passed"] is False
-        assert "Code freeze" not in result["confirmation_display"]
+        assert result["status"] == "error"
+        assert "Upcoming release date is required" in result["confirmation_display"]
 
     def test_code_freeze_after_upcoming_release_shows_already_passed(self):
         with (
@@ -1045,11 +1201,9 @@ class TestCodeFreezeDate:
         assert result["code_freeze_date"] == "2026-07-31"
         assert result["code_freeze_already_passed"] is True
         display = result["confirmation_display"]
-        assert "Already passed" in display
-        assert "next code freeze 2026-07-31 is for a future release" in display
-        assert "Product Pages" not in display or "Code freeze" in display
+        assert "2026-07-31 — already passed" in display
 
-    def test_code_freeze_none_with_upcoming_release_shows_already_passed(self):
+    def test_code_freeze_none_with_upcoming_release_shows_unknown_reason(self):
         with (
             patch.object(mod, "list_version_dirs", return_value=["v3.3"]),
             patch.object(
@@ -1073,11 +1227,11 @@ class TestCodeFreezeDate:
         ):
             result = mod.resolve("3.3")
 
+        assert result["status"] == "resolved"
         assert result["code_freeze_date"] is None
-        assert result["code_freeze_already_passed"] is True
+        assert result["code_freeze_already_passed"] is False
         display = result["confirmation_display"]
-        assert "Already passed" in display
-        assert f"not found in {mod.release_dates.RELEASE_DATA_LINK}" in display
+        assert "Unknown — no ga_code_freeze milestone was found for 3.3" in display
 
     def test_code_freeze_before_upcoming_release_is_relevant(self):
         with (
@@ -1105,8 +1259,8 @@ class TestCodeFreezeDate:
             result = mod.resolve("3.5")
 
         assert result["code_freeze_date"] == "2026-07-24"
-        assert result["code_freeze_already_passed"] is False
-        assert "Already passed" not in result["confirmation_display"]
+        assert result["code_freeze_already_passed"] is True
+        assert "2026-07-24 — already passed" in result["confirmation_display"]
 
 
 # ---------------------------------------------------------------------------

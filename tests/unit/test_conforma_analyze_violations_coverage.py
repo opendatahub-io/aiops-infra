@@ -567,7 +567,7 @@ class TestEcCoverageForRule:
         assert "1 of 2" in label
         assert divergences == []
 
-    def test_component_missing_from_ec_treated_as_uncovered(self):
+    def test_component_missing_from_ec_is_resolved_by_policy_change(self):
         ec_viols = {"comp-a": set()}
         ec_succ = {"comp-a": {"rule.x"}}
         covered, uncovered, coverage, label, divergences = mod._ec_coverage_for_rule(
@@ -577,7 +577,9 @@ class TestEcCoverageForRule:
             ec_succ,
         )
         assert "comp-a" in covered
-        assert "comp-b" in uncovered
+        assert "comp-b" not in uncovered
+        assert coverage == "fully_covered" or coverage == "policy_changed"
+        assert any(d["component"] == "comp-b" for d in divergences)
 
     def test_divergence_when_not_in_violations_or_successes(self):
         ec_viols = {"comp-a": set(), "comp-b": set()}
@@ -589,9 +591,10 @@ class TestEcCoverageForRule:
             ec_succ,
         )
         assert "comp-a" in covered
-        assert "comp-b" in uncovered
+        assert "comp-b" not in uncovered
         assert len(divergences) == 1
         assert divergences[0]["component"] == "comp-b"
+        assert divergences[0]["resolution"] == "policy_changed"
         assert divergences[0]["violation_code"] == "rule.x"
         assert "source CSV report" in divergences[0]["reason"]
         assert "policy may have changed" in divergences[0]["reason"]
@@ -945,7 +948,7 @@ class TestSelfServiceCoverageMerge:
 
         monkeypatch.setattr(
             mod,
-            "_run_ec_coverage",
+            "_run_published_ec_coverage",
             lambda *_a, **_kw: {"violations": ec_viols, "successes": ec_succ, "validation": {}},
         )
         monkeypatch.setattr(conforma_policy_ops, "refresh_clone", lambda *_a, **_kw: None)

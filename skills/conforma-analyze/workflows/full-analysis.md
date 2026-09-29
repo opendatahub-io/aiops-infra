@@ -26,6 +26,44 @@ The sequence is always: (1) render `display` as markdown → (2) call AskQuestio
 
 **Bash description rule**: Every Bash tool call MUST use the exact description string specified in each step (e.g. `"Check Conforma prerequisites: GitHub, GitLab, Jira, Slack auth"`). The description appears in the Claude Code CLI permission dialog before the command runs — it must be informative enough to understand without expanding collapsed output.
 
+### Sequential execution contract (HARD REQUIREMENT)
+
+The full analysis is a stateful dependency chain. Run exactly one workflow command per tool call, wait for it to finish successfully, and only then start the next stage. Never batch commands with `Promise.all`, parallel shell execution, or multiple independent tool calls when one command consumes another command's output.
+
+| Stage | Must complete before | Required handover |
+|-------|----------------------|-------------------|
+| Initialize run | prerequisites | active `context.yaml` |
+| Prerequisites | context resolution | persisted authentication results |
+| Resolve release context | tooling health | confirmed release, environment, policy files, and release date |
+| Tooling health | fetch | health result |
+| Fetch reports | parse | fetched CSVs and metadata |
+| Parse violations | analyze | `violations.yaml` |
+| Analyze report | coverage | saved analysis output |
+| Coverage cross-reference | Jira labelling and sync | `coverage.json` |
+| Jira labelling and sync | guide generation | Jira results |
+| Guide generation | presentation | resolution guide and TODO/DONE preview |
+| Presentation | submission question | validated report and generated question |
+
+Internal parallel work performed by a deterministic script is allowed. It does not change this agent-level ordering contract. If any required stage fails, stop immediately and follow the Script Failure Policy; do not start downstream stages or switch to manual exploration.
+
+Failure handling is explicit:
+
+| Result | Agent action |
+|--------|--------------|
+| Required script exits non-zero or a long-task wait returns `failed` | Terminal: report the exact deterministic remediation output, command, and error; stop the workflow. |
+| Slack is unavailable | Optional: show the prerequisite result and continue with Slack coverage disabled, as already defined by the workflow. |
+| Tooling health is `no_runs` | Warning: show the generated display and continue because the report may still exist. |
+| Tooling health is `unhealthy`, `error`, or `in_progress` | Recoverable only through the generated confirmation question; continue only after the user's selected option permits it. |
+| Jira labelling planning fails | Non-blocking for this optional labelling substep: report the error and continue to Jira ticket discovery, as required by step 8. |
+
+No other failure is recoverable by the agent. “Continue” in a step-specific exception above never authorizes skipping a required stage or presenting a partial report.
+
+### Canonical command and path recovery (HARD REQUIREMENT)
+
+Every command in this workflow MUST use the exact `~/.conforma/bin/conforma_run.sh <script-path> [args...]` form shown below. Do not prepend a skill directory to `~/.conforma/bin`, invoke a skill script directly, or reconstruct a path from the current working directory.
+
+If the shell reports `script not found`, especially for a path under `~/.conforma/bin`, stop and report the exact command and error. Verify the wrapper's resolved repository root with `~/.conforma/bin/conforma_run.sh --help`, then retry the exact canonical command once. If it fails again, apply the Script Failure Policy. Do not use a direct `python3` invocation or an ad-hoc fallback.
+
 ### Auto-continue on routine confirmations
 
 Do not prompt the user for confirmation on:
@@ -88,11 +126,8 @@ State is persisted to `<run_dir>/<step>.state.json`, `<run_dir>/<step>.log`, and
    Then act on the `status` field:
    - **`"resolved"`**: Use AskQuestion with `question_text` and `question_options` from the resolved JSON verbatim. On "Yes", proceed to step 3. The script has enriched the existing context.yaml with release and environment data — all downstream scripts auto-discover these.
 
-     **Upcoming release date (HARD REQUIREMENT):** Check the `upcoming_release_date` field in the resolved JSON. If it is `null` or missing, the workflow **MUST NOT proceed**. Ask the user to provide the upcoming release date manually (YYYY-MM-DD format). Once provided, update `context.yaml` by running:
-     ```bash
-     ~/.conforma/bin/conforma_run.sh scripts/conforma_context_ops.py put resolve.upcoming_release_date "<YYYY-MM-DD>"
-     ```
-     Downstream steps will read it from `context.yaml` automatically.
+   **Upcoming release date (HARD REQUIREMENT):** Check the `upcoming_release_date` field in the resolved JSON. If it is `null` or missing, the workflow **MUST NOT proceed**. Present the resolver's deterministic error and stop; do not manually inject a date into `context.yaml`.
+     The resolver also validates the rendered confirmation display. It must contain the complete environment-specific Conforma policy-file inventory and self-service exception-file inventory. A missing code-freeze date does not stop the workflow, but the display must say `Unknown` with the deterministic lookup reason. The display may say `already passed` only when the fetched code-freeze date has been compared with today. Relay `confirmation_display` verbatim; do not reconstruct or omit rows.
    - **`"ambiguous"`**: Use AskQuestion with the numbered candidates from `candidates[]`. After the user selects, update `user_query` in context.yaml and re-run the resolve script:
      ```bash
      ~/.conforma/bin/conforma_run.sh scripts/conforma_context_ops.py put user_query "<selected_version_dir>"
@@ -147,7 +182,7 @@ State is persisted to `<run_dir>/<step>.state.json`, `<run_dir>/<step>.log`, and
    ~/.conforma/bin/conforma_run.sh scripts/run_long_task.py wait fetch --seq 1 --timeout 25
    ```
 
-   If `status` is `failed`, read `<run_dir>/fetch.log` and report the error before continuing.
+   If `status` is `failed`, read `<run_dir>/fetch.log`, report the error, and stop the workflow under the Script Failure Policy.
 
     The script reads release, environment, output directory, and metadata file path from `context.yaml` automatically.
 
@@ -207,7 +242,7 @@ State is persisted to `<run_dir>/<step>.state.json`, `<run_dir>/<step>.log`, and
 
    **No chat output from this step.** The analysis is saved to the run directory and included in the full resolution guide.
 
-7. **Cross-reference with exceptions, open Merge Requests, open Jira, and Slack**: Use Bash description: `"Cross-reference violations with exceptions, Merge Requests, Jira, Slack"`. After the analysis, run the exception and cross-reference coverage check. This produces a unified table showing each violation alongside its existing exception status, open Merge Requests (classified as *exception* or *remedy*), open Jira tickets, Slack threads (if available), and recommended next steps — which is the **primary output** the user expects when asking to "analyze" a report. The expensive current-policy Conforma engine (`ec`) coverage comparison is opt-in and is not performed by the standard workflow.
+7. **Cross-reference with exceptions, open Merge Requests, open Jira, and Slack**: Use Bash description: `"Cross-reference violations, Enterprise Contract coverage, Merge Requests, Jira, Slack"`. After the analysis, run the exception and cross-reference coverage check. This produces a unified table showing each violation alongside its authoritative published-policy Enterprise Contract result, existing exception context, open Merge Requests (classified as *exception* or *remedy*), open Jira tickets, Slack threads (if available), and recommended next steps — which is the **primary output** the user expects when asking to "analyze" a report.
 
    **Target version checking (HARDCODED — always performed)**: Every Jira ticket found is automatically classified by its `fixVersion` relevance to the currently-analyzed release. Tickets are annotated as:
    - (no annotation) — fixVersion targets the currently analyzed release
@@ -220,7 +255,7 @@ State is persisted to `<run_dir>/<step>.state.json`, `<run_dir>/<step>.log`, and
 
    The script reads violations YAML, CSV path, release, environment, clone directory, metadata file, and output path from `context.yaml` automatically. The script manages the `~/.conforma/konflux-release-data` clone (fresh fetch + reset). It enforces the repo clone policy: it will `git fetch` any existing clone and abort if the remote is unreachable (e.g. VPN down). Never silently use stale data.
 
-    The default coverage check uses the existing policy exception gate and does not invoke the current-policy `ec validate` comparison. To run that comparison, only when the user explicitly requests Conforma engine coverage, add `--run-ec-validation` to the target script command; that mode can take several minutes and MUST use the long-task runner (see the "Long-running steps" rule below) — do NOT run it as a plain foreground command, and do NOT improvise a `nohup`/`sleep`/`ps` polling loop.
+    The coverage check always invokes published-policy `ec validate image` using the policy tenant and policy-file references resolved during context confirmation. It can take several minutes and MUST use the long-task runner (see the "Long-running steps" rule below) — do NOT run it as a plain foreground command, and do NOT improvise a `nohup`/`sleep`/`ps` polling loop. The old `--run-ec-validation` flag is retained only as a deprecated compatibility spelling and is not required.
 
     ```bash
     # 1. Launch the coverage check in the background (Bash description: "Cross-reference violations with exceptions, Merge Requests, Jira, Slack"):
@@ -234,7 +269,7 @@ State is persisted to `<run_dir>/<step>.state.json`, `<run_dir>/<step>.log`, and
     ~/.conforma/bin/conforma_run.sh scripts/run_long_task.py wait coverage --seq 1 --timeout 25
     ```
 
-    If `status` is `failed`, read `<run_dir>/coverage.log` and report the error before continuing.
+    If `status` is `failed`, read `<run_dir>/coverage.log`, report the error, and stop the workflow under the Script Failure Policy.
 
     The coverage table is the primary deliverable and is included in the complete TODO/DONE preview (step 11). If needed separately, read `coverage.json` from the run directory and extract the `markdown_table` field — render it directly as markdown (not in a code block).
 

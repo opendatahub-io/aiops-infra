@@ -13,8 +13,16 @@ _REMOTE_EOS_FIXTURE = {
     "supported": [
         {"version": "2.25", "support": {"end_of_support": "2027-04-26"}, "products": {"rhoai": {}}},
         {"version": "3.3", "support": {"end_of_support": "2026-10-05"}, "products": {"rhoai": {}}},
-        {"version": "3.4", "support": {"end_of_support": "2026-08-12"}, "products": {"rhoai": {}}},
-        {"version": "3.5", "support": {"end_of_support": "2027-01-05"}, "products": {"rhoai": {}}},
+        {
+            "version": "3.4",
+            "support": {"end_of_support": "2026-08-12"},
+            "products": {"rhoai": {"milestones": [{"type": "ga", "date": "2026-10-14"}, {"type": "ga_code_freeze", "date": "2026-08-01"}]}},
+        },
+        {
+            "version": "3.5",
+            "support": {"end_of_support": "2027-01-05"},
+            "products": {"rhoai": {"milestones": [{"type": "ga", "date": "2026-11-14"}, {"type": "ga_code_freeze", "date": "2026-10-01"}]}},
+        },
     ],
 }
 
@@ -127,6 +135,28 @@ class TestGetUpcomingReleaseDateWithSource:
             date, source = mod.get_upcoming_release_date_with_source("rhoai-3.5")
         assert date is None
         assert source == ""
+
+    def test_details_report_missing_release_data(self):
+        with patch.object(mod, "_fetch_release_data", return_value=None):
+            date, source, reason = mod.get_upcoming_release_date_with_details("rhoai-3.5")
+        assert date is None
+        assert source == ""
+        assert reason == "could not fetch or parse rhai-release-data.yaml"
+
+    def test_details_report_missing_milestone(self):
+        fixture = {
+            "supported": [
+                {
+                    "version": "3.5",
+                    "products": {"rhoai": {"milestones": [{"type": "ga_code_freeze", "date": "2026-08-01"}]}},
+                }
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            date, source, reason = mod.get_upcoming_release_date_with_details("rhoai-3.5")
+        assert date is None
+        assert source == ""
+        assert reason == "no ga milestone was found for 3.5"
 
 
 # ---------------------------------------------------------------------------
@@ -668,6 +698,77 @@ class TestGetCodeFreezeDateWithSource:
         assert date is None
         assert source == ""
 
+    def test_details_include_reason_when_milestone_is_missing(self):
+        fixture = {
+            "supported": [
+                {
+                    "version": "3.5",
+                    "products": {"rhoai": {"milestones": [{"type": "ga", "date": "2026-10-14"}]}},
+                }
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            date, source, reason = mod.get_code_freeze_date_with_details("rhoai-3.5")
+        assert date is None
+        assert source == ""
+        assert reason == "no ga_code_freeze milestone was found for 3.5"
+
+    def test_details_include_source_when_date_is_known(self):
+        with patch.object(mod, "_fetch_release_data", return_value=_RHOAI_MILESTONES_FIXTURE):
+            date, source, reason = mod.get_code_freeze_date_with_details("rhoai-3.5")
+        assert date == "2026-07-24"
+        assert "rhai-release-data.yaml" in source
+        assert reason == ""
+
+    def test_details_handle_malformed_entries_and_generic_ga_milestone(self):
+        fixture = {
+            "supported": [
+                None,
+                {
+                    "version": "3.5",
+                    "products": {
+                        "rhoai": {
+                            "milestones": [None, {"type": "code_freeze", "date": "2026-07-01"}],
+                        }
+                    },
+                },
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            date, source, reason = mod.get_code_freeze_date_with_details("rhoai-3.5")
+        assert date == "2026-07-01"
+        assert "rhai-release-data.yaml" in source
+        assert reason == ""
+
+    def test_details_report_missing_product_metadata(self):
+        fixture = {"supported": [{"version": "3.5"}]}
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            date, source, reason = mod.get_code_freeze_date_with_details("rhoai-3.5")
+        assert date is None
+        assert source == ""
+        assert reason == "RHOAI release data has no product metadata for 3.5"
+
+    def test_upcoming_details_handle_malformed_milestones_and_missing_product(self):
+        fixture = {
+            "supported": [
+                {
+                    "version": "3.5",
+                    "products": {"rhoai": {"milestones": [None, {"type": "ga_code_freeze"}]}},
+                }
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            date, source, reason = mod.get_upcoming_release_date_with_details("rhoai-3.5")
+        assert date is None
+        assert source == ""
+        assert reason == "no ga milestone was found for 3.5"
+
+        with patch.object(mod, "_fetch_release_data", return_value={"supported": [{"version": "3.5"}]}):
+            date, source, reason = mod.get_upcoming_release_date_with_details("rhoai-3.5")
+        assert date is None
+        assert source == ""
+        assert reason == "RHOAI release data has no product metadata for 3.5"
+
 
 class TestFetchReleaseData:
     @pytest.fixture(autouse=True)
@@ -750,6 +851,8 @@ class TestResolveReleaseContextEos:
         monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/x/product/EnterpriseContractPolicy")
         monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.internal")
         monkeypatch.setenv("GITLAB_TOKEN", "fake")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
+        monkeypatch.setenv("KONFLUX_SELF_SERVICE_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
 
         with (
             patch.object(ctx, "list_version_dirs", return_value=["v3.4"]),
@@ -768,6 +871,8 @@ class TestResolveReleaseContextEos:
         monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/x/product/EnterpriseContractPolicy")
         monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.internal")
         monkeypatch.setenv("GITLAB_TOKEN", "fake")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
+        monkeypatch.setenv("KONFLUX_SELF_SERVICE_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
 
         with (
             patch.object(ctx, "list_version_dirs", return_value=["v3.4"]),
@@ -788,6 +893,8 @@ class TestResolveReleaseContextEos:
         monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/x/product/EnterpriseContractPolicy")
         monkeypatch.setenv("GITLAB_HOST", "gitlab.corp.internal")
         monkeypatch.setenv("GITLAB_TOKEN", "fake")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
+        monkeypatch.setenv("KONFLUX_SELF_SERVICE_FILES", "fbc-rhoai-prod.yaml,registry-rhoai-prod.yaml")
 
         with (
             patch.object(ctx, "list_version_dirs", return_value=["v9.9"]),
@@ -795,6 +902,5 @@ class TestResolveReleaseContextEos:
         ):
             result = ctx.resolve("9.9")
 
-        assert result["status"] == "resolved"
-        assert result["end_of_support"] is None
-        assert "Unknown" in result["confirmation_display"]
+        assert result["status"] == "error"
+        assert "Upcoming release date is required" in result["confirmation_display"]
