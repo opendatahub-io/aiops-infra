@@ -277,16 +277,17 @@ module name `_setup_env`.
 
 ### Phase 2 Handover
 
-- Status: ready to commit; setup targets pass their scoped coverage report
-- Commits: pending checkpoint
-- Files changed: eight canonical setup-owner tests, shared unique-loader test support, and the Coverage.py JSON command correction
+- Status: complete; setup targets pass their scoped coverage report and canonical ownership is established for the remaining previously-missing owner paths
+- Commits: `2b7c463` (setup coverage) and the Phase 3 checkpoint commit containing the remaining owner tests
+- Files changed: eight canonical setup-owner tests, shared unique-loader test support, the Coverage.py JSON command correction, and canonical owner tests for root helpers plus the remaining non-setup modules
 - Discovered setup target count: 8
 - Focused tests: `pytest tests/unit/test_conforma_*_setup_env.py -q` — 8 passed
 - Scoped coverage: all eight setup files report 99% lines and 100% branches; callable checks pass through `check_targets`
-- Full unit suite: pending final checkpoint run
-- Duplicate tests reviewed/consolidated: shared setup behavior is invoked through one helper, with one owner test per distinct setup file; no equivalent existing tests were removed
-- Refactors and behavior evidence: no production setup refactor
-- Exact next command: add canonical owner tests for the remaining 12 discovered non-setup targets, then run the full dynamic ownership gate
+- Full unit suite: `pytest tests/unit -q` — 2934 passed, 5 skipped
+- Ownership gate: `python3 tests/check_test_coverage.py --all-conforma` — pass after adding canonical owner tests
+- Duplicate tests reviewed/consolidated: existing alternate-named tests remain because they contain distinct coverage; canonical owner files add only targeted behavior not already demonstrated, and no equivalent tests were removed
+- Refactors and behavior evidence: no production setup refactor; shared/root helper tests pin repository-root, date parsing, and defensive YAML behavior
+- Exact next command: continue Phase 3.1 from `python3 tests/check_script_coverage.py --scope-prefix skills/conforma-analyze/scripts/ --min 99`, using its missing-line and missing-branch output
 - Notes for a fresh worker: Coverage.py 7.14.1 rejects `coverage json --branch`; branch data is collected by `coverage run --branch` and the JSON command must omit that flag
 
 ## Phase 3 — `conforma-analyze`
