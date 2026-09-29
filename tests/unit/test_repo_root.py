@@ -74,6 +74,39 @@ def test_fallback_root_is_used(monkeypatch, tmp_path):
     assert module.REPO_ROOT == tmp_path / "home" / ".local" / "share" / "aiops-infra"
 
 
+def test_context_without_root_key_falls_back(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "resolve", lambda self: tmp_path / "external" / "_repo_root.py")
+    module = load_repo_root(
+        monkeypatch,
+        tmp_path,
+        context="other_setting: true\n",
+        fallback=True,
+    )
+    assert module.REPO_ROOT == tmp_path / "home" / ".local" / "share" / "aiops-infra"
+
+
+def test_invalid_context_root_falls_back(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "resolve", lambda self: tmp_path / "external" / "_repo_root.py")
+    module = load_repo_root(
+        monkeypatch,
+        tmp_path,
+        context="aiops_infra_root: /missing/context-root\n",
+        fallback=True,
+    )
+    assert module.REPO_ROOT == tmp_path / "home" / ".local" / "share" / "aiops-infra"
+
+
+def test_invalid_environment_root_falls_back(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "resolve", lambda self: tmp_path / "external" / "_repo_root.py")
+    module = load_repo_root(
+        monkeypatch,
+        tmp_path,
+        env_root=tmp_path / "missing-environment-root",
+        fallback=True,
+    )
+    assert module.REPO_ROOT == tmp_path / "home" / ".local" / "share" / "aiops-infra"
+
+
 def test_missing_root_has_actionable_error(monkeypatch, tmp_path):
     monkeypatch.setattr(Path, "resolve", lambda self: tmp_path / "external" / "_repo_root.py")
     with pytest.raises(RuntimeError, match="Cannot find aiops-infra repo root"):

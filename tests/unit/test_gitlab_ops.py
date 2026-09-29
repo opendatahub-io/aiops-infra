@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import argparse
+import runpy
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -153,6 +155,11 @@ class TestRetryGitlabOperation:
     def test_rejects_zero_attempts(self):
         with pytest.raises(ValueError, match="at least 1"):
             gitlab_ops.retry_gitlab_operation(lambda: None, max_attempts=0)
+
+    def test_defensive_sentinel_is_raised_if_attempt_range_is_empty(self):
+        with patch.object(gitlab_ops, "range", return_value=[]):
+            with pytest.raises(AssertionError, match="did not execute"):
+                gitlab_ops.retry_gitlab_operation(lambda: None)
 
 
 class TestVerifyAuth:
@@ -561,6 +568,25 @@ class TestMain:
         with patch.object(gitlab_ops, function_name, return_value={"ok": True}) as function:
             gitlab_ops.main()
         function.assert_called_once()
+        assert '"ok": true' in capsys.readouterr().out
+
+    def test_rejects_unknown_command(self, monkeypatch):
+        monkeypatch.setattr(
+            argparse.ArgumentParser,
+            "parse_args",
+            lambda _parser: argparse.Namespace(command="unknown", instance_url=None),
+        )
+        with pytest.raises(SystemExit, match="1"):
+            gitlab_ops.main()
+
+    def test_module_entry_point_runs_main(self, monkeypatch, capsys):
+        monkeypatch.setenv("GITLAB_TOKEN", "test-token")
+        monkeypatch.setattr(sys, "argv", ["gitlab_ops.py", "verify-auth"])
+        client = MagicMock()
+        client.user.username = "entry-point-user"
+        with patch.object(gitlab_ops.gitlab, "Gitlab", return_value=client):
+            runpy.run_path(gitlab_ops.__file__, run_name="__main__")
+
         assert '"ok": true' in capsys.readouterr().out
 
 

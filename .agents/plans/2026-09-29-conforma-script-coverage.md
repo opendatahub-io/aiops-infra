@@ -532,6 +532,8 @@ scope.
   `scripts/conforma_counting.py`, `scripts/conforma_jira_ticket_ops.py`,
   `scripts/conforma_jira_ops.py`, `scripts/init_conforma_run.py`,
   `scripts/resolve_release_context.py`, and `scripts/conforma_mr_ops.py`
+  plus `scripts/_repo_root.py`, `scripts/conforma_yaml_ops.py`, and
+  `scripts/gitlab_ops.py`
   pass at 99% or higher for line, branch, and callable coverage.
 - Current global dynamic gate: not complete. The gate still reports numerous
   root shared scripts and other Conforma skill scripts below 99%, including
