@@ -538,7 +538,11 @@ scope.
   `skills/conforma-feedback/scripts/submit_feedback.py`,
   `skills/conforma-release-readiness/scripts/check_readiness.py`,
   `skills/conforma-remedy/scripts/match_violation.py`, and
-  `skills/conforma-report-fetch/scripts/fetch_csv_reports.py`
+  `skills/conforma-report-fetch/scripts/fetch_csv_reports.py`, plus
+  `skills/conforma-exception/scripts/exception_mr_text.py`,
+  `skills/conforma-exception/scripts/fill_prodsec_form.py`,
+  `skills/conforma-exception/scripts/generate_report.py`, and
+  `skills/conforma-exception/scripts/search_open_mrs.py`
   pass at 99% or higher for line, branch, and callable coverage.
 - Current global dynamic gate: not complete. The gate still reports numerous
   root shared scripts and other Conforma skill scripts below 99%, including

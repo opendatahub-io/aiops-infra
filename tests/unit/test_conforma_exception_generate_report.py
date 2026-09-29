@@ -3,11 +3,192 @@
 from __future__ import annotations
 
 
+import json
+import runpy
+
 import pytest
 import yaml
 
 import conforma_context_ops
 import generate_report
+
+
+def test_helper_labels_and_cells_cover_fallbacks(monkeypatch):
+    assert generate_report._build_policy_file_url("config/policy.yaml").endswith("/config/policy.yaml")
+    assert generate_report._exception_label({"comment_header_lines": ["# http://example", "# impacted: x", "# dates 2026"]}) == ""
+    assert generate_report._exception_label({"comment_header_lines": ["# " + "x" * 70]}) == "x" * 57 + "..."
+    assert generate_report._exception_label({"rule": "rule:detail"}) == "rule"
+    assert generate_report._exception_label({"rule": "plain"}) == "plain"
+
+    assert generate_report._reference_label({"reference": "https://redhat.atlassian.net/browse/ABC-1"}) == (
+        "ABC-1",
+        "https://redhat.atlassian.net/browse/ABC-1",
+    )
+    assert generate_report._reference_label({"reference": "https://issues.redhat.com/browse/ABC-2"})[0] == "ABC-2"
+    assert generate_report._reference_label({"reference": "https://github.com/org/repo/issues/42"})[0] == "issues#42"
+    assert generate_report._reference_label({"reference": "https://github.com/x"})[0] == "github.com#x"
+    assert generate_report._reference_label({"reference": "github.com/"}) == ("", "github.com/")
+    assert generate_report._reference_label({"reference": "a" * 40})[0] == "a" * 30
+    assert generate_report._reference_label({}) == ("--", "")
+
+    assert generate_report._policy_label("fbc-rhoai.yaml") == "fbc"
+    assert generate_report._policy_label("registry-rhoai.yaml") == "registry"
+    assert generate_report._policy_label("custom.yaml") == "custom"
+    assert generate_report._md_link("text", "") == "text"
+    assert generate_report._md_link("text", "url") == "[text](url)"
+    assert generate_report._strip_version_suffix("odh-dashboard-v3-5") == "odh-dashboard"
+
+    assert generate_report._component_cell({"component_names": ["one"]}) == "`one`"
+    assert generate_report._component_cell({"component_names": ["b", "a"]}) == "`a`, `b`"
+    assert generate_report._component_cell({"component_names": ["a", "b", "c", "d"]}) == "4 components"
+    assert generate_report._component_cell({"image_url": "quay.io/example:latest"}) == "`quay.io/example:latest`"
+    assert generate_report._component_cell({}) == "all"
+    assert generate_report._components_by_release(
+        {"evidence": {"still_violating_releases": ["rhoai-3.4"], "still_violating_components": ["other"]}}
+    ) == {"rhoai-3.4": []}
+    assert generate_report._effective_until_cell({"effective_until": "", "is_expired": False, "expires_in_days": 2}) == "-- (in 2d)"
+    assert generate_report._effective_until_detail({"effective_until": "", "is_expired": False, "expires_in_days": 2}) == "**Effective until**: -- (in 2 days)"
+
+
+def test_append_matrix_table_covers_release_and_action_branches(monkeypatch):
+    lines = []
+    generate_report._append_matrix_table(
+        lines,
+        [
+            {
+                "comment_header_lines": ["# Example"],
+                "rule": "rule",
+                "effective_until": "2026-01-01",
+                "is_expired": False,
+                "expires_in_days": 5,
+                "reference": "",
+                "file": "custom.yaml",
+                "component_names": ["component"],
+                "evidence": {"still_violating_releases": ["rhoai-3.4"], "still_violating_components": ["component-v3-4"]},
+                "recommended_action": "custom-action",
+                "is_unscoped": True,
+            }
+        ],
+        ["rhoai-3.4", "rhoai-3.5"],
+        False,
+        report_created_at={"rhoai-3.4": "2026-01-02"},
+        report_urls={"rhoai-3.4": "url"},
+    )
+    rendered = "\n".join(lines)
+    assert "(2026-01-02)" in rendered
+    assert "custom-action (unscoped, no componentNames)" in rendered
+    assert "**1** comp" in rendered
+    assert "--" in rendered
+
+
+def test_generate_markdown_covers_missing_report_and_detail_fallbacks(monkeypatch):
+    data = {
+        "generated_at": "unknown",
+        "releases_checked": ["rhoai-3.4"],
+        "assessed_exceptions": [
+            {
+                "rule": "rule",
+                "reference": "plain-reference",
+                "file": "custom.yaml",
+                "is_expired": True,
+                "classification": "other",
+                "recommended_action": "unknown-action",
+                "evidence": {"still_violating_releases": [], "still_violating_components": []},
+            }
+        ],
+    }
+    monkeypatch.setattr(generate_report, "_build_report_url", lambda *_args: "")
+    monkeypatch.setattr(generate_report, "_reference_label", lambda _exc: ("plain-reference", ""))
+    md = generate_report.generate_markdown(data, "prod")
+    assert "*(no report)*" in md
+    assert "**Reference**: plain-reference" in md
+    assert "**unknown-action**" in md
+
+    data["assessed_exceptions"][0]["evidence"] = {
+        "still_violating_releases": ["rhoai-3.4"],
+        "still_violating_components": ["component-v3-5"],
+        "report_urls": {"rhoai-3.4": "provided-url"},
+    }
+    data["releases_checked"] = ["rhoai-3.4"]
+    md = generate_report.generate_markdown(data, "prod")
+    assert "provided-url" in md
+    assert "| rhoai-3.4 | -- |" in md
+
+    assert "## Policy files" not in generate_report.generate_markdown(
+        {"generated_at": "unknown", "releases_checked": [], "assessed_exceptions": []}, "prod"
+    )
+
+
+def test_main_explicit_inputs_and_action_plan(tmp_path, monkeypatch, capsys):
+    assessed = tmp_path / "assessed.yaml"
+    assessed.write_text(yaml.safe_dump(_minimal_expired_data()), encoding="utf-8")
+    output = tmp_path / "nested" / "report.md"
+    plan = tmp_path / "nested" / "plan.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "generate_report.py",
+            "--assessed-input",
+            str(assessed),
+            "--output",
+            str(output),
+            "--action-plan-output",
+            str(plan),
+            "--environment",
+            "stage",
+        ],
+    )
+    assert generate_report.main() == 0
+    assert output.is_file()
+    assert json.loads(plan.read_text()) ["total_actions"] == 2
+    assert "Action plan: 2 actions" in capsys.readouterr().err
+
+
+def test_main_missing_explicit_run_dir_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["generate_report.py", "--run-dir", str(tmp_path / "missing")])
+    with pytest.raises(FileNotFoundError):
+        generate_report.main()
+
+
+def test_main_missing_output_and_assessment_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["generate_report.py", "--environment", "prod"])
+    assert generate_report.main() == 1
+    assert "--assessed-input is required" in capsys.readouterr().err
+
+    assessed = tmp_path / "missing.yaml"
+    monkeypatch.setattr("sys.argv", ["generate_report.py", "--assessed-input", str(assessed), "--environment", "prod"])
+    assert generate_report.main() == 1
+    assert "--output is required" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "generate_report.py",
+            "--assessed-input",
+            str(assessed),
+            "--output",
+            str(tmp_path / "report.md"),
+            "--environment",
+            "prod",
+        ],
+    )
+    assert generate_report.main() == 1
+    assert "assessment file not found" in capsys.readouterr().err
+
+
+def test_main_context_without_assessed_input_returns_error(monkeypatch, capsys):
+    monkeypatch.setattr(generate_report.conforma_context_ops, "discover_run_dir", lambda _arg: "run")
+    monkeypatch.setattr(generate_report.conforma_context_ops, "load", lambda _run: {"environment": "prod"})
+    monkeypatch.setattr("sys.argv", ["generate_report.py"])
+    assert generate_report.main() == 1
+    assert "--assessed-input is required" in capsys.readouterr().err
+
+
+def test_module_entrypoint_invokes_main(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["generate_report.py", "--assessed-input", "missing"])
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(generate_report.__file__, run_name="__main__")
+    assert exc.value.code == 1
 
 
 def _minimal_expired_data() -> dict:

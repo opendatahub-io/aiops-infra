@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import datetime
+import builtins
 import json
+import runpy
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -202,6 +206,36 @@ class TestParseFormFields:
         text_field = next(f for f in fields if f["entry_id"] == "1234567890")
         assert text_field["options"] is None
 
+    def test_skips_malformed_groups_and_fields(self):
+        data = [
+            None,
+            [
+                None,
+                [
+                    "not a group",
+                    [None],
+                    [None, "No fields", None, None, []],
+                    [None, "Malformed field", None, None, ["not a field"]],
+                    [None, "No title", None, None, [[1, "not a list", None]]],
+                    [None, "Unknown type", None, None, [[2, [], None, 99]]],
+                    [None, "Options", None, None, [[3, [[], ["Valid"]], None, 4, [[]]]]],
+                ],
+            ],
+        ]
+
+        title, fields = fpf._parse_form_fields(data)
+
+        assert title == "Unknown Form"
+        assert [field["entry_id"] for field in fields] == ["1", "2", "3"]
+        assert fields[0]["question"] == "No title"
+        assert fields[0]["required"] is False
+        assert fields[1]["field_type"] == "unknown(99)"
+        assert fields[2]["options"] == ["Valid"]
+
+    def test_handles_empty_top_level_sections(self):
+        assert fpf._parse_form_fields([None])[1] == []
+        assert fpf._parse_form_fields([None, []])[1] == []
+
 
 class TestDiscover:
     def test_returns_config_dict(self, sample_html):
@@ -233,6 +267,13 @@ class TestWriteConfig:
         assert loaded["form_title"] == "ProdSec Exception Request Form"
         assert len(loaded["fields"]) == 4
 
+    def test_requires_pyyaml(self, sample_html, tmp_path, monkeypatch):
+        config = fpf.discover(sample_html)
+        monkeypatch.setattr(fpf, "yaml", None)
+
+        with pytest.raises(ImportError, match="PyYAML is required"):
+            fpf.write_config(config, tmp_path / "output.yaml")
+
 
 # ---------------------------------------------------------------------------
 # Health check tests
@@ -240,6 +281,24 @@ class TestWriteConfig:
 
 
 class TestValidateConfig:
+    def test_requires_pyyaml(self, monkeypatch):
+        monkeypatch.setattr(fpf, "yaml", None)
+
+        warnings = fpf.validate_config()
+
+        assert [(warning.level, warning.message) for warning in warnings] == [("error", "PyYAML not installed")]
+
+    def test_empty_and_malformed_configs_return_error(self, tmp_path):
+        for name, contents in (("empty.yaml", ""), ("list.yaml", "- value\n")):
+            path = tmp_path / name
+            path.write_text(contents)
+
+            warnings = fpf.validate_config(path)
+
+            assert len(warnings) == 1
+            assert warnings[0].level == "error"
+            assert "empty or malformed" in warnings[0].message
+
     def test_healthy_config(self, sample_config):
         warnings = fpf.validate_config(sample_config)
         assert len(warnings) == 0
@@ -301,6 +360,22 @@ class TestValidateConfig:
         warnings = fpf.validate_config(p)
         req_warnings = [w for w in warnings if "Required form fields not mapped" in w.message]
         assert len(req_warnings) == 1
+
+    def test_invalid_discovered_at_warns(self, tmp_path):
+        path = tmp_path / "invalid-date.yaml"
+        path.write_text(yaml.safe_dump({"discovered_at": "not-a-date", "field_mapping": {"entry_1": "rule"}}))
+
+        warnings = fpf.validate_config(path)
+
+        assert len(warnings) == 1
+        assert warnings[0].level == "warn"
+        assert "Cannot parse discovered_at" in warnings[0].message
+
+    def test_missing_discovered_at_is_allowed(self, tmp_path):
+        path = tmp_path / "undated.yaml"
+        path.write_text(yaml.safe_dump({"field_mapping": {"entry_1": "rule"}}))
+
+        assert fpf.validate_config(path) == []
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +442,12 @@ class TestGeneratePrefillUrl:
         with pytest.raises(FileNotFoundError, match="Config file not found"):
             fpf.generate_prefill_url(config_path=tmp_path / "missing.yaml")
 
+    def test_load_config_requires_pyyaml(self, sample_config, monkeypatch):
+        monkeypatch.setattr(fpf, "yaml", None)
+
+        with pytest.raises(ImportError, match="PyYAML is required"):
+            fpf._load_config(sample_config)
+
     def test_no_form_url_or_id_raises(self, tmp_path):
         config = {
             "form_title": "Test",
@@ -381,6 +462,33 @@ class TestGeneratePrefillUrl:
 
         with pytest.raises(ValueError, match="form_url.*form_id"):
             fpf.generate_prefill_url(config_path=p, rule="test")
+
+    def test_existing_query_string_uses_ampersand_and_skips_unmapped_values(self, tmp_path):
+        config = {
+            "form_url": "https://example.test/form?usp=pp_url",
+            "fields": [{"entry_id": "1", "field_type": "radio", "options": ["Known"]}],
+            "field_mapping": {
+                "entry_1": "unknown_data_key",
+                "entry_2": None,
+            },
+        }
+        path = tmp_path / "query.yaml"
+        path.write_text(yaml.safe_dump(config))
+
+        assert fpf.generate_prefill_url(config_path=path) == "https://example.test/form?usp=pp_url"
+
+    def test_unmatched_radio_value_is_preserved(self, tmp_path):
+        config = {
+            "form_url": "https://example.test/form",
+            "fields": [{"entry_id": "1", "field_type": "radio", "options": ["Known"]}],
+            "field_mapping": {"entry_1": "exception_risk"},
+        }
+        path = tmp_path / "unmatched.yaml"
+        path.write_text(yaml.safe_dump(config))
+
+        url = fpf.generate_prefill_url(config_path=path, exception_risk="Unlisted")
+
+        assert "entry.1=Unlisted" in url
 
 
 class TestMatchOption:
@@ -398,6 +506,12 @@ class TestMatchOption:
 
     def test_substring_match(self):
         assert fpf._match_option("Medium risk", ["Low", "Medium", "High"]) == "Medium"
+
+    def test_value_contained_in_longer_option(self):
+        assert fpf._match_option("rhoai", ["rhoai-3.5", "other"]) == "rhoai-3.5"
+
+    def test_strips_whitespace_for_matching(self):
+        assert fpf._match_option("  low  ", ["Low"]) == "Low"
 
 
 # ---------------------------------------------------------------------------
@@ -449,3 +563,32 @@ class TestCli:
             ]
         )
         assert rc == 1
+
+    def test_main_fallthrough_is_safe(self, monkeypatch):
+        monkeypatch.setattr(fpf, "_build_parser", lambda: SimpleNamespace(parse_args=lambda _: SimpleNamespace(discover=None, validate_config=False, generate=False)))
+
+        assert fpf.main([]) == 0
+
+    def test_script_entrypoint_runs(self, sample_config, monkeypatch):
+        monkeypatch.setattr(sys, "argv", [str(Path(fpf.__file__)), "--validate-config", "--config", str(sample_config)])
+
+        with pytest.raises(SystemExit) as raised:
+            runpy.run_path(str(fpf.__file__), run_name="__main__")
+
+        assert raised.value.code == 0
+
+    def test_script_entrypoint_handles_missing_pyyaml(self, monkeypatch):
+        original_import = builtins.__import__
+
+        def import_without_yaml(name, *args, **kwargs):
+            if name == "yaml":
+                raise ImportError("simulated missing PyYAML")
+            return original_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", import_without_yaml)
+        monkeypatch.setattr(sys, "argv", [str(Path(fpf.__file__)), "--validate-config"])
+
+        with pytest.raises(SystemExit) as raised:
+            runpy.run_path(str(fpf.__file__), run_name="__main__")
+
+        assert raised.value.code == 1

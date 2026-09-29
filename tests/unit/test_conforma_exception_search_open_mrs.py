@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import runpy
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -182,6 +184,30 @@ class TestSearch:
         assert len(results) == 1
         assert results[0]["iid"] == 18362
 
+    def test_rule_search_long_rule_is_truncated(self):
+        rule = "r" * 75
+        with self._patch_glab({rule[:60]: [_MR_AMD]}):
+            results = search_open_mrs.search(rule=rule)
+        assert [result["iid"] for result in results] == [18625]
+
+    def test_rule_search_skips_empty_suffix_and_same_prefix(self):
+        rule = "rpm_signature:"
+        with self._patch_glab({rule: [_MR_AMD]}):
+            results = search_open_mrs.search(rule=rule)
+        assert [result["iid"] for result in results] == [18625]
+
+    def test_rule_search_does_not_repeat_term_as_prefix(self):
+        rule = "rpm_signature"
+        with self._patch_glab({rule: [_MR_AMD]}):
+            results = search_open_mrs.search(rule=rule)
+        assert [result["iid"] for result in results] == [18625]
+
+    def test_rule_search_skips_prefix_equal_to_truncated_term(self):
+        rule = "r" * 60 + ".suffix"
+        with self._patch_glab({rule[:60]: [_MR_AMD]}):
+            results = search_open_mrs.search(rule=rule)
+        assert [result["iid"] for result in results] == [18625]
+
 
 # -- format_text / format_markdown -------------------------------------------
 
@@ -199,6 +225,14 @@ class TestFormatText:
         assert "!18625" in output
         assert "AMD" in output
 
+    def test_all_filters_and_unparsed_result(self):
+        mr = search_open_mrs._normalize_mr(_MR_HERMETIC) | {"parsed": {}}
+        output = search_open_mrs.format_text([mr], "rule", "3.4", "carol")
+        assert "(rule=rule, version=3.4, author=carol)" in output
+        assert "Vendor:" not in output
+        assert "Rule:" not in output
+        assert "Versions:" not in output
+
 
 class TestFormatMarkdown:
     def test_no_results(self):
@@ -211,3 +245,47 @@ class TestFormatMarkdown:
         output = search_open_mrs.format_markdown(mrs)
         assert "| MR |" in output
         assert "!18625" in output
+
+    def test_unparsed_result_uses_title_and_placeholders(self):
+        mr = search_open_mrs._normalize_mr(_MR_HERMETIC) | {"parsed": {}}
+        output = search_open_mrs.format_markdown([mr])
+        assert "RHAIENG-3467: Extend hermetic_task.hermetic" in output
+        assert "—" in output
+
+
+class TestMain:
+    def test_json_format(self, capsys):
+        with patch.object(search_open_mrs, "search", return_value=[{"iid": 1}]), patch.object(
+            search_open_mrs.sys, "argv", ["search_open_mrs.py", "--rule", "rpm", "--version", "3.4", "--author", "alice", "--format", "json"]
+        ):
+            assert search_open_mrs.main() == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["filters"] == {"rule": "rpm", "version": "3.4", "author": "alice"}
+        assert payload["count"] == 1
+
+    def test_markdown_format(self, capsys):
+        with patch.object(search_open_mrs, "search", return_value=[]), patch.object(
+            search_open_mrs.sys, "argv", ["search_open_mrs.py", "--format", "markdown"]
+        ):
+            assert search_open_mrs.main() == 0
+        assert "No open conforma exception Merge Requests found" in capsys.readouterr().out
+
+    def test_default_text_format(self, capsys):
+        with patch.object(search_open_mrs, "search", return_value=[]), patch.object(
+            search_open_mrs.sys, "argv", ["search_open_mrs.py"]
+        ):
+            assert search_open_mrs.main() == 0
+        assert "No open conforma exception Merge Requests found" in capsys.readouterr().out
+
+    def test_script_entrypoint(self, capsys):
+        with patch.dict(
+            sys.modules,
+            {"_setup_env": MagicMock(), "conforma_mr_ops": MagicMock()},
+        ), patch.object(search_open_mrs.sys, "argv", ["search_open_mrs.py", "--format", "markdown"]):
+            while str(_SKILL_SCRIPTS) in search_open_mrs.sys.path:
+                search_open_mrs.sys.path.remove(str(_SKILL_SCRIPTS))
+            try:
+                runpy.run_path(str(_SKILL_SCRIPTS / "search_open_mrs.py"), run_name="__main__")
+            except SystemExit as error:
+                assert error.code == 0
+        assert "No open conforma exception Merge Requests found" in capsys.readouterr().out
