@@ -18,6 +18,48 @@ from coverage_status_ops import build_search_urls
 from coverage_status_ops import map_gate_status
 
 
+def test_discovery_artifact_load_and_save_failure_paths(tmp_path, monkeypatch):
+    query = {"release": "rhoai-3.5"}
+    artifact = tmp_path / "discovery.json"
+    assert mod._load_discovery_artifact(artifact, query) is None
+    artifact.write_text("not-json", encoding="utf-8")
+    assert mod._load_discovery_artifact(artifact, query) is None
+    artifact.write_text(json.dumps({"schema_version": 0, "query": query, "data": {}}), encoding="utf-8")
+    assert mod._load_discovery_artifact(artifact, query) is None
+    mod._save_discovery_artifact(artifact, query, {"value": 1})
+    assert mod._load_discovery_artifact(artifact, query) == {"value": 1}
+
+    def fail_replace(*_args):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(mod.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        mod._save_discovery_artifact(tmp_path / "failed.json", query, {})
+
+    monkeypatch.setattr(mod.os, "unlink", lambda *_args: (_ for _ in ()).throw(OSError("unlink failed")))
+    with pytest.raises(OSError, match="replace failed"):
+        mod._save_discovery_artifact(tmp_path / "failed-cleanup.json", query, {})
+
+
+def test_component_exception_details_cover_duplicates_and_unknown_matches(tmp_path):
+    gate = {
+        "permanent_exclusions": [{"file": "policy.yaml", "line": 1}],
+        "active_exceptions": [
+            {"file": "policy.yaml", "line": 2, "covers_components": ["component"], "effectiveUntil": "'2026-10-01'"},
+        ],
+        "exception_matches": [{"component": "unknown"}, {"component": "component", "value": "rule:detail"}],
+    }
+    result = mod._build_component_exception_details(gate, ["component", "missing"], policy_files=["policy.yaml"])
+    assert result[0]["file"] == "policy.yaml"
+    assert result[0]["exception_matches"]
+    uncovered = mod._build_component_exception_details(
+        {"active_exceptions": gate["active_exceptions"], "exception_matches": []},
+        ["component", "missing"],
+        policy_files=["policy.yaml"],
+    )
+    assert uncovered[1]["file"] is None
+
+
 class TestBuildSearchUrls:
     def test_builds_all_urls(self, monkeypatch):
         monkeypatch.setattr(conforma_mr_ops, "GITLAB_HOST", "gitlab.example.com")
