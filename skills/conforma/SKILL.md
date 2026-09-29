@@ -94,6 +94,16 @@ These rules apply to ALL conforma skill execution and output.
 - `context.yaml` for inter-skill data handover
 - Never silently skip data sources (Slack, Jira) — report explicitly if unreachable
 
+### Runtime-permission retry contract
+
+Every documented Conforma command uses `~/.conforma/bin/conforma_run.sh <script-path> [args...]`, except the first setup command, exactly `python3 scripts/bootstrap_conforma_runtime.py`, run from the aiops-infra repository root. The bootstrap command installs or refreshes the wrapper and is the only direct pre-wrapper command.
+
+Before invoking a Conforma command, capture the exact tool-call command string and working directory. If that immediate invocation fails and its stderr contains one complete `CONFORMA_RUNTIME_FAILURE=` marker, ask the current platform to run the captured command in its user-approved elevated-execution mode. Do not reconstruct a command from marker data. After user approval, issue exactly one retry with the unchanged command string and working directory.
+
+If elevation is unavailable or declined, the elevated retry fails, or the marker is absent, stop and follow the Script Failure Policy. Never invoke `sudo`, alter sandbox writable roots from a skill, retry an unrelated failure, or retry more than once. When the retry fails, report output and exit status from both attempts.
+
+`command_sha256` is audit identity only; it must never be used to recover command arguments. Treat long-task `launch` and `wait` as independent commands: retry a directly marked one once, but never relaunch a successfully launched target because a later wait returns `runtime_failure.origin: long_task` and `retryable: false`. Preserve every emitted `next_command` verbatim.
+
 ## Example Queries
 
 - "Show me the current violations for rhoai-3.5" → **conforma-analyze**

@@ -52,7 +52,7 @@ class TestRewritePatternB:
             "```\n"
         )
         result, changes = fwp.rewrite_to_wrapper_in_file(content)
-        assert "[ -x ~/.conforma/bin/conforma_run.sh ]" in result
+        assert "python3 scripts/bootstrap_conforma_runtime.py" in result
         assert '~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "<query>"' in result
         assert len(changes) == 1
         assert changes[0][0] == "B"
@@ -92,7 +92,7 @@ class TestRewritePatternC:
             "```\n"
         )
         result, changes = fwp.rewrite_to_wrapper_in_file(content)
-        assert "[ -x ~/.conforma/bin/conforma_run.sh ]" in result
+        assert "python3 scripts/bootstrap_conforma_runtime.py" in result
         assert "scripts/init_conforma_run.py" in result
         assert "_ROOT=" not in result.split("```")[1]
         assert "heredoc" not in result
@@ -120,6 +120,12 @@ class TestSkips:
         result, changes = fwp.rewrite_to_wrapper_in_file(content)
         assert result == content
         assert len(changes) == 0
+
+    def test_canonical_bootstrap_is_the_only_direct_command_skipped(self):
+        content = "```bash\npython3 scripts/bootstrap_conforma_runtime.py\n```\n"
+        result, changes = fwp.rewrite_to_wrapper_in_file(content)
+        assert result == content
+        assert changes == []
 
     def test_outside_code_block_skipped(self):
         content = (
@@ -191,5 +197,5 @@ class TestMultiplePatterns:
         assert len(changes) == 2
         assert changes[0][0] == "B"
         assert changes[1][0] == "A"
-        assert "[ -x ~/.conforma/bin/conforma_run.sh ]" in result
+        assert "python3 scripts/bootstrap_conforma_runtime.py" in result
         assert "~/.conforma/bin/conforma_run.sh scripts/resolve_release_context.py" in result

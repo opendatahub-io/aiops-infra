@@ -305,12 +305,14 @@ def _format_resolved(
             f"verify on [Product Pages]({product_pages_url}) |"
         )
     else:
-        reason = code_freeze_reason or f"code-freeze date was not found in {release_dates.RELEASE_DATA_LINK}"
+        reason = code_freeze_reason or f"code-freeze date was not found in [rhai-release-data.yaml]({release_dates.RELEASE_DATA_LINK})"
+        if code_freeze_reason and "rhai-release-data.yaml" not in code_freeze_reason:
+            reason = f"{code_freeze_reason} in [rhai-release-data.yaml]({release_dates.RELEASE_DATA_LINK})"
         lines.append(f"| **Code freeze ({version_label})** | Unknown — {reason} |")
     if upcoming_release_date:
         upcoming_source_text = f" based on {upcoming_release_source}," if upcoming_release_source else ""
         lines.append(
-            f"| **Upcoming release date ({version_label})** | {upcoming_release_date} —{upcoming_source_text} verify on [Product Pages]({product_pages_url}) |"
+            f"| **Release date ({version_label})** | {upcoming_release_date} —{upcoming_source_text} verify on [Product Pages]({product_pages_url}) |"
         )
     eos_source_text = f" based on {eos_source}," if eos_source else ""
     lines.append(
@@ -442,7 +444,7 @@ def validate_resolved_context(result: dict) -> list[str]:
         reason = result.get("code_freeze_reason")
         if "Unknown —" not in display or not reason or reason not in display:
             errors.append("Unknown code-freeze state must include a deterministic reason in the confirmation display")
-    if upcoming_release_date and f"Upcoming release date ({version_label})" not in display:
+    if upcoming_release_date and f"Release date ({version_label})" not in display:
         errors.append("Confirmation display is missing the upcoming release-date row")
     if upcoming_release_date and str(upcoming_release_date) not in display:
         errors.append(f"Confirmation display is missing upcoming release date: {upcoming_release_date}")

@@ -59,7 +59,7 @@ The RHOAIENG approval Jira ticket must be approved before ProdSec form submissio
 0. **Resolve aiops-infra root (REQUIRED before any script)**: Run with Bash description: `"Resolve aiops-infra repository root and create run context"`:
 
 ```bash
-[ -x ~/.conforma/bin/conforma_run.sh ] || { _R="${AIOPS_INFRA_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || echo $HOME/.local/share/aiops-infra)}"; mkdir -p ~/.conforma/bin; cp "$_R/scripts/conforma_run.sh.tpl" ~/.conforma/bin/conforma_run.sh; chmod +x ~/.conforma/bin/conforma_run.sh; }
+python3 scripts/bootstrap_conforma_runtime.py
 ~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "<describe_the_request>"
 ```
 
@@ -264,5 +264,4 @@ Every ticket creation or reconciliation ends with a **verification phase** that 
 If any check fails, the script **retries the failed operation** (up to 2 attempts) and re-verifies. If it still fails, the script exits non-zero with structured JSON listing exactly what expectations are unmet.
 
 All operations return structured dicts reporting what was attempted, what the actual state is, and what failed -- never silent True/False. This makes failures visible to both the agent and the user.
-
 

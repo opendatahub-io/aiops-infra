@@ -78,7 +78,7 @@ Still prompt for genuinely ambiguous situations (e.g. multiple candidate release
 
 **Important**: Step 0 creates a `context.yaml` file in a timestamped run directory under `~/.conforma/` and sets it as the active run via a `.conforma-active` symlink. Step 1 persists prerequisite results (including Slack availability) to context.yaml. Step 2 enriches the context with release and environment data. All subsequent scripts auto-discover the active run directory and read `release`, `environment`, output paths, and intermediate results from `context.yaml`. **Do NOT pass `--release`, `--releases`, `--environment`, `--run-dir`, `--require-slack`, or output paths as CLI arguments** — the scripts resolve them automatically. Only pass arguments that represent behavioral choices not stored in context.yaml (e.g. `--format markdown`, `--dry-run`).
 
-**Filesystem permission prerequisite**: Before Step 0, ensure the command execution environment can write to `~/.conforma/` as well as the repository workspace. A deterministic script does not bypass the agent sandbox; if `~/.conforma/` is outside the active writable roots, request the platform's approved custom writable-root or elevated execution for the complete workflow. Do not run Step 0 in a restricted sandbox.
+**Filesystem permission prerequisite**: Before Step 0, ensure the command execution environment can write to `~/.conforma/` as well as the repository workspace. If an exact Conforma command emits `CONFORMA_RUNTIME_FAILURE=`, follow the permission-retry contract in `skills/conforma/SKILL.md`; do not pre-emptively use `sudo`, reconstruct commands, or alter writable roots from the workflow.
 
 ### Long-running steps (HARD REQUIREMENT)
 
@@ -97,7 +97,7 @@ State is persisted to `<run_dir>/<step>.state.json`, `<run_dir>/<step>.log`, and
 0. **Initialize conforma run (REQUIRED before any script)**: Run with Bash description: `"Initialize conforma run context"`:
 
 ```bash
-[ -x ~/.conforma/bin/conforma_run.sh ] || { _R="${AIOPS_INFRA_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || echo $HOME/.local/share/aiops-infra)}"; mkdir -p ~/.conforma/bin; cp "$_R/scripts/conforma_run.sh.tpl" ~/.conforma/bin/conforma_run.sh; chmod +x ~/.conforma/bin/conforma_run.sh; }
+python3 scripts/bootstrap_conforma_runtime.py
 ~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "<user_query>"
 ```
 

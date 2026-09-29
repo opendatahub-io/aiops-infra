@@ -20,7 +20,7 @@ The direct fetch path is not a default choice. Ordinary report requests must use
 
 **Output presentation**: See [script-output-presentation.md](../references/script-output-presentation.md).
 
-**Filesystem prerequisite**: Fetch workflows create run contexts, reports, caches, clones, and helper binaries under `~/.conforma/`. Before running any fetch script, the agent must ensure the command execution environment can write to `~/.conforma/` and the repository workspace. If the active sandbox does not allow that path, request the platform's approved custom writable-root or elevated execution before initialization; do not start the workflow in the restricted sandbox.
+**Filesystem prerequisite**: Fetch workflows create run contexts, reports, caches, clones, and helper binaries under `~/.conforma/`. Start from the aiops-infra repository root with the canonical `python3 scripts/bootstrap_conforma_runtime.py` command. If that command or a later exact Conforma command emits `CONFORMA_RUNTIME_FAILURE=`, follow the one-time, user-approved elevated-execution retry contract in `skills/conforma/SKILL.md`; do not pre-emptively elevate, reconstruct commands, use `sudo`, or alter writable roots from this skill.
 
 
 ## Workflow Routing

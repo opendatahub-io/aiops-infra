@@ -176,9 +176,15 @@ def _check_konflux() -> dict:
             ),
         }
 
-    # Network is reachable — try oc/kubectl auth if available
+    # Network is reachable — perform a real authenticated action against the
+    # resolved internal RHOAI Konflux API. The external API is for ODH
+    # workflows and must not be used for this RHOAI report.
     conn_result = konflux_environment.ConnectivityResult()
-    konflux_environment._check_konflux_connectivity(conn_result)
+    # Use the API derived from the cluster selected during release-context
+    # resolution. This keeps authentication aligned with the policy path in
+    # konflux-release-data and avoids trusting a stale endpoint override.
+    internal_api = f"https://{api_host}:6443"
+    konflux_environment._check_konflux_connectivity(conn_result, api_url=internal_api)
 
     if conn_result.konflux_reachable is True:
         return {
@@ -202,13 +208,18 @@ def _check_konflux() -> dict:
             ),
         }
 
-    # oc/kubectl not available or EXTERNAL_API not set — DNS+HTTPS passed, that's enough
+    # DNS and HTTPS reachability are insufficient for the workflow. Coverage
+    # uses ec validate against a published policy and requires authenticated
+    # access to the Konflux cluster.
     return {
-        "ok": True,
+        "ok": False,
         "name": "konflux",
-        "error": None,
-        "fix": None,
-        "detail": f"Cluster: {cluster_id} (reachable)",
+        "error": "Konflux cluster is reachable but authorization could not be confirmed",
+        "fix": (
+            f"Cluster {cluster_id} is reachable, but authenticated access could not be confirmed.\n"
+            f"Authenticate with:\n"
+            f"  oc login --server=https://{api_host}:6443"
+        ),
     }
 
 

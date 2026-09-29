@@ -181,6 +181,23 @@ class TestKonfluxConnectivity:
                 konflux_environment._check_konflux_connectivity(result)
         assert result.konflux_reachable is True
 
+    def test_explicit_api_overrides_external_api(self, connectivity_dir, monkeypatch):
+        monkeypatch.setenv("KONFLUX_EXTERNAL_API", "https://external.example.com:6443")
+        result = konflux_environment.ConnectivityResult()
+        mock_proc = MagicMock(returncode=0, stdout="user@example.com", stderr="")
+        with patch.object(konflux_environment.shutil, "which", return_value="/usr/bin/oc"):
+            with patch("subprocess.run", return_value=mock_proc) as mock_run:
+                konflux_environment._check_konflux_connectivity(
+                    result,
+                    api_url="https://internal.example.com:6443",
+                )
+        assert result.konflux_reachable is True
+        assert mock_run.call_args.args[0] == [
+            "/usr/bin/oc",
+            "whoami",
+            "--server=https://internal.example.com:6443",
+        ]
+
     def test_failure_when_oc_whoami_fails(self, connectivity_dir, monkeypatch):
         monkeypatch.setenv("KONFLUX_EXTERNAL_API", "https://api.cluster.example.com:6443")
         result = konflux_environment.ConnectivityResult()

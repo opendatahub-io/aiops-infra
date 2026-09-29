@@ -36,11 +36,11 @@ When the user asks about reporter status, tooling health, or workflow status:
 0. **Initialize conforma run**: Pass the user's release text to Step 0:
 
 ```bash
-[ -x ~/.conforma/bin/conforma_run.sh ] || { _R="${AIOPS_INFRA_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || echo $HOME/.local/share/aiops-infra)}"; mkdir -p ~/.conforma/bin; cp "$_R/scripts/conforma_run.sh.tpl" ~/.conforma/bin/conforma_run.sh; chmod +x ~/.conforma/bin/conforma_run.sh; }
+python3 scripts/bootstrap_conforma_runtime.py
 ~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "<user_release_text>"
 ```
 
-1. **Prerequisites check**: Run `_R="$(grep '^aiops_infra_root:' ~/.conforma/.conforma-active/context.yaml | cut -d' ' -f2-)" && python3 "$_R/scripts/verify_conforma_prerequisites.py" --format markdown`. Only github auth is required -- other failures can be ignored for this skill.
+1. **Prerequisites check**: Run `~/.conforma/bin/conforma_run.sh scripts/verify_conforma_prerequisites.py --format markdown`. Only github auth is required -- other failures can be ignored for this skill.
 
 2. **Resolve release context**:
 

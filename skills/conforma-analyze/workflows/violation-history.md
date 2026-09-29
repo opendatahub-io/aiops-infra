@@ -33,13 +33,13 @@ If the user's phrase does not match any alias in the catalog, first run `analyze
 0. **Initialize conforma run (REQUIRED before any script)**: Run with Bash description: `"Initialize conforma run context"`:
 
 ```bash
-[ -x ~/.conforma/bin/conforma_run.sh ] || { _R="${AIOPS_INFRA_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || echo $HOME/.local/share/aiops-infra)}"; mkdir -p ~/.conforma/bin; cp "$_R/scripts/conforma_run.sh.tpl" ~/.conforma/bin/conforma_run.sh; chmod +x ~/.conforma/bin/conforma_run.sh; }
+python3 scripts/bootstrap_conforma_runtime.py
 ~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "<user_query>" --set violation_code "<resolved_code>"
 ```
 
    This is the **only step where user input appears on the command line**. Pass the complete user query unchanged. The `--set violation_code` stores the resolved violation code in context.yaml for use by Step 3. All subsequent steps use fixed commands.
 
-1. **Prerequisites check**: Run `_R="$(grep '^aiops_infra_root:' ~/.conforma/.conforma-active/context.yaml | cut -d' ' -f2-)" && python3 "$_R/scripts/verify_conforma_prerequisites.py" --format markdown`. If exit code is non-zero, render the markdown output directly and stop. Do not interpret or reformat.
+1. **Prerequisites check**: Run `~/.conforma/bin/conforma_run.sh scripts/verify_conforma_prerequisites.py --format markdown`. If exit code is non-zero, render the markdown output directly and stop. Do not interpret or reformat.
 
 2. **Resolve the violation code**: Map the user's phrase to an exact `--code` value using the `aliases` field in [`skills/references/violation-catalog.yaml`](../../references/violation-catalog.yaml).
 
@@ -63,7 +63,7 @@ All examples assume Step 0 has already been run with the user's query (release +
 
 **"When was the last time we saw permissive prefetch mode for 3.5-ea.1?"**
 
-Step 0: `python3 "$_R/scripts/init_conforma_run.py" "rhoai-3.5-ea.1" --set violation_code "prefetch_dependencies.mode_not_permissive"`
+Step 0: `~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "rhoai-3.5-ea.1" --set violation_code "prefetch_dependencies.mode_not_permissive"`
 
 Step 3:
 ```bash
@@ -72,7 +72,7 @@ Step 3:
 
 **"When did rpm signature violations disappear for rhoai-3.4?"** (with `--until-found` for speed)
 
-Step 0: `python3 "$_R/scripts/init_conforma_run.py" "rhoai-3.4" --set violation_code "rpm_signature.allowed"`
+Step 0: `~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "rhoai-3.4" --set violation_code "rpm_signature.allowed"`
 
 Step 3:
 ```bash
@@ -83,7 +83,7 @@ Step 3:
 
 Given URL `https://github.com/red-hat-data-services/conforma-reporter/blob/rhoai-3.5-ea.1/prod/future/build_type_latest/conforma-violations-report.csv`:
 
-Step 0: `python3 "$_R/scripts/init_conforma_run.py" "rhoai-3.5-ea.1" --set violation_code "prefetch_dependencies.mode_not_permissive"`
+Step 0: `~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "rhoai-3.5-ea.1" --set violation_code "prefetch_dependencies.mode_not_permissive"`
 
 Step 3 (with `--csv-path` override for the non-standard CSV location):
 ```bash

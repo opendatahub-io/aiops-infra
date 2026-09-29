@@ -6,7 +6,7 @@ This reference is the canonical source for the coverage check workflow. It is us
 
 ## Prerequisites
 
-All auth is verified upfront by `_R="$(grep '^aiops_infra_root:' ~/.conforma/.conforma-active/context.yaml | cut -d' ' -f2-)" && python3 "$_R/scripts/verify_conforma_prerequisites.py`" (conforma-analyze workflow step 1). If that passed, the coverage check has everything it needs:
+All auth is verified upfront by `~/.conforma/bin/conforma_run.sh scripts/verify_conforma_prerequisites.py` (conforma-analyze workflow step 1). If that passed, the coverage check has everything it needs:
 
 - Violations parsed into a YAML file via `parse_violations.py` (steps 1–4)
 - GitLab auth (token in `~/.conforma/.env`, VPN active)

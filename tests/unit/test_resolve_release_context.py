@@ -1067,7 +1067,8 @@ class TestUpcomingReleaseDate:
         ):
             result = mod.resolve("3.5")
 
-        assert "Upcoming release date (RHOAI 3.5)" in result["confirmation_display"]
+        assert "Release date (RHOAI 3.5)" in result["confirmation_display"]
+        assert "Upcoming release date (RHOAI 3.5)" not in result["confirmation_display"]
         assert "2026-08-15" in result["confirmation_display"]
         assert "based on [rhai-release-data.yaml]" in result["confirmation_display"]
         assert "Product Pages" in result["confirmation_display"]
@@ -1231,7 +1232,8 @@ class TestCodeFreezeDate:
         assert result["code_freeze_date"] is None
         assert result["code_freeze_already_passed"] is False
         display = result["confirmation_display"]
-        assert "Unknown — no ga_code_freeze milestone was found for 3.3" in display
+        assert "Unknown — no ga_code_freeze milestone was found for 3.3 in [rhai-release-data.yaml]" in display
+        assert "https://github.com/red-hat-data-services/rhods-devops-infra/blob/main/src/config/rhai-release-data.yaml" in display
 
     def test_code_freeze_before_upcoming_release_is_relevant(self):
         with (

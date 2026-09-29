@@ -84,7 +84,7 @@ Handled deterministically by `create_gitlab_mr.py` → `apply_exception_to_polic
 0. **Resolve aiops-infra root (REQUIRED before any script)**: Run with Bash description: `"Resolve aiops-infra repository root and create run context"`:
 
 ```bash
-[ -x ~/.conforma/bin/conforma_run.sh ] || { _R="${AIOPS_INFRA_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || echo $HOME/.local/share/aiops-infra)}"; mkdir -p ~/.conforma/bin; cp "$_R/scripts/conforma_run.sh.tpl" ~/.conforma/bin/conforma_run.sh; chmod +x ~/.conforma/bin/conforma_run.sh; }
+python3 scripts/bootstrap_conforma_runtime.py
 ~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "<describe_the_request>"
 ```
 
@@ -94,5 +94,4 @@ Handled deterministically by `create_gitlab_mr.py` → `apply_exception_to_polic
 ## Managing Exceptions
 
 For the full workflow on discovering, assessing, and handling expired/active exceptions (extend, modernize, narrow, remove), read `references/managing-exceptions-workflow.md`.
-
 

@@ -522,14 +522,16 @@ def check_connectivity() -> ConnectivityResult:
     return result
 
 
-def _check_konflux_connectivity(result: ConnectivityResult) -> None:
+def _check_konflux_connectivity(result: ConnectivityResult, api_url: str | None = None) -> None:
     """Optional Konflux cluster probe via oc/kubectl whoami.
 
     This is informational only — failure does NOT affect GitLab connectivity
-    state or the overall connectivity_confirmed() result.
+    state or the overall connectivity_confirmed() result. ``api_url`` can
+    select the resolved RHOAI endpoint; otherwise the legacy external API
+    environment variable is used.
     """
-    external_api = os.environ.get("KONFLUX_EXTERNAL_API", "")
-    if not external_api:
+    target_api = api_url or os.environ.get("KONFLUX_EXTERNAL_API", "")
+    if not target_api:
         result.konflux_reachable = None
         return
 
@@ -546,7 +548,7 @@ def _check_konflux_connectivity(result: ConnectivityResult) -> None:
 
     try:
         proc = subprocess.run(
-            [cli, "whoami", f"--server={external_api}"],
+            [cli, "whoami", f"--server={target_api}"],
             capture_output=True,
             text=True,
             timeout=15,
@@ -558,14 +560,14 @@ def _check_konflux_connectivity(result: ConnectivityResult) -> None:
             result.konflux_reachable = False
             result.error_details["konflux"] = (
                 f"Konflux cluster not reachable or not authenticated "
-                f"(server={external_api}): {proc.stderr.strip()}\n"
+                f"(server={target_api}): {proc.stderr.strip()}\n"
                 f"  Without authenticated access to Konflux, some operations "
                 f"(running Konflux-based Conforma, fetching some reports) won't be possible."
             )
     except subprocess.TimeoutExpired:
         result.konflux_reachable = False
         result.error_details["konflux"] = (
-            f"Timed out connecting to Konflux cluster at {external_api}.\n"
+            f"Timed out connecting to Konflux cluster at {target_api}.\n"
             f"  Without authenticated access to Konflux, some operations "
             f"(running Konflux-based Conforma, fetching some reports) won't be possible."
         )

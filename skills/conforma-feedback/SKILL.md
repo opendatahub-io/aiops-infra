@@ -16,7 +16,7 @@ Report bugs, enhancement requests, or general feedback about Conforma skills by 
 - `git` available on PATH
 - Current working directory must be inside a git repository
 
-Verify with: `_R="$(grep '^aiops_infra_root:' ~/.conforma/.conforma-active/context.yaml | cut -d' ' -f2-)" && python3 "$_R/scripts/verify_conforma_prerequisites.py" --fix`
+Verify with: `~/.conforma/bin/conforma_run.sh scripts/verify_conforma_prerequisites.py --fix`
 
 ## Workflow
 
@@ -95,8 +95,8 @@ Returns `platform`, `repo_path`, `host`. If `platform` is `unknown`, halt and as
 
 Run the platform-appropriate auth verification:
 
-- **GitHub:** `_R="$(grep '^aiops_infra_root:' ~/.conforma/.conforma-active/context.yaml | cut -d' ' -f2-)" && python3 "$_R/scripts/github_ops.py" verify-auth`
-- **GitLab:** `_R="$(grep '^aiops_infra_root:' ~/.conforma/.conforma-active/context.yaml | cut -d' ' -f2-)" && python3 "$_R/scripts/gitlab_ops.py" verify-auth`
+- **GitHub:** `~/.conforma/bin/conforma_run.sh scripts/github_ops.py verify-auth`
+- **GitLab:** `~/.conforma/bin/conforma_run.sh scripts/gitlab_ops.py verify-auth`
 
 If auth fails, route to the appropriate auth skill (`github-auth` or `gitlab-auth`) and halt.
 

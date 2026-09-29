@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import konflux_environment
 import verify_conforma_prerequisites as prereqs
@@ -129,7 +129,7 @@ class TestKonfluxCheck:
             rpa_subdirs=[],
         )
         mock_discover.return_value = context
-        mock_konflux_connectivity.side_effect = lambda result: setattr(result, "konflux_reachable", None)
+        mock_konflux_connectivity.side_effect = lambda result, **kwargs: setattr(result, "konflux_reachable", None)
 
         with patch.dict(
             os.environ,
@@ -144,7 +144,10 @@ class TestKonfluxCheck:
             result = prereqs._check_konflux()
             assert os.environ["KONFLUX_CLUSTER_DOMAIN"] == "stone-stg-p01.hjvn.p1"
 
-        assert result["ok"] is True
+        assert result["ok"] is False
+        assert result["name"] == "konflux"
+        assert result["error"] == "Konflux cluster is reachable but authorization could not be confirmed"
+        assert "oc login" in result["fix"]
         mock_discover.assert_called_once_with("rhoai-tenant", preferred_cluster="stone-stg-p01")
 
 
@@ -409,15 +412,17 @@ class TestKonfluxConnectivity:
     """_check_konflux must probe DNS + HTTPS against the cluster API host."""
 
     BASE_ENV = {
-        "KONFLUX_TENANT": "my-tenant",
-        "KONFLUX_CLUSTER_DOMAIN": "test-cluster-01.abc.xyz",
+            "KONFLUX_TENANT": "my-tenant",
+            "KONFLUX_CLUSTER_DOMAIN": "test-cluster-01.abc.xyz",
+            "KONFLUX_INTERNAL_API": "https://api.test-cluster-01.abc.xyz.openshiftapps.com:6443",
+            "KONFLUX_EXTERNAL_API": "https://external-cluster.example.com:6443",
     }
 
     @patch.dict("os.environ", BASE_ENV, clear=False)
     @patch.object(prereqs, "_probe_konflux_cluster", return_value=(True, True, None))
     @patch.object(konflux_environment, "_check_konflux_connectivity")
     def test_cluster_reachable_and_authenticated(self, mock_oc, _mock_probe):
-        def side_effect(result):
+        def side_effect(result, **kwargs):
             result.konflux_reachable = True
 
         mock_oc.side_effect = side_effect
@@ -425,6 +430,33 @@ class TestKonfluxConnectivity:
         assert result["ok"] is True
         assert "authenticated" in result["detail"]
         assert "test-cluster-01" in result["detail"]
+        mock_oc.assert_called_once_with(
+            ANY,
+            api_url="https://api.test-cluster-01.abc.xyz.openshiftapps.com:6443",
+        )
+
+    @patch.dict(
+        "os.environ",
+        {
+            "KONFLUX_TENANT": "my-tenant",
+            "KONFLUX_CLUSTER_DOMAIN": "test-cluster-01.abc.xyz",
+            "KONFLUX_INTERNAL_API": "https://stale-cluster.example.com:6443",
+            "KONFLUX_EXTERNAL_API": "https://external-cluster.example.com:6443",
+        },
+        clear=False,
+    )
+    @patch.object(prereqs, "_probe_konflux_cluster", return_value=(True, True, None))
+    @patch.object(konflux_environment, "_check_konflux_connectivity")
+    def test_selected_cluster_domain_overrides_api_variables(self, mock_oc, _mock_probe):
+        mock_oc.side_effect = lambda result, **kwargs: setattr(result, "konflux_reachable", True)
+
+        result = prereqs._check_konflux()
+
+        assert result["ok"] is True
+        mock_oc.assert_called_once_with(
+            ANY,
+            api_url="https://api.test-cluster-01.abc.xyz.openshiftapps.com:6443",
+        )
 
     @patch.dict("os.environ", BASE_ENV, clear=False)
     @patch.object(
@@ -461,7 +493,7 @@ class TestKonfluxConnectivity:
     @patch.object(prereqs, "_probe_konflux_cluster", return_value=(True, True, None))
     @patch.object(konflux_environment, "_check_konflux_connectivity")
     def test_network_ok_but_not_authenticated(self, mock_oc, _mock_probe):
-        def side_effect(result):
+        def side_effect(result, **kwargs):
             result.konflux_reachable = False
             result.error_details["konflux"] = "error: You must be logged in to the server (Unauthorized)"
 
@@ -476,14 +508,15 @@ class TestKonfluxConnectivity:
     @patch.object(prereqs, "_probe_konflux_cluster", return_value=(True, True, None))
     @patch.object(konflux_environment, "_check_konflux_connectivity")
     def test_no_cli_but_network_reachable(self, mock_oc, _mock_probe):
-        def side_effect(result):
+        def side_effect(result, **kwargs):
             result.konflux_reachable = None
 
         mock_oc.side_effect = side_effect
         result = prereqs._check_konflux()
-        assert result["ok"] is True
-        assert "reachable" in result["detail"]
-        assert "test-cluster-01" in result["detail"]
+        assert result["ok"] is False
+        assert result["error"] == "Konflux cluster is reachable but authorization could not be confirmed"
+        assert "test-cluster-01" in result["fix"]
+        assert "oc login" in result["fix"]
 
 
 class TestProbeKonfluxCluster:

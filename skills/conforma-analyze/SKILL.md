@@ -43,6 +43,8 @@ Internal parallelism implemented by a deterministic workflow script, such as ind
 
 If a command reports `script not found` or a path under `~/.conforma/bin` instead of the repository root, STOP. Report the exact command and error, then retry only the canonical `~/.conforma/bin/conforma_run.sh <script-path> [args...]` command after confirming the wrapper's resolved repository root. Never bypass the wrapper or switch to manual exploration.
 
+For a `CONFORMA_RUNTIME_FAILURE=` marker, follow the exact one-time, user-approved elevated-execution retry contract in `skills/conforma/SKILL.md`. A long-task result marked `origin: long_task` and `retryable: false` is terminal: report its log and do not relaunch the target.
+
 ### Required prerequisite-failure presentation
 
 The prerequisite command returns a JSON object even when it exits with status 1. On a required-check failure, always present its `display` field verbatim first. That field is the authoritative, deterministic remediation message and must not be reduced to a generic authentication summary. After displaying it, report the exact failed check and error, then stop and ask the user to choose the applicable Script Failure Policy option.

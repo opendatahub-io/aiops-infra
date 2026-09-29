@@ -271,14 +271,7 @@ def validate_no_bare_paths():
 
 WRAPPER_CMD = "~/.conforma/bin/conforma_run.sh"
 
-BOOTSTRAP_GUARD = (
-    "[ -x ~/.conforma/bin/conforma_run.sh ] || "
-    '{ _R="${AIOPS_INFRA_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null '
-    '|| echo $HOME/.local/share/aiops-infra)}"; '
-    "mkdir -p ~/.conforma/bin; "
-    'cp "$_R/scripts/conforma_run.sh.tpl" ~/.conforma/bin/conforma_run.sh; '
-    "chmod +x ~/.conforma/bin/conforma_run.sh; }"
-)
+BOOTSTRAP_COMMAND = "python3 scripts/bootstrap_conforma_runtime.py"
 
 _WRAPPER_CALL_RE = re.compile(r"~/\.conforma/bin/conforma_run\.sh\s+")
 
@@ -334,6 +327,10 @@ def rewrite_to_wrapper_in_file(content):
             new_lines.append(line)
             i += 1
             continue
+        if stripped == BOOTSTRAP_COMMAND:
+            new_lines.append(line)
+            i += 1
+            continue
 
         # Pattern A: _R="$(grep...)" && python3 "$_R/..."
         m = _PATTERN_A_RE.match(line)
@@ -357,7 +354,7 @@ def rewrite_to_wrapper_in_file(content):
             if next_match:
                 indent = m.group(1)
                 args = next_match.group(1).strip()
-                new_lines.append(f"{indent}{BOOTSTRAP_GUARD}")
+                new_lines.append(f"{indent}{BOOTSTRAP_COMMAND}")
                 wrapper_line = f"{indent}{WRAPPER_CMD} scripts/init_conforma_run.py"
                 if args:
                     wrapper_line += f" {args}"
@@ -379,7 +376,7 @@ def rewrite_to_wrapper_in_file(content):
                 end += 1
                 if s.startswith('echo "run_dir') or s.startswith("echo 'run_dir"):
                     break
-            new_lines.append(f"{indent}{BOOTSTRAP_GUARD}")
+            new_lines.append(f"{indent}{BOOTSTRAP_COMMAND}")
             new_lines.append(f'{indent}{WRAPPER_CMD} scripts/init_conforma_run.py "<describe_the_request>"')
             changes.append(("C", f"heredoc block ({end - block_start} lines)"))
             i = end
@@ -445,6 +442,8 @@ def validate_wrapper():
             if not in_code_block:
                 continue
             if "conforma_run.sh" in line:
+                continue
+            if stripped == BOOTSTRAP_COMMAND:
                 continue
 
             rel = md_file.relative_to(REPO_ROOT)
