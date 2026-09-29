@@ -129,6 +129,16 @@ def _call_name(node: ast.Call) -> str:
 
 def _dynamic_dispatch_errors(tree: ast.AST, source: Path, repo_root: Path) -> list[DiscoveryError]:
     errors: list[DiscoveryError] = []
+    local_path_names = {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        and node.value.value.replace("\\", "/").startswith(("scripts/", "skills/"))
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
 
     def _contains_dynamic_value(node: ast.AST) -> bool:
         if isinstance(node, ast.Constant):
@@ -148,8 +158,12 @@ def _dynamic_dispatch_errors(tree: ast.AST, source: Path, repo_root: Path) -> li
         if name in {"subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output", "os.system"}:
             constants = [child.value for child in ast.walk(node) if isinstance(child, ast.Constant) and isinstance(child.value, str)]
             has_local_literal = any(value.replace("\\", "/").startswith(("scripts/", "skills/")) for value in constants)
-            has_dynamic_argument = bool(node.args) and _contains_dynamic_value(node.args[0])
-            if has_local_literal and has_dynamic_argument:
+            has_named_local_path = any(
+                isinstance(child, ast.Name) and child.id in local_path_names
+                for child in ast.walk(node)
+            )
+            has_dynamic_argument = bool(node.args) and (_contains_dynamic_value(node.args[0]) or has_named_local_path)
+            if (has_local_literal or has_named_local_path) and has_dynamic_argument:
                 errors.append(DiscoveryError(_relative(source, repo_root), getattr(node, "lineno", 0), name, "dynamic local dispatch is not supported"))
     return errors
 
@@ -171,13 +185,19 @@ def _python_dependencies(source: Path, repo_root: Path, index: dict[str, list[Pa
             modules.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             if node.level:
-                base = package_parts[: len(package_parts) - node.level + 1]
+                base = package_parts[: len(package_parts) - node.level]
                 modules.append(".".join(base + [node.module]))
             else:
                 modules.append(node.module)
         for module in modules:
             normalized_module = module.lstrip(".")
-            local_candidate = source.parent / (normalized_module.replace(".", "/") + ".py")
+            if isinstance(node, ast.ImportFrom) and node.level:
+                local_base = source.parent
+                for _ in range(node.level - 1):
+                    local_base = local_base.parent
+                local_candidate = local_base / (node.module.replace(".", "/") + ".py")
+            else:
+                local_candidate = source.parent / (normalized_module.replace(".", "/") + ".py")
             if local_candidate.is_file():
                 dependencies.append(local_candidate)
                 continue

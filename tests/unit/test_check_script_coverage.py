@@ -68,6 +68,32 @@ def test_discovery_rejects_unresolved_relative_import_and_dynamic_local_dispatch
     assert "dynamic local dispatch is not supported" in messages
 
 
+def test_discovery_accepts_resolved_relative_import(tmp_path):
+    _write(tmp_path / "skills/conforma-demo/SKILL.md", "run scripts/entry.py\n")
+    _write(
+        tmp_path / "skills/conforma-demo/scripts/entry.py",
+        "from .helper import value\nRESULT = value\n",
+    )
+    _write(tmp_path / "skills/conforma-demo/scripts/helper.py", "value = 1\n")
+
+    _targets, errors = gate.discover_targets(tmp_path)
+
+    assert errors == []
+
+
+def test_discovery_rejects_dynamic_dispatch_through_local_path_variable(tmp_path):
+    _write(tmp_path / "skills/conforma-demo/SKILL.md", "run scripts/entry.py\n")
+    _write(
+        tmp_path / "skills/conforma-demo/scripts/entry.py",
+        "import subprocess\nscript_path = 'scripts/helper.py'\nsubprocess.run([script_path])\n",
+    )
+    _write(tmp_path / "scripts/helper.py", "VALUE = 1\n")
+
+    _targets, errors = gate.discover_targets(tmp_path)
+
+    assert any("dynamic local dispatch is not supported" in error.message for error in errors)
+
+
 def test_discovery_rejects_repository_escaping_symlink(tmp_path):
     outside = tmp_path.parent / "outside-script.py"
     outside.write_text("VALUE = 1\n", encoding="utf-8")

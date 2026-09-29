@@ -49,23 +49,33 @@ def _preview(
     done_numbers = done_numbers or tuple(range(len(done_kinds)))
     sections = ["## TODO", ""]
     for number, kind in zip(todo_numbers, todo_kinds):
+        section_body = body or (
+            "These violations were resolved by a recent policy change."
+            if kind == "policy-changed-resolutions"
+            else _table()
+        )
         sections.extend(
             [
                 f"<!-- conforma-section: {kind} -->",
                 f"### TODO #{number} — {kind}",
                 "",
-                body or _table(),
+                section_body,
                 "",
             ]
         )
     sections.extend(["## DONE", ""])
     for number, kind in zip(done_numbers, done_kinds):
+        section_body = body or (
+            "These violations were resolved by a recent policy change."
+            if kind == "policy-changed-resolutions"
+            else _table()
+        )
         sections.extend(
             [
                 f"<!-- conforma-section: {kind} -->",
                 f"### DONE #{number} — {kind}",
                 "",
-                body or _table(),
+                section_body,
                 "",
             ]
         )
@@ -95,12 +105,16 @@ def test_validate_accepts_all_sections_in_done_group():
 
 def test_validate_accepts_policy_changed_done_section_without_table():
     content = _preview()
-    marker = "<!-- conforma-section: policy-changed-resolutions -->"
-    policy_start = content.index(marker)
-    table_start = content.index(_table(), policy_start)
-    content = content[:table_start] + "These violations were resolved by a recent policy change." + content[table_start + len(_table()) :]
-
     assert mod.validate_todo_content(content) == []
+
+
+def test_validate_rejects_table_in_prose_only_policy_changed_section():
+    content = _preview().replace(
+        "These violations were resolved by a recent policy change.", _table(), 1
+    )
+    assert "must remain prose-only" in "\n".join(
+        mod.validate_todo_content(content)
+    )
 
 
 def test_validate_accepts_latest_build_missing_section_with_renderer_table():

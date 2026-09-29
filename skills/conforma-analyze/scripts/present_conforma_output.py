@@ -59,6 +59,9 @@ def _section_groups(content: str) -> dict[str, list[tuple[int, str, str, str]]]:
         if heading is None:
             continue
         end = marker_matches[index + 1].start() if index + 1 < len(marker_matches) else len(content)
+        warnings_start = content.find("\n## WARNINGS", marker.end())
+        if warnings_start != -1:
+            end = min(end, warnings_start)
         status, number, title = heading.group(1), int(heading.group(2)), heading.group(3)
         groups.setdefault(status, []).append(
             (number, title, content[heading.end() : end], marker.group(1))
@@ -154,6 +157,8 @@ def validate_todo_content(content: str) -> list[str]:
                     errors.append(f"{status} #{number} is missing its Markdown table")
                 elif not TABLE_SEPARATOR_RE.search(body):
                     errors.append(f"{status} #{number} is missing its Markdown table separator")
+            elif rule is not None and rule.get("prose_only", False) and TABLE_HEADER_RE.search(body):
+                errors.append(f"{status} #{number} must remain prose-only")
 
     missing = {
         kind
