@@ -13,9 +13,18 @@ cd aiops-infra
 uv sync --group dev          # preferred (~200ms)
 pip install -e ".[dev]"      # fallback
 
-# Set up pre-commit hooks
-pre-commit install
+# Set up the classical Git pre-commit hook
+git config core.hooksPath .githooks
 ```
+
+The repository-managed `.githooks/pre-commit` hook runs the complete default
+test suite (`python3 -m pytest`) before every commit. The hook is versioned in
+the repository, but Git does not activate repository hooks automatically after
+clone; run the `git config` command above once in each clone.
+
+The repository also retains `.pre-commit-config.yaml` for contributors who
+intentionally use the separate `pre-commit` tool. It is optional and is not
+required to install or run the classical Git hook.
 
 ## Where to Put Code
 
@@ -218,19 +227,17 @@ pytest tests/unit/test_gitlab_ops.py -v
 | Unit | Pre-commit + CI on every PR | Fast, fully mocked | No |
 | Integration | CI on push to main only | Real API calls with test credentials | Yes |
 
-## Pre-commit Hooks
+## Classical Git Pre-commit Hook
 
-After `pre-commit install`, every commit runs:
+After `git config core.hooksPath .githooks`, every commit runs:
 
-1. **require Jira ticket linked to current branch** — runs the `link-work-to-jira` skill's branch-state check and blocks commits without a linked ticket
-2. **ruff check** — lint Python files (auto-fix enabled)
-3. **ruff format** — format Python files
-4. **pytest unit** — run unit tests
-5. **check-test-coverage** — verify test files exist for any new/modified scripts
-6. **check-no-internal-refs** — scan all tracked files for hardcoded internal hostnames
+1. **the complete default test suite** — runs `python3 -m pytest`, which uses
+   the repository's `pyproject.toml` configuration and excludes only tests
+   explicitly marked `integration`
 
-The Jira hook expects the skill at `~/.claude/skills/link-work-to-jira`. Set
-`LINK_WORK_TO_JIRA_SKILL_DIR` when it is installed elsewhere.
+The hook is intentionally a plain executable Git hook and has no dependency on
+the external `pre-commit` tool. The existing `.pre-commit-config.yaml` remains
+available as an optional alternative for contributors who choose that tool.
 
 To bypass hooks in emergencies: `git commit --no-verify` (use sparingly).
 

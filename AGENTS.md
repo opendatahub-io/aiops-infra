@@ -16,6 +16,20 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for how to write scripts, add tests, str
 - Domain-specific logic stays in `skills/<name>/scripts/`
 - Every new script MUST have a corresponding test in `tests/unit/`
 
+## Git commit checks
+
+- This repository provides a classical, versioned Git pre-commit hook at
+  `.githooks/pre-commit`.
+- After cloning, contributors SHOULD activate it once with:
+  `git config core.hooksPath .githooks`
+- The hook runs the complete default test suite with `python3 -m pytest`
+  before every commit. This uses the repository configuration in
+  `pyproject.toml`; tests explicitly marked `integration` remain excluded from
+  the default local suite.
+- `.pre-commit-config.yaml` is retained as an optional configuration for the
+  separate `pre-commit` tool. It is not required for the repository-managed
+  classical hook.
+
 ## Plans
 
 Durable feature/work plans (implementation plans, design records for in-flight work) SHOULD be saved in `.agents/plans/` in this repository — a plain, tool-agnostic location any AI harness can read and write, so plans stay portable across tools (unlike harness-local plan storage such as `~/.claude/plans/`). This is a soft rule: ephemeral single-session scratch plans may still live in the harness's own plan area, but any plan worth reusing or reviewing belongs in `.agents/plans/` and is version-controlled with the work it describes.
