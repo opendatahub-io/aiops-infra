@@ -10,6 +10,20 @@ from _repo_root import REPO_ROOT
 WRAPPER = REPO_ROOT / "scripts" / "conforma_run.sh.tpl"
 
 
+def _write_launcher(repo: Path) -> None:
+    """Create the minimal launcher required by an isolated wrapper fixture."""
+    launcher = repo / "scripts" / "conforma_command_launcher.py"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text(
+        "import runpy, sys\n"
+        "target, arguments = sys.argv[1], sys.argv[2:]\n"
+        "sys.argv = [target, *arguments]\n"
+        "sys.path.insert(0, str(__import__('pathlib').Path(target).parent))\n"
+        "runpy.run_path(target, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+
+
 def _run(args, env=None, cwd=None):
     """Run the wrapper with given args, return CompletedProcess."""
     merged_env = {**os.environ, **(env or {})}
@@ -73,6 +87,7 @@ class TestRepoRootResolution:
         script.parent.mkdir()
         script.write_text('print("hello")\n')
         (tmp_path / "pyproject.toml").write_text("[project]\n")
+        _write_launcher(tmp_path)
 
         env = {
             "AIOPS_INFRA_ROOT": str(tmp_path),
@@ -97,6 +112,7 @@ class TestRepoRootResolution:
         script = repo / "scripts" / "hello.py"
         script.parent.mkdir()
         script.write_text('print("hello-from-ctx")\n')
+        _write_launcher(repo)
 
         (run_dir / "context.yaml").write_text(f"aiops_infra_root: {repo}\n")
 
@@ -157,6 +173,7 @@ class TestPassthrough:
         script.parent.mkdir(parents=True)
         (repo / "pyproject.toml").write_text("[project]\n")
         script.write_text('print("analysis-from-context")\n')
+        _write_launcher(repo)
         (run_dir / "context.yaml").write_text(f"aiops_infra_root: {repo}\n")
 
         env = {

@@ -22,6 +22,7 @@ from __future__ import annotations
 import _setup_env  # noqa: F401 -- adds shared scripts/ to sys.path
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -31,10 +32,27 @@ from pathlib import Path
 
 import gitlab_ops
 import jira_ops
+from conforma_runtime_failure import MARKER_PREFIX, marker, parse_marker
+from _repo_root import REPO_ROOT
 
 GITLAB_HOST = os.environ.get("GITLAB_HOST", "")
 GITLAB_PROJECT = os.environ.get("GITLAB_PROJECT", "releng/konflux-release-data")
 GITLAB_PROJECT_ENCODED = urllib.parse.quote(GITLAB_PROJECT, safe="")
+
+
+def child_runtime_failure_marker(stderr: str) -> tuple[str | None, bool]:
+    """Return a parent-scoped marker and whether child marker context was invalid."""
+    candidates = [line for line in stderr.splitlines() if line.startswith(MARKER_PREFIX)]
+    if not candidates:
+        return None, False
+    parsed = [value for line in candidates if (value := parse_marker(line)) is not None]
+    parent_digest = os.environ.get("CONFORMA_PARENT_COMMAND_SHA256", "")
+    if len(candidates) != 1 or len(parsed) != 1:
+        return None, True
+    try:
+        return marker("child", getattr(errno, parsed[0]["errno"]), parent_digest), False
+    except (AttributeError, ValueError):
+        return None, True
 
 
 def _fetch_jira_title(ticket_key: str) -> str | None:
@@ -430,6 +448,7 @@ def consolidate(
 
         cmd = [
             sys.executable,
+            str(REPO_ROOT / "scripts" / "conforma_command_launcher.py"),
             str(Path(__file__).resolve().parent / "create_gitlab_mr.py"),
             "--rule",
             rule,
@@ -463,6 +482,11 @@ def consolidate(
             cwd=Path(__file__).resolve().parent,
         )
         if result.returncode != 0:
+            runtime_marker, invalid_marker_context = child_runtime_failure_marker(result.stderr)
+            if runtime_marker:
+                print(runtime_marker, file=sys.stderr)
+            elif invalid_marker_context:
+                print("CONFORMA_RUNTIME_MARKER_CONTEXT_INVALID", file=sys.stderr)
             return {
                 "status": "failed",
                 "error": f"create_gitlab_mr.py failed: {result.stderr.strip() or result.stdout.strip()}",

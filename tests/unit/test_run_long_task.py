@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import textwrap
 from pathlib import Path
 
 import pytest
 
+import conforma_runtime_failure as failure
 import run_long_task as rlt
 
 
@@ -90,7 +92,9 @@ class TestLifecycle:
             "ok.py",
             'import sys\nprint("hello-ok")\nsys.exit(0)\n',
         )
-        res = rlt.launch(tmp_path, "fast", str(target))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rlt, "_build_target_command", lambda *_args: [sys.executable, str(target)])
+            res = rlt.launch(tmp_path, "fast", "scripts/target.py")
         assert res["status"] == "launched"
         assert isinstance(res["pid"], int) and res["pid"] > 0
         assert res["next_command"].endswith("--seq 1 --timeout 25")
@@ -108,7 +112,9 @@ class TestLifecycle:
             "bad.py",
             'import sys\nprint("boom", file=sys.stderr)\nsys.exit(3)\n',
         )
-        rlt.launch(tmp_path, "bad", str(target))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rlt, "_build_target_command", lambda *_args: [sys.executable, str(target)])
+            rlt.launch(tmp_path, "bad", "scripts/target.py")
         result = _wait_until_finished(tmp_path, "bad")
         assert result["status"] == "failed"
         assert result["exit_code"] == 3
@@ -116,7 +122,9 @@ class TestLifecycle:
 
     def test_state_file_written_and_updated(self, tmp_path):
         target = _write_target(tmp_path, "ok.py", "import sys\nsys.exit(0)\n")
-        rlt.launch(tmp_path, "st", str(target))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rlt, "_build_target_command", lambda *_args: [sys.executable, str(target)])
+            rlt.launch(tmp_path, "st", "scripts/target.py")
         _wait_until_finished(tmp_path, "st")
         state = json.loads((tmp_path / "st.state.json").read_text(encoding="utf-8"))
         assert state["status"] == "done"
@@ -133,7 +141,9 @@ class TestRunningRounds:
     def test_seq_increments_each_round(self, tmp_path):
         # A target that outlives a single 2s wait round.
         target = _write_target(tmp_path, "slow.py", "import time\ntime.sleep(3)\n")
-        rlt.launch(tmp_path, "slow", str(target))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rlt, "_build_target_command", lambda *_args: [sys.executable, str(target)])
+            rlt.launch(tmp_path, "slow", "scripts/target.py")
         first = rlt.wait(tmp_path, "slow", seq=1, timeout=2)
         assert first["status"] == "running"
         assert "--seq 2" in first["next_command"]
@@ -153,7 +163,9 @@ class TestRunningRounds:
 class TestEdgeCases:
     def test_wait_is_idempotent_when_finished(self, tmp_path):
         target = _write_target(tmp_path, "ok.py", "import sys\nsys.exit(0)\n")
-        rlt.launch(tmp_path, "idem", str(target))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rlt, "_build_target_command", lambda *_args: [sys.executable, str(target)])
+            rlt.launch(tmp_path, "idem", "scripts/target.py")
         _wait_until_finished(tmp_path, "idem")
         # Waiting again still reports done and does not require a new launch.
         result = rlt.wait(tmp_path, "idem", seq=5, timeout=2)
@@ -210,6 +222,100 @@ class TestEdgeCases:
         assert rlt._clamp_timeout(0) == 1
         assert rlt._clamp_timeout(-5) == 1
         assert rlt._clamp_timeout(5) == 5
+
+
+class TestRuntimePermissionFailures:
+    def _finished_state(self, tmp_path, step="permission"):
+        rlt._write_state(
+            tmp_path,
+            step,
+            {
+                "step": step,
+                "status": "running",
+                "pid": 999999,
+                "started_at": rlt._now_iso(),
+                "parent_command_sha256": "a" * 64,
+            },
+        )
+        (tmp_path / f"{step}.exit").write_text("1", encoding="utf-8")
+        return tmp_path / f"{step}.log"
+
+    def test_detached_target_marker_is_terminal_and_not_retryable(self, tmp_path):
+        log = self._finished_state(tmp_path)
+        log.write_text(failure.marker("launcher", 13, "b" * 64) + "\n", encoding="utf-8")
+
+        result = rlt.wait(tmp_path, "permission", seq=1, timeout=1)
+
+        assert result["status"] == "failed"
+        assert result["runtime_failure"] == {
+            "category": "runtime_permission",
+            "retryable": False,
+            "origin": "long_task",
+            "command_sha256": "a" * 64,
+        }
+        state = rlt._read_state(tmp_path, "permission")
+        assert state["runtime_failure"] == result["runtime_failure"]
+
+    @pytest.mark.parametrize(
+        "lines,expected_candidates,expected_valid",
+        [
+            (["CONFORMA_RUNTIME_FAILURE=not-json"], 1, 0),
+            ([failure.marker("launcher", 13, "b" * 64), failure.marker("launcher", 30, "c" * 64)], 2, 2),
+            ([failure.marker("launcher", 13, "b" * 64), "CONFORMA_RUNTIME_FAILURE=not-json"], 2, 1),
+        ],
+    )
+    def test_invalid_or_ambiguous_markers_are_terminal_without_raw_log_text(
+        self, tmp_path, lines, expected_candidates, expected_valid
+    ):
+        log = self._finished_state(tmp_path)
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        result = rlt.wait(tmp_path, "permission", seq=1, timeout=1)
+
+        assert result["runtime_failure"] == {
+            "category": "invalid_runtime_failure_marker",
+            "retryable": False,
+            "origin": "long_task",
+            "candidate_count": expected_candidates,
+            "valid_marker_count": expected_valid,
+        }
+        assert "CONFORMA_RUNTIME_FAILURE=" not in repr(result)
+
+    def test_no_marker_remains_an_ordinary_failure(self, tmp_path):
+        log = self._finished_state(tmp_path)
+        log.write_text("ordinary failure\n", encoding="utf-8")
+
+        result = rlt.wait(tmp_path, "permission", seq=1, timeout=1)
+
+        assert "runtime_failure" not in result
+
+    def test_marker_with_missing_parent_identity_is_terminal_and_non_retryable(self, tmp_path):
+        log = self._finished_state(tmp_path)
+        state = rlt._read_state(tmp_path, "permission")
+        state.pop("parent_command_sha256")
+        rlt._write_state(tmp_path, "permission", state)
+        log.write_text(failure.marker("launcher", 13, "b" * 64) + "\n", encoding="utf-8")
+
+        result = rlt.wait(tmp_path, "permission", seq=1, timeout=1)
+
+        assert result["runtime_failure"]["category"] == "invalid_runtime_failure_marker"
+        assert result["runtime_failure"]["retryable"] is False
+
+    def test_launch_persists_parent_identity_without_deriving_it_from_wait(self, tmp_path, monkeypatch):
+        target = _write_target(tmp_path, "ok.py", "pass\n")
+        monkeypatch.setenv("CONFORMA_PARENT_COMMAND_SHA256", "d" * 64)
+        monkeypatch.setattr(rlt, "_spawn_detached", lambda *_args: 42)
+
+        monkeypatch.setattr(rlt, "_build_target_command", lambda *_args: [sys.executable, str(target), "quoted value"])
+        rlt.launch(tmp_path, "identity", "scripts/target.py", ["quoted value"])
+
+        state = rlt._read_state(tmp_path, "identity")
+        assert state["parent_command_sha256"] == "d" * 64
+
+    @pytest.mark.parametrize("target", ["../outside.py", "/tmp/outside.py"])
+    def test_launch_rejects_target_outside_repository_root(self, tmp_path, target):
+        with pytest.raises(ValueError):
+            rlt._build_target_command(target, [], sys.executable)
 
 
 # ---------------------------------------------------------------------------

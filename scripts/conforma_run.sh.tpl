@@ -70,11 +70,19 @@ if [ $# -eq 0 ]; then
     exit 1
 fi
 
-_ROOT="$(_resolve_root)"
-_SCRIPT="$_ROOT/$1"
+_ROOT="$(realpath -e "$(_resolve_root)")"
+_REQUESTED_SCRIPT="$1"
+_SCRIPT="$(realpath -e "$_ROOT/$_REQUESTED_SCRIPT" 2>/dev/null || true)"
+case "$_SCRIPT" in
+    "$_ROOT"/*) ;;
+    *)
+        echo "ERROR: Script not found under repository root: $_REQUESTED_SCRIPT" >&2
+        exit 1
+        ;;
+esac
 if [ ! -f "$_SCRIPT" ]; then
     echo "ERROR: Script not found: $_SCRIPT" >&2
     exit 1
 fi
 shift
-exec python3 "$_SCRIPT" "$@"
+exec python3 "$_ROOT/scripts/conforma_command_launcher.py" "$_SCRIPT" "$@"

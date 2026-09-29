@@ -51,12 +51,14 @@ import shlex
 import subprocess
 import sys
 import time
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from _repo_root import REPO_ROOT
 import conforma_context_ops as ctx
+from conforma_runtime_failure import MARKER_PREFIX, parse_marker
 
 #: Default per-round wait, in seconds.  Must stay below the agent's foreground
 #: command cap (~30s) so a single ``wait`` call never times out.
@@ -72,6 +74,7 @@ TAIL_LINES = 5
 _STATE_SUFFIX = ".state.json"
 _LOG_SUFFIX = ".log"
 _EXIT_SUFFIX = ".exit"
+_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +133,40 @@ def _tail_lines(path: Path, n: int = TAIL_LINES) -> list[str]:
     except OSError:
         return []
     return lines[-n:]
+
+
+def _logged_runtime_failure(log_path: Path, parent_command_sha256: str | None) -> dict[str, Any] | None:
+    """Derive a terminal long-task failure only from complete validated marker lines."""
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    candidates = [line for line in lines if line.startswith(MARKER_PREFIX)]
+    if not candidates:
+        return None
+    valid = [parsed for line in candidates if (parsed := parse_marker(line)) is not None]
+    if len(candidates) != 1 or len(valid) != 1:
+        return {
+            "category": "invalid_runtime_failure_marker",
+            "retryable": False,
+            "origin": "long_task",
+            "candidate_count": len(candidates),
+            "valid_marker_count": len(valid),
+        }
+    if not isinstance(parent_command_sha256, str) or not _SHA256_PATTERN.fullmatch(parent_command_sha256):
+        return {
+            "category": "invalid_runtime_failure_marker",
+            "retryable": False,
+            "origin": "long_task",
+            "candidate_count": len(candidates),
+            "valid_marker_count": len(valid),
+        }
+    return {
+        "category": "runtime_permission",
+        "retryable": False,
+        "origin": "long_task",
+        "command_sha256": parent_command_sha256,
+    }
 
 
 def pid_alive(pid: int) -> bool:
@@ -198,9 +235,15 @@ def _build_target_command(target_script: str, args: list[str], interpreter: str)
     absolute path + ``cwd=REPO_ROOT`` make the child equivalent to what the
     wrapper would do, without requiring the wrapper to exist in the child.
     """
-    script = Path(target_script)
-    if not script.is_absolute():
-        script = REPO_ROOT / script
+    if Path(target_script).is_absolute():
+        raise ValueError("Target script must be a path relative to the aiops-infra repository root.")
+    repository_root = REPO_ROOT.resolve(strict=True)
+    candidate = (repository_root / target_script).resolve(strict=False)
+    try:
+        candidate.relative_to(repository_root)
+    except ValueError as error:
+        raise ValueError("Target script must remain under the aiops-infra repository root.") from error
+    script = candidate.resolve(strict=True)
     if not script.is_file():
         raise FileNotFoundError(f"Target script not found: {script}")
     return [interpreter, str(script), *args]
@@ -261,7 +304,13 @@ def launch(
             f"Wait for it to finish before launching again."
         )
 
-    argv = _build_target_command(target_script, args, interpreter or sys.executable)
+    target_argv = _build_target_command(target_script, args, interpreter or sys.executable)
+    argv = [
+        target_argv[0],
+        str(REPO_ROOT / "scripts" / "conforma_command_launcher.py"),
+        target_argv[1],
+        *target_argv[2:],
+    ]
     pid = _spawn_detached(argv, _log_path(run_dir, step), _exit_path(run_dir, step))
 
     state = {
@@ -270,6 +319,7 @@ def launch(
         "pid": pid,
         "started_at": _now_iso(),
         "target": " ".join(shlex.quote(a) for a in argv),
+        "parent_command_sha256": os.environ.get("CONFORMA_PARENT_COMMAND_SHA256"),
     }
     _write_state(run_dir, step, state)
 
@@ -291,6 +341,13 @@ def _finish(run_dir: Path, step: str, code: int) -> dict[str, Any]:
     state["status"] = status
     state["exit_code"] = code
     state["finished_at"] = _now_iso()
+    runtime_failure = (
+        _logged_runtime_failure(_log_path(run_dir, step), state.get("parent_command_sha256"))
+        if code != 0
+        else None
+    )
+    if runtime_failure is not None:
+        state["runtime_failure"] = runtime_failure
     _write_state(run_dir, step, state)
     if status == "done":
         display = (
@@ -302,13 +359,16 @@ def _finish(run_dir: Path, step: str, code: int) -> dict[str, Any]:
             f"Background task '{step}' FAILED with exit code {code}. "
             f"Inspect the log at {_log_path(run_dir, step)} before continuing."
         )
-    return {
+    result = {
         "step": step,
         "status": status,
         "exit_code": code,
         "log": str(_log_path(run_dir, step)),
         "display": display,
     }
+    if runtime_failure is not None:
+        result["runtime_failure"] = runtime_failure
+    return result
 
 
 def _lost(run_dir: Path, step: str, state: dict) -> dict[str, Any]:

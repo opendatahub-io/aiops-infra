@@ -3,10 +3,36 @@
 from __future__ import annotations
 
 import importlib
+import errno
+import os
 from unittest.mock import MagicMock, patch
 
 
 consolidate_mrs = importlib.import_module("consolidate_mrs")
+
+
+class TestChildRuntimeFailureMarker:
+    def test_reuses_parent_identity_for_valid_child_marker(self, monkeypatch):
+        from conforma_runtime_failure import marker
+
+        monkeypatch.setenv("CONFORMA_PARENT_COMMAND_SHA256", "a" * 64)
+        result, invalid = consolidate_mrs.child_runtime_failure_marker(
+            marker("launcher", errno.EACCES, "b" * 64)
+        )
+
+        assert invalid is False
+        assert result == marker("child", errno.EACCES, "a" * 64)
+
+    def test_rejects_child_marker_when_parent_identity_is_missing(self, monkeypatch):
+        from conforma_runtime_failure import marker
+
+        monkeypatch.delenv("CONFORMA_PARENT_COMMAND_SHA256", raising=False)
+        result, invalid = consolidate_mrs.child_runtime_failure_marker(
+            marker("launcher", errno.EACCES, "b" * 64)
+        )
+
+        assert result is None
+        assert invalid is True
 
 
 def _mock_gl_client(responses: list | None = None) -> MagicMock:
