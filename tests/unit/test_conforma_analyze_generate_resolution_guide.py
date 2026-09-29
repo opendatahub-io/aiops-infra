@@ -5565,6 +5565,260 @@ class TestGuideRendererBranchCoverage:
         long_url = "https://example.com/" + "x" * 61
         assert renderers._truncate_detail(long_url).startswith("[https://")
 
+
+class TestAdditionalResolutionGuideCoverage:
+    def test_tooling_health_executive_line_covers_optional_timestamps_and_urls(self):
+        assert mod._tooling_health_executive_line({"tools": []}) is None
+        output = mod._tooling_health_executive_line(
+            {
+                "tools": [
+                    {
+                        "name": "one",
+                        "health": {"status": "unhealthy", "last_success": {"completed_at": "2026-01-01T01:02:03Z"}},
+                        "latest_run": {"updated_at": "2026-01-02T03:04:05Z"},
+                    },
+                    {
+                        "name": "two",
+                        "health": {"status": "error", "last_success": {"completed_at": "2026-01-01T01:02:03Z", "url": "https://success"}},
+                        "latest_run": {"created_at": "2026-01-02T03:04:05Z", "url": "https://failure"},
+                    },
+                    {"name": "three", "health": {"status": "unhealthy"}},
+                ]
+            }
+        )
+        assert "one workflow failing" in output
+        assert "[2026-01-01 01:02](https://success)" in output
+        assert "[2026-01-02 03:04](https://failure)" in output
+        assert "three workflow failing, last success: unknown" in output
+
+    def test_known_false_alert_without_scope_does_not_match(self):
+        assert mod._match_known_false_alert(
+            "rule.a", "component", {"known_false_alerts": [{"conforma_rule_codes": ["rule.a"]}]}
+        ) is None
+
+    def test_generate_optional_file_fallbacks_and_missing_owner(self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog):
+        violations = yaml.safe_load(sample_violations_yaml.read_text())
+        for info in violations.get("violation_data", {}).get("violations_by_component", {}).values():
+            info.pop("jira_component", None)
+        violations_path = tmp_path / "violations.yaml"
+        violations_path.write_text(yaml.safe_dump(violations))
+        (tmp_path / "release.csv").write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "violation,comp-a-v3-5-ea-2,img,msg,,hermetic_task.hermetic,title,desc,fix\n"
+        )
+        jira_path = tmp_path / "jira.json"
+        jira_path.write_text("[]")
+        content = mod.generate_resolution_guide(
+            violations_yaml_path=str(violations_path), coverage_json_path=str(sample_coverage_json),
+            reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="rhoai-3.5-ea.2",
+            source_path="release.csv", source_created_at="2026-01-01T00:00:00Z",
+            tooling_health_path=str(tmp_path / "missing-health.json"), jira_sync_path=str(jira_path),
+            analysis_output_file=str(tmp_path / "missing-analysis.md"),
+        )
+        assert "Conforma Status and Resolution Guide" in content
+        mod.generate_resolution_guide(
+            violations_yaml_path=str(violations_path), coverage_json_path=str(sample_coverage_json),
+            reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="rhoai-3.5-ea.2",
+            source_path="release.csv", source_created_at="2026-01-01T00:00:00Z",
+            jira_sync_path=str(tmp_path / "missing-jira.json"),
+        )
+
+    def test_generate_identity_gate_rejects_missing_source_violation(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch
+    ):
+        warning_csv = tmp_path / "release.csv"
+        warning_csv.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "warning,comp,img,msg,2099-01-01,rule.a,title,desc,fix\n"
+        )
+        monkeypatch.setattr(mod.analysis, "load_reports_dir", lambda _path: [])
+        monkeypatch.setattr(mod.analysis, "load_warnings_dir", lambda _path: [])
+        monkeypatch.setattr(mod.analysis, "analyze", lambda records, upcoming=None: mod.analysis.AnalysisResult(total_violations=1))
+        with pytest.raises(ValueError, match="source violation records"):
+            mod.generate_resolution_guide(
+                violations_yaml_path=str(sample_violations_yaml), coverage_json_path=str(sample_coverage_json),
+                reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="release",
+                source_path="release.csv", source_created_at="2026-01-01T00:00:00Z",
+            )
+
+    @pytest.mark.parametrize("missing", ["primary", "latest"])
+    def test_generate_requires_existing_nightly_inputs(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, missing
+    ):
+        csv_path = tmp_path / "report.csv"
+        csv_path.write_text("type,component_name,image,message,effective_on,code,title,description,solution\n")
+        artifacts = {"primary": csv_path, "latest": csv_path, "resolution": csv_path}
+        artifacts[missing] = tmp_path / f"missing-{missing}"
+        with pytest.raises(FileNotFoundError):
+            mod.generate_resolution_guide(
+                violations_yaml_path=str(sample_violations_yaml), coverage_json_path=str(sample_coverage_json),
+                reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="release",
+                source_path="report.csv", source_created_at="2026-01-01T00:00:00Z",
+                primary_csv_path=str(artifacts["primary"]), latest_build_csv_path=str(artifacts["latest"]),
+            )
+
+    def test_main_nightly_comparison_validation_and_success(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch
+    ):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        artifact = run_dir / "report.csv"
+        artifact.write_text("report")
+        context = {"context": True}
+        state = {
+            "application.release": "release",
+            "steps.fetch.build_type": "nightly",
+            "environment": "prod",
+            "steps.fetch.primary_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "2026-01-01", "source_path": "primary.csv"},
+            "steps.fetch.latest_comparison_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "2026-01-01", "source_path": "latest.csv", "environment": "stage", "build_type": "latest"},
+            "steps.fetch.production_resolution_guide": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "2026-01-01"},
+        }
+        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: run_dir)
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _: context)
+        monkeypatch.setattr(mod.conforma_context_ops, "get", lambda _run, key, default=None: state.get(key, default))
+        monkeypatch.setattr(mod, "generate_resolution_guide", lambda **kwargs: "guide")
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
+        output = tmp_path / "guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--run-dir", str(run_dir), "--violations-yaml", str(sample_violations_yaml),
+             "--coverage-json", str(sample_coverage_json), "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog),
+             "--release", "release", "--output", str(output)],
+        )
+        assert mod.main() == 0
+        assert output.read_text() == "guide"
+
+    def test_main_context_fallbacks_and_policy_links(self, tmp_path, sample_catalog, monkeypatch):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        for filename, contents in {
+            "violations.yaml": "{}", "coverage.json": "{}", "report.csv": "report",
+        }.items():
+            (run_dir / filename).write_text(contents)
+        state = {
+            "application.release": "release", "steps.parse.violations_yaml": "violations.yaml",
+            "steps.coverage.coverage_json": "coverage.json", "steps.fetch.source_path": "report.csv",
+            "steps.fetch.source_created_at": "2026-01-01", "steps.fetch.source_sha": "sha",
+            "resolve.links.policy_files": [{"name": "policy.yaml", "url": "https://policy"}],
+            "resolve.links.self_service_exception_files": [{"name": "exception.yaml", "url": "https://exception"}],
+            "resolve.policy_files": ["fallback.yaml"], "resolve.confirmation_display": "confirmed",
+            "environment": "prod", "application.konflux_app": "app",
+        }
+        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: run_dir)
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _: {"context": True})
+        monkeypatch.setattr(mod.conforma_context_ops, "get", lambda _run, key, default=None: state.get(key, default))
+        monkeypatch.setattr(mod, "generate_resolution_guide", lambda **kwargs: "guide")
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
+        monkeypatch.setattr("sys.argv", ["generate_resolution_guide.py", "--catalog", str(sample_catalog)])
+        assert mod.main() == 0
+        assert (run_dir / "conforma-resolution-guide.md").read_text() == "guide"
+
+        state["steps.tooling_health.health_json"] = "missing-health.json"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--catalog", str(sample_catalog), "--policy-dir-url", "explicit-policy",
+             "--end-of-support", "2027-01-01", "--upcoming-release-date", "2027-02-01", "--code-freeze-date", "2027-03-01", "--ai-model", "model"],
+        )
+        assert mod.main() == 0
+
+        state.pop("steps.parse.violations_yaml")
+        monkeypatch.setattr("sys.argv", ["generate_resolution_guide.py", "--catalog", str(sample_catalog)])
+        assert mod.main() == 1
+        state["steps.parse.violations_yaml"] = "violations.yaml"
+        state.pop("steps.coverage.coverage_json")
+        assert mod.main() == 1
+
+    @pytest.mark.parametrize("scenario", ["environment", "release", "missing_path", "missing_sha", "wrong_build"])
+    def test_main_rejects_nightly_comparison_mismatches(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch, scenario
+    ):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        artifact = run_dir / "report.csv"
+        artifact.write_text("report")
+        primary = {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"}
+        latest = {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date", "environment": "stage", "build_type": "latest"}
+        resolution = {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"}
+        if scenario == "environment":
+            environment = "stage"
+        else:
+            environment = "prod"
+        if scenario == "release":
+            latest["release"] = "other"
+        elif scenario == "missing_path":
+            primary["path"] = str(run_dir / "missing")
+        elif scenario == "missing_sha":
+            resolution.pop("source_sha")
+        elif scenario == "wrong_build":
+            latest["build_type"] = "full"
+        state = {
+            "application.release": "release", "steps.fetch.build_type": "nightly", "environment": environment,
+            "steps.fetch.primary_report": primary, "steps.fetch.latest_comparison_report": latest,
+            "steps.fetch.production_resolution_guide": resolution,
+        }
+        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: run_dir)
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _: {"context": True})
+        monkeypatch.setattr(mod.conforma_context_ops, "get", lambda _run, key, default=None: state.get(key, default))
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--run-dir", str(run_dir), "--violations-yaml", str(sample_violations_yaml),
+             "--coverage-json", str(sample_coverage_json), "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog),
+             "--release", "release", "--source-path", "report.csv", "--source-created-at", "date", "--output", str(tmp_path / "out")],
+        )
+        with pytest.raises(ValueError):
+            mod.main()
+
+    def test_main_without_context_does_not_update_context(self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch):
+        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: (_ for _ in ()).throw(FileNotFoundError()))
+        monkeypatch.setattr(mod, "generate_resolution_guide", lambda **kwargs: "guide")
+        output = tmp_path / "guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--violations-yaml", str(sample_violations_yaml), "--coverage-json", str(sample_coverage_json),
+             "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog), "--release", "release", "--source-path", "report.csv",
+             "--source-created-at", "date", "--output", str(output)],
+        )
+        assert mod.main() == 0
+        assert output.read_text() == "guide"
+
+    @pytest.mark.parametrize(
+        "key,change",
+        [
+            ("environment", "stage"),
+            ("steps.fetch.primary_report", None),
+            ("steps.fetch.latest_comparison_report", None),
+            ("steps.fetch.production_resolution_guide", None),
+        ],
+    )
+    def test_main_rejects_invalid_nightly_context(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch, key, change
+    ):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        artifact = run_dir / "report.csv"
+        artifact.write_text("report")
+        state = {
+            "application.release": "release", "steps.fetch.build_type": "nightly", "environment": "prod",
+            "steps.fetch.primary_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"},
+            "steps.fetch.latest_comparison_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date", "environment": "stage", "build_type": "latest"},
+            "steps.fetch.production_resolution_guide": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"},
+        }
+        if change is None:
+            state[key] = {"status": "pending"}
+        else:
+            state[key] = change
+        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: run_dir)
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _: {"context": True})
+        monkeypatch.setattr(mod.conforma_context_ops, "get", lambda _run, name, default=None: state.get(name, default))
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--run-dir", str(run_dir), "--violations-yaml", str(sample_violations_yaml),
+             "--coverage-json", str(sample_coverage_json), "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog),
+             "--release", "release", "--source-path", "report.csv", "--source-created-at", "date", "--output", str(tmp_path / "out")],
+        )
+        with pytest.raises(ValueError):
+            mod.main()
+
     def test_metadata_header_optional_rows_and_policy_directory(self):
         output = render_metadata_header(
             "rhoai-3.6",

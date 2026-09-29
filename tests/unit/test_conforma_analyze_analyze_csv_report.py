@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import replace
+from collections import Counter
+import json
+import runpy
 
 import pytest
 import yaml
@@ -114,6 +118,13 @@ class TestExtractUntrustedTasks:
         tasks = analyze_csv_report.extract_untrusted_tasks(records)
         assert tasks == {}
 
+    def test_ignores_trusted_messages_without_task_name(self):
+        record = analyze_csv_report.ViolationRecord(
+            type="violation", component_name="comp", image="img", message="not trusted",
+            effective_on="", code="trusted_task.trusted", title="t", description="d", solution="s",
+        )
+        assert analyze_csv_report.extract_untrusted_tasks([record]) == {}
+
 
 class TestExtractRpmSignatureDetails:
     def test_extracts_details(self, sample_records):
@@ -212,6 +223,11 @@ class TestAnalyze:
         actions = {r["action"] for r in result.priority_recommendations}
         assert "Upgrade prefetch-dependencies task" in actions
 
+    def test_deduplicates_repeated_semantic_violations(self, sample_records):
+        duplicate = replace(sample_records[0], component_name="comp-a")
+        result = analyze_csv_report.analyze(sample_records + [duplicate])
+        assert result.total_violations == 4
+
 
 class TestFormatText:
     def test_produces_output(self, sample_records):
@@ -253,6 +269,20 @@ class TestLoadWarningsCsv:
         warnings = analyze_csv_report.load_warnings_csv(tmp_warnings_csv, threshold_days=21, reference_date=ref)
         assert all(w.release == "rhoai-3.4" for w in warnings)
 
+    def test_skips_non_warning_invalid_and_future_rows(self, tmp_path):
+        path = tmp_path / "mixed-warnings.csv"
+        path.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "violation,ignored,img,msg,2026-06-01,ignored.rule,t,d,s\n"
+            "warning,bad-date,img,msg,not-a-date,bad.rule,t,d,s\n"
+            "warning,future,img,msg,2027-01-01,future.rule,t,d,s\n"
+            "warning,current,img,msg,2026-06-15,current.rule,t,d,s\n"
+        )
+        warnings = analyze_csv_report.load_warnings_csv(
+            path, threshold_days=21, reference_date=datetime(2026, 6, 1, tzinfo=timezone.utc)
+        )
+        assert [warning.component_name for warning in warnings] == ["current"]
+
 
 class TestLoadWarningsDir:
     def test_loads_from_dir(self, tmp_reports_dir):
@@ -286,6 +316,21 @@ class TestAnalyzeWithUpcoming:
         result = analyze_csv_report.analyze(sample_records)
         assert result.upcoming_violations == []
         assert result.upcoming_by_code == {}
+
+    def test_updates_earliest_date_for_repeated_code(self):
+        upcoming = [
+            analyze_csv_report.UpcomingViolation(
+                component_name="comp-a", code="rule.a", title="Rule", message="m",
+                effective_on="2026-07-10", days_until_effective=10,
+            ),
+            analyze_csv_report.UpcomingViolation(
+                component_name="comp-b", code="rule.a", title="Rule", message="m",
+                effective_on="2026-06-05", days_until_effective=5,
+            ),
+        ]
+        result = analyze_csv_report.analyze([], upcoming=upcoming)
+        assert result.upcoming_by_code["rule.a"]["earliest_effective_on"] == "2026-06-05"
+        assert result.upcoming_by_code["rule.a"]["min_days_remaining"] == 5
 
 
 class TestFormatTextWithUpcoming:
@@ -505,6 +550,51 @@ class TestContextIntegration:
         rc = analyze_csv_report.main()
         assert rc == 0
 
+    def test_reports_dir_without_warnings(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        (tmp_path / "rhoai.csv").write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "violation,comp,img,msg,,rule.a,title,desc,fix\n"
+        )
+        (tmp_path / "rhoai-warnings.csv").write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "warning,comp,img,msg,2099-01-01,rule.a,title,desc,fix\n"
+        )
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--reports-dir", str(tmp_path), "--no-warnings"])
+        assert analyze_csv_report.main() == 0
+
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--reports-dir", str(tmp_path)])
+        assert analyze_csv_report.main() == 0
+
+    def test_context_discovers_metadata_file(self, tmp_path, monkeypatch):
+        run_dir, work_dir = self._setup_run_with_csv(tmp_path)
+        (run_dir / "fetch-metadata.json").write_text(
+            json.dumps({"releases": {"rhoai-3.5-ea.2": {"source_path": "report.csv", "created_at": ""}}})
+        )
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--format", "markdown"])
+        assert analyze_csv_report.main() == 0
+
+    def test_context_can_skip_warning_loading(self, tmp_path, monkeypatch):
+        _, work_dir = self._setup_run_with_csv(tmp_path)
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--no-warnings"])
+        assert analyze_csv_report.main() == 0
+
+    def test_context_without_parse_output_and_with_warning(self, tmp_path, monkeypatch):
+        run_dir, work_dir = self._setup_run_with_csv(tmp_path)
+        context_path = run_dir / "context.yaml"
+        context = yaml.safe_load(context_path.read_text())
+        context["steps"]["parse"].pop("violations_yaml")
+        context_path.write_text(yaml.safe_dump(context))
+        (run_dir / "rhoai-3.5-ea.2-warnings.csv").write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "warning,comp-a,img,msg,2099-01-01,rule.a,title,desc,fix\n"
+        )
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py"])
+        assert analyze_csv_report.main() == 0
+
     def test_no_context_requires_explicit_args(self, tmp_path, monkeypatch):
         """Without context and without --csv/--reports-dir, main() exits with error."""
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
@@ -512,3 +602,132 @@ class TestContextIntegration:
 
         rc = analyze_csv_report.main()
         assert rc == 1
+
+    def test_main_reports_missing_inputs_and_empty_records(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        missing = tmp_path / "missing.csv"
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--csv", str(missing)])
+        assert analyze_csv_report.main() == 1
+
+        missing_dir = tmp_path / "missing-dir"
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--reports-dir", str(missing_dir)])
+        assert analyze_csv_report.main() == 1
+
+        empty_csv = tmp_path / "empty.csv"
+        empty_csv.write_text("type,component_name,image,message,effective_on,code,title,description,solution\n")
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--csv", str(empty_csv)])
+        assert analyze_csv_report.main() == 1
+
+    def test_main_writes_json_with_warnings_and_ownership(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        csv_path = tmp_path / "violations.csv"
+        csv_path.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "violation,comp,img,msg,,rule.a,title,desc,fix\n"
+        )
+        (tmp_path / "violations-warnings.csv").write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "warning,comp,img,msg,2099-01-01,rule.a,title,desc,fix\n"
+        )
+        owners = tmp_path / "violations.yaml"
+        owners.write_text(yaml.safe_dump({"violation_data": {"violations_by_component": {"comp": {"jira_component": "Team"}}}}))
+        output = tmp_path / "nested" / "report.json"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["analyze_csv_report.py", "--csv", str(csv_path), "--violations-yaml", str(owners), "--format", "json", "--output", str(output)],
+        )
+        assert analyze_csv_report.main() == 0
+        assert json.loads(output.read_text())["component_owners"] == {"comp": "Team"}
+
+    def test_main_metadata_without_release_and_no_warnings(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        csv_path = tmp_path / "violations.csv"
+        csv_path.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "violation,comp,img,msg,,rule.a,title,desc,fix\n"
+        )
+        metadata = tmp_path / "metadata.json"
+        metadata.write_text(json.dumps({"releases": {}}))
+        monkeypatch.setattr(
+            "sys.argv", ["analyze_csv_report.py", "--csv", str(csv_path), "--no-warnings", "--metadata-file", str(metadata)]
+        )
+        assert analyze_csv_report.main() == 0
+        assert "requires --release" in capsys.readouterr().err
+
+    def test_main_explicit_missing_run_dir_raises(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--run-dir", str(tmp_path / "missing")])
+        with pytest.raises(FileNotFoundError):
+            analyze_csv_report.main()
+
+
+class TestAdditionalReportCoverage:
+    def test_recommendations_include_sha_and_permissive_mode(self, sample_records):
+        records = [
+            replace(sample_records[0], message='Task "prefetch" sha256:' + "a" * 64),
+            replace(sample_records[2], code="prefetch_dependencies.mode_not_permissive"),
+        ]
+        recommendations = analyze_csv_report.generate_priority_recommendations(
+            records, Counter({record.code: 1 for record in records}), {"prefetch": 1}
+        )
+        assert "sha256:" + "a" * 64 in recommendations[0]["solution"]
+        assert any(item["priority"] == 4 for item in recommendations)
+
+    def test_formatters_report_truncated_rpm_details(self):
+        details = [{"component": f"comp-{i}", "message": "signature"} for i in range(31)]
+        result = analyze_csv_report.AnalysisResult(rpm_signature_details=details)
+        assert "and 11 more" in analyze_csv_report.format_text(result)
+        assert "and 1 more" in analyze_csv_report.format_markdown(result)
+
+    def test_report_header_handles_fresh_stale_and_invalid_metadata(self, tmp_path, capsys):
+        path = tmp_path / "metadata.json"
+        path.write_text(json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": "2020-01-01T00:00:00Z"}}}))
+        assert "Stale report" in analyze_csv_report._build_report_header(str(path), "release", "markdown")
+        assert "WARNING: Report is" in analyze_csv_report._build_report_header(str(path), "release", "text")
+        path.write_text(json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": "bad-date"}}}))
+        assert "report.csv" in analyze_csv_report._build_report_header(str(path), "release", "text")
+        path.write_text("not-json")
+        assert analyze_csv_report._build_report_header(str(path), "release", "text") == ""
+        assert "Could not read metadata" in capsys.readouterr().err
+        path.write_text(json.dumps({"releases": {}}))
+        assert analyze_csv_report._build_report_header(str(path), "release", "text") == ""
+        path.write_text(json.dumps({"releases": {"release": {"created_at": ""}}}))
+        assert analyze_csv_report._build_report_header(str(path), "release", "text") == ""
+        path.write_text(
+            json.dumps(
+                {"releases": {"release": {"source_path": "report.csv", "created_at": datetime.now(timezone.utc).isoformat()}}}
+            )
+        )
+        assert "Report: report.csv" in analyze_csv_report._build_report_header(str(path), "release", "text")
+
+    def test_report_header_handles_fresh_report(self, tmp_path):
+        path = tmp_path / "metadata.json"
+        path.write_text(json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": ""}}}))
+        header = analyze_csv_report._build_report_header(str(path), "release", "text")
+        assert "(unknown date)" in header
+
+    def test_main_reports_current_warning_and_metadata_header(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        csv_path = tmp_path / "violations.csv"
+        csv_path.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "violation,comp,img,msg,,rule.a,title,desc,fix\n"
+        )
+        effective = (datetime.now(timezone.utc).date()).isoformat()
+        (tmp_path / "violations-warnings.csv").write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            f"warning,comp,img,msg,{effective},rule.a,title,desc,fix\n"
+        )
+        metadata = tmp_path / "metadata.json"
+        metadata.write_text(json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": ""}}}))
+        monkeypatch.setattr(
+            "sys.argv", ["analyze_csv_report.py", "--csv", str(csv_path), "--release", "release", "--metadata-file", str(metadata)]
+        )
+        assert analyze_csv_report.main() == 0
+        assert "Report: report.csv" in capsys.readouterr().out
+
+
+def test_analyze_script_entrypoint_invokes_main(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["analyze_csv_report.py"])
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_path(analyze_csv_report.__file__, run_name="__main__")
+    assert exc_info.value.code == 1
