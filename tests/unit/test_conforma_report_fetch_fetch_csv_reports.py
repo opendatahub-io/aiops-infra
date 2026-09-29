@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import runpy
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -27,6 +29,23 @@ class TestGetGithubToken:
         fetch_csv_reports._github_token_cache = "cached_token"
         token = fetch_csv_reports._get_github_token()
         assert token == "cached_token"
+
+    def test_token_from_environment(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "  github-token  ")
+        monkeypatch.setenv("GH_TOKEN", "fallback-token")
+        assert fetch_csv_reports._get_github_token() == "github-token"
+
+    def test_token_from_second_environment_variable(self, monkeypatch):
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.setenv("GH_TOKEN", "  gh-token  ")
+        assert fetch_csv_reports._get_github_token() == "gh-token"
+
+    @pytest.mark.parametrize("error", [FileNotFoundError(), subprocess.TimeoutExpired("gh", 1)])
+    def test_token_cli_errors(self, monkeypatch, error):
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        monkeypatch.delenv("GH_TOKEN", raising=False)
+        with patch("fetch_csv_reports.subprocess.run", side_effect=error):
+            assert fetch_csv_reports._get_github_token() == ""
 
     def test_token_failure(self, monkeypatch):
         monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -60,6 +79,30 @@ class TestDownloadFileRaw:
         assert result is not None
         assert "not found" in result["error"].lower()
 
+    def test_http_failure(self, tmp_path):
+        fetch_csv_reports._github_token_cache = "token123"
+        response = MagicMock(status_code=500)
+        with patch("fetch_csv_reports.requests.get", return_value=response):
+            result = fetch_csv_reports._download_file_raw("path.csv", "main", tmp_path / "test.csv")
+        assert result == {"error": "HTTP 500 downloading https://raw.githubusercontent.com/red-hat-data-services/conforma-reporter/main/path.csv"}
+
+    def test_request_failure_removes_partial_file(self, tmp_path):
+        fetch_csv_reports._github_token_cache = "token123"
+        output = tmp_path / "test.csv"
+        output.write_text("partial")
+        with patch("fetch_csv_reports.requests.get", side_effect=fetch_csv_reports.requests.RequestException("offline")):
+            result = fetch_csv_reports._download_file_raw("path.csv", "main", output)
+        assert result == {"error": "offline"}
+        assert not output.exists()
+
+    def test_empty_download_is_rejected(self, tmp_path):
+        fetch_csv_reports._github_token_cache = "token123"
+        response = MagicMock(status_code=200)
+        response.iter_content.return_value = []
+        with patch("fetch_csv_reports.requests.get", return_value=response):
+            result = fetch_csv_reports._download_file_raw("path.csv", "main", tmp_path / "test.csv")
+        assert "empty or missing" in result["error"]
+
     def test_successful_download(self, tmp_path):
         fetch_csv_reports._github_token_cache = "token123"
         output = tmp_path / "test.csv"
@@ -74,6 +117,80 @@ class TestDownloadFileRaw:
 
     def teardown_method(self):
         fetch_csv_reports._github_token_cache = None
+
+
+class TestCommitMetadata:
+    def test_no_api_token_uses_gh_fallback(self):
+        fetch_csv_reports._github_token_cache = ""
+        with patch.object(fetch_csv_reports, "_fetch_last_commit_info_gh", return_value={"date": "date", "sha": "sha"}):
+            assert fetch_csv_reports._fetch_last_commit_info("rhoai-3.4", "report.csv") == {
+                "date": "date",
+                "sha": "sha",
+            }
+
+    def test_api_returns_empty_then_gh_fallback_succeeds(self):
+        fetch_csv_reports._github_token_cache = "token123"
+        response = MagicMock(status_code=200)
+        response.json.return_value = []
+        with (
+            patch("fetch_csv_reports.requests.get", return_value=response),
+            patch.object(fetch_csv_reports, "_fetch_last_commit_info_gh", return_value={"date": "date", "sha": "sha"}),
+        ):
+            assert fetch_csv_reports._fetch_last_commit_info("rhoai-3.4", "report.csv") == {
+                "date": "date",
+                "sha": "sha",
+            }
+
+    @pytest.mark.parametrize("response", [MagicMock(status_code=500), MagicMock(status_code=200)])
+    def test_api_failure_returns_empty_when_fallback_is_empty(self, response):
+        fetch_csv_reports._github_token_cache = "token123"
+        if response.status_code == 200:
+            response.json.side_effect = KeyError("commit")
+        with (
+            patch("fetch_csv_reports.requests.get", return_value=response),
+            patch.object(fetch_csv_reports, "_fetch_last_commit_info_gh", return_value={"date": "", "sha": ""}),
+        ):
+            assert fetch_csv_reports._fetch_last_commit_info("rhoai-3.4", "report.csv") == {"date": "", "sha": ""}
+
+    def test_api_request_exception_uses_fallback(self):
+        fetch_csv_reports._github_token_cache = "token123"
+        with (
+            patch("fetch_csv_reports.requests.get", side_effect=fetch_csv_reports.requests.RequestException("offline")),
+            patch.object(fetch_csv_reports, "_fetch_last_commit_info_gh", return_value={"date": "", "sha": ""}),
+        ):
+            assert fetch_csv_reports._fetch_last_commit_info("rhoai-3.4", "report.csv")["date"] == ""
+
+    @pytest.mark.parametrize(
+        ("which", "run", "expected"),
+        [
+            (None, None, {"date": "", "sha": ""}),
+            ("/usr/bin/gh", MagicMock(returncode=0, stdout="date\nsha\n"), {"date": "date", "sha": "sha"}),
+            ("/usr/bin/gh", MagicMock(returncode=0, stdout="date-only\n"), {"date": "", "sha": ""}),
+            ("/usr/bin/gh", MagicMock(returncode=1, stdout=""), {"date": "", "sha": ""}),
+        ],
+    )
+    def test_gh_fallback_outcomes(self, which, run, expected):
+        with patch("fetch_csv_reports.shutil.which", return_value=which):
+            if run is None:
+                assert fetch_csv_reports._fetch_last_commit_info_gh("rhoai-3.4", "report.csv") == expected
+            else:
+                with patch("fetch_csv_reports.subprocess.run", return_value=run):
+                    assert fetch_csv_reports._fetch_last_commit_info_gh("rhoai-3.4", "report.csv") == expected
+
+    @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("gh", 1), FileNotFoundError(), OSError("broken")])
+    def test_gh_fallback_exception(self, error, capsys):
+        with (
+            patch("fetch_csv_reports.shutil.which", return_value="/usr/bin/gh"),
+            patch("fetch_csv_reports.subprocess.run", side_effect=error),
+        ):
+            assert fetch_csv_reports._fetch_last_commit_info_gh("rhoai-3.4", "report.csv") == {"date": "", "sha": ""}
+        assert "fallback also failed" in capsys.readouterr().err
+
+    def test_fixed_file_download_failure(self, tmp_path):
+        with patch.object(fetch_csv_reports, "_download_file_raw", return_value={"error": "missing"}):
+            result = fetch_csv_reports._fetch_fixed_file("rhoai-3.4", tmp_path, "report.csv", "out.csv")
+        assert result["status"] == "failed"
+        assert result["error"] == "missing"
 
 
 class TestFetchWarningsCsvForRelease:
@@ -218,6 +335,23 @@ class TestFetchSupportedReleases:
             releases = fetch_csv_reports.fetch_supported_releases()
         assert releases == []
 
+    def test_request_failure(self):
+        fetch_csv_reports._github_token_cache = "token123"
+        with patch("fetch_csv_reports.requests.get", side_effect=fetch_csv_reports.requests.RequestException("offline")):
+            assert fetch_csv_reports.fetch_supported_releases() == []
+
+    def test_parses_direct_branch_and_ignores_other_entries(self):
+        fetch_csv_reports._github_token_cache = "token123"
+        response = MagicMock(status_code=200, text="supported:\n  - branch: rhoai-3.6\n  - ignored\n")
+        with patch("fetch_csv_reports.requests.get", return_value=response):
+            assert fetch_csv_reports.fetch_supported_releases() == ["rhoai-3.6"]
+
+    def test_ignores_empty_direct_branch(self):
+        fetch_csv_reports._github_token_cache = "token123"
+        response = MagicMock(status_code=200, text="supported:\n  - branch: \n")
+        with patch("fetch_csv_reports.requests.get", return_value=response):
+            assert fetch_csv_reports.fetch_supported_releases() == []
+
     def test_invalid_yaml(self):
         fetch_csv_reports._github_token_cache = "token123"
         resp = MagicMock(status_code=200)
@@ -228,6 +362,32 @@ class TestFetchSupportedReleases:
 
     def teardown_method(self):
         fetch_csv_reports._github_token_cache = None
+
+
+class TestOutputDirectory:
+    def test_creates_directory_and_latest_link(self, tmp_path, monkeypatch):
+        work_dir = tmp_path / "work"
+        monkeypatch.setattr(fetch_csv_reports, "WORK_DIR", work_dir)
+        run_dir = fetch_csv_reports._create_timestamped_output_dir()
+        assert run_dir.is_dir()
+        assert (work_dir / "latest").is_symlink()
+        assert (work_dir / "latest").resolve() == run_dir
+
+    def test_symlink_fallback(self, tmp_path, monkeypatch):
+        work_dir = tmp_path / "work"
+        monkeypatch.setattr(fetch_csv_reports, "WORK_DIR", work_dir)
+        original = Path.symlink_to
+        calls = {"count": 0}
+
+        def fail_first_link(path, target, *args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise OSError("rename failed")
+            return original(path, target, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "symlink_to", fail_first_link)
+        run_dir = fetch_csv_reports._create_timestamped_output_dir()
+        assert (work_dir / "latest").resolve() == run_dir
 
 
 class TestMainRequiresReleasesOrAll:
@@ -444,6 +604,16 @@ class TestNightlyComparisonFetch:
         assert result["status"] == "failed"
         assert "commit metadata" in result["error"]
 
+    def test_can_skip_warnings_and_reports_failures(self, tmp_path):
+        failed = {"release": "rhoai-3.6", "status": "failed", "path": None, "error": "missing"}
+        with patch.object(fetch_csv_reports, "fetch_fixed_report_for_release", side_effect=[failed, failed]), patch.object(
+            fetch_csv_reports, "fetch_resolution_guide_for_release", return_value=failed
+        ):
+            result = fetch_csv_reports.fetch_nightly_comparison("rhoai-3.6", tmp_path, include_warnings=False)
+        assert result["status"] == "failed"
+        assert "warnings" not in result["results"]
+        assert len(result["failures"]) == 3
+
     def teardown_method(self):
         fetch_csv_reports._github_token_cache = None
 
@@ -527,6 +697,27 @@ class TestNightlyComparisonGate:
         assert context["steps"]["fetch"]["build_type"] == "nightly"
         assert context["steps"]["fetch"]["latest_comparison_report"]["build_type"] == "latest"
         assert context["steps"]["fetch"]["production_resolution_guide"]["source_path"] == "prod/conforma-resolution-guide.md"
+
+    def test_rejects_local_directory_for_comparison(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "fetch_csv_reports.py",
+                "--releases",
+                "rhoai-3.6-ea.2",
+                "--nightly-comparison",
+                "--environment",
+                "prod",
+                "--build-type",
+                "nightly",
+                "--local-dir",
+                str(tmp_path / "local"),
+                "--output-dir",
+                str(tmp_path / "output"),
+            ],
+        )
+        assert fetch_csv_reports.main() == 1
+        assert "does not support" in capsys.readouterr().err
 
 
 class TestContextIntegration:
@@ -683,3 +874,205 @@ class TestContextIntegration:
 
     def teardown_method(self):
         fetch_csv_reports._github_token_cache = None
+
+
+class TestMainRemainingPaths:
+    @staticmethod
+    def _fetched(release, output_dir, *, warnings=False):
+        name = f"{release}-warnings.csv" if warnings else f"{release}.csv"
+        path = output_dir / name
+        path.write_text("content")
+        return {
+            "release": release,
+            "status": "fetched",
+            "path": str(path),
+            "size_bytes": path.stat().st_size,
+            "source_path": "prod/report.csv",
+            "created_at": "2026-09-01T00:00:00Z",
+            "source_sha": "abc123",
+        }
+
+    def test_all_flag_returns_error_when_discovery_is_empty(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--all", "--environment", "prod", "--output-dir", str(tmp_path)],
+        )
+        monkeypatch.setattr(fetch_csv_reports, "fetch_supported_releases", lambda: [])
+        assert fetch_csv_reports.main() == 1
+        assert "could not fetch supported releases" in capsys.readouterr().err
+
+    def test_empty_releases_list_is_rejected(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--releases", ",", "--environment", "prod", "--output-dir", str(tmp_path)],
+        )
+        assert fetch_csv_reports.main() == 1
+        assert "no releases specified" in capsys.readouterr().err
+
+    def test_without_run_directory_creates_timestamped_directory(self, tmp_path, monkeypatch, capsys):
+        run_dir = tmp_path / "generated"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--releases", "rhoai-3.6", "--environment", "prod"],
+        )
+        monkeypatch.setattr(fetch_csv_reports, "_create_timestamped_output_dir", lambda: run_dir)
+        monkeypatch.setattr(fetch_csv_reports, "fetch_csv_for_release", lambda release, output_dir, environment: {"release": release, "status": "failed", "path": None, "error": "missing"})
+        monkeypatch.setattr(fetch_csv_reports, "fetch_warnings_csv_for_release", lambda *args, **kwargs: {"release": "rhoai-3.6", "status": "failed", "path": None, "error": "missing"})
+        run_dir.mkdir()
+        assert fetch_csv_reports.main() == 1
+        assert "Run directory" in capsys.readouterr().err
+
+    def test_remote_failure_prints_failure_and_can_skip_warnings(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--releases", "rhoai-3.6", "--no-warnings", "--environment", "prod", "--output-dir", str(tmp_path)],
+        )
+        monkeypatch.setattr(fetch_csv_reports, "fetch_csv_for_release", lambda *args, **kwargs: {"release": "rhoai-3.6", "status": "failed", "path": None, "error": "missing"})
+        assert fetch_csv_reports.main() == 1
+        assert "FAIL: missing" in capsys.readouterr().err
+
+    def test_explicit_missing_run_directory_is_propagated(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--run-dir", str(tmp_path / "missing"), "--releases", "rhoai-3.6"],
+        )
+        with patch.object(fetch_csv_reports.conforma_context_ops, "discover_run_dir", side_effect=FileNotFoundError):
+            with pytest.raises(FileNotFoundError):
+                fetch_csv_reports.main()
+
+    def test_local_copy_writes_stdout_and_returns_failure_for_missing_release(self, tmp_path, monkeypatch, capsys):
+        local_dir = tmp_path / "local"
+        local_dir.mkdir()
+        (local_dir / "rhoai-3.6.csv").write_text("content")
+        output_dir = tmp_path / "output"
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "fetch_csv_reports.py",
+                "--releases",
+                "rhoai-3.6,rhoai-3.7",
+                "--local-dir",
+                str(local_dir),
+                "--no-warnings",
+                "--environment",
+                "prod",
+                "--output-dir",
+                str(output_dir),
+            ],
+        )
+        assert fetch_csv_reports.main() == 1
+        assert '"total_fetched": 1' in capsys.readouterr().out
+
+    def test_remote_fetch_handles_successful_warnings(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--releases", "rhoai-3.6", "--environment", "prod", "--output-dir", str(tmp_path)],
+        )
+        monkeypatch.setattr(fetch_csv_reports, "fetch_csv_for_release", lambda release, output_dir, environment: self._fetched(release, output_dir))
+        monkeypatch.setattr(
+            fetch_csv_reports,
+            "fetch_warnings_csv_for_release",
+            lambda release, output_dir, environment: self._fetched(release, output_dir, warnings=True),
+        )
+        assert fetch_csv_reports.main() == 0
+        assert '"total_fetched": 1' in capsys.readouterr().out
+
+    def test_nightly_comparison_without_warnings_prints_json(self, tmp_path, monkeypatch, capsys):
+        artifact = self._fetched("rhoai-3.6", tmp_path)
+        comparison = {
+            "status": "completed",
+            "results": {
+                "primary": artifact,
+                "latest_comparison": artifact,
+                "resolution_guide": artifact,
+            },
+            "failures": [],
+        }
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "fetch_csv_reports.py",
+                "--releases",
+                "rhoai-3.6",
+                "--nightly-comparison",
+                "--no-warnings",
+                "--environment",
+                "prod",
+                "--build-type",
+                "nightly",
+                "--output-dir",
+                str(tmp_path),
+            ],
+        )
+        monkeypatch.setattr(fetch_csv_reports, "fetch_nightly_comparison", lambda *args, **kwargs: comparison)
+        assert fetch_csv_reports.main() == 0
+        assert '"status": "completed"' in capsys.readouterr().out
+
+    def test_nightly_run_without_warning_path_writes_metadata(self, tmp_path, monkeypatch):
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(
+            run_dir,
+            {"application": {"release": "rhoai-3.6"}, "environment": "prod", "build_type": "nightly"},
+        )
+        artifact = self._fetched("rhoai-3.6", run_dir)
+        comparison = {
+            "status": "completed",
+            "results": {"primary": artifact, "latest_comparison": artifact, "resolution_guide": artifact, "warnings": {"path": None}},
+            "failures": [],
+        }
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--run-dir", str(run_dir), "--nightly-comparison"],
+        )
+        monkeypatch.setattr(fetch_csv_reports, "fetch_nightly_comparison", lambda *args, **kwargs: comparison)
+        assert fetch_csv_reports.main() == 0
+        assert (run_dir / "fetch-metadata.json").exists()
+
+    def test_context_run_records_warning_and_metadata_in_run_directory(self, tmp_path, monkeypatch, capsys):
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(run_dir, {"application": {"release": "rhoai-3.6"}, "environment": "prod"})
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        monkeypatch.setattr("sys.argv", ["fetch_csv_reports.py", "--run-dir", str(run_dir)])
+        monkeypatch.setattr(fetch_csv_reports, "fetch_csv_for_release", lambda release, output_dir, environment: self._fetched(release, output_dir))
+        monkeypatch.setattr(
+            fetch_csv_reports,
+            "fetch_warnings_csv_for_release",
+            lambda release, output_dir, environment: self._fetched(release, output_dir, warnings=True),
+        )
+        assert fetch_csv_reports.main() == 0
+        assert (run_dir / "fetch-metadata.json").exists()
+        assert "warnings_csv_files" in conforma_context_ops.load(run_dir)["steps"]["fetch"]
+        assert '"warnings"' in capsys.readouterr().out
+
+    def test_context_run_with_failed_warnings_writes_run_metadata(self, tmp_path, monkeypatch):
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(run_dir, {"application": {"release": "rhoai-3.6"}, "environment": "prod"})
+        monkeypatch.setattr("sys.argv", ["fetch_csv_reports.py", "--run-dir", str(run_dir), "--no-warnings"])
+        monkeypatch.setattr(fetch_csv_reports, "fetch_csv_for_release", lambda release, output_dir, environment: self._fetched(release, output_dir))
+        assert fetch_csv_reports.main() == 0
+        assert (run_dir / "fetch-metadata.json").exists()
+
+    def test_context_run_with_only_warning_success_records_warning_file(self, tmp_path, monkeypatch):
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(run_dir, {"application": {"release": "rhoai-3.6"}, "environment": "prod"})
+        monkeypatch.setattr("sys.argv", ["fetch_csv_reports.py", "--run-dir", str(run_dir)])
+        monkeypatch.setattr(
+            fetch_csv_reports,
+            "fetch_csv_for_release",
+            lambda release, output_dir, environment: {"release": release, "status": "failed", "path": None, "error": "missing"},
+        )
+        monkeypatch.setattr(fetch_csv_reports, "fetch_warnings_csv_for_release", lambda release, output_dir, environment: self._fetched(release, output_dir, warnings=True))
+        assert fetch_csv_reports.main() == 1
+        assert "warnings_csv_files" in conforma_context_ops.load(run_dir)["steps"]["fetch"]
+
+    def test_module_entrypoint_executes_main(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "token")
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--releases", "rhoai-3.6", "--no-warnings", "--environment", "prod", "--output-dir", str(tmp_path)],
+        )
+        response = MagicMock(status_code=404)
+        with patch("requests.get", return_value=response), pytest.raises(SystemExit) as error:
+            runpy.run_path(str(Path(fetch_csv_reports.__file__)), run_name="__main__")
+        assert error.value.code == 1

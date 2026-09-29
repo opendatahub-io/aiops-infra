@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import runpy
+import types
+
 import pytest
 
 # Minimal catalog data — mirrors violation-catalog.yaml structure
@@ -527,3 +530,124 @@ class TestSanitizeQueryUnit:
         from remedy_matchers import sanitize_query
 
         assert sanitize_query('  DENY:  "hermetic_task.hermetic"\r\n  ') == "hermetic_task.hermetic"
+
+
+class TestMatchViolationCli:
+    def test_main_without_query_prints_usage(self, monkeypatch, capsys):
+        import match_violation
+
+        monkeypatch.setattr(match_violation.sys, "argv", ["match_violation.py"])
+
+        assert match_violation.main() == 1
+        captured = capsys.readouterr()
+        assert captured.err == "Usage: match_violation.py <query>\n"
+        assert captured.out == ""
+
+    def test_main_reports_no_match(self, monkeypatch, capsys):
+        import match_violation
+
+        class NoMatch:
+            def match(self, query):
+                assert query == "unknown query"
+                return None
+
+        monkeypatch.setattr(match_violation, "ViolationMatcher", NoMatch)
+        monkeypatch.setattr(match_violation.sys, "argv", ["match_violation.py", "unknown", "query"])
+
+        assert match_violation.main() == 1
+        assert capsys.readouterr().out == "No match found for: unknown query\n"
+
+    def test_main_reports_match_details_and_false_alert(self, monkeypatch, capsys):
+        import match_violation
+
+        result = types.SimpleNamespace(
+            id="hermetic_task.hermetic",
+            title="Hermetic build required",
+            source="catalog",
+            fix_steps=[
+                {"action": "Enable hermetic builds", "reference": "https://example.test/hermetic"},
+                {"action": "Rebuild the component"},
+            ],
+            classification={"typical_owner": "component_team", "estimated_effort": "medium", "requires_rebuild": True},
+            conforma_rule_codes=["hermetic_task.hermetic"],
+        )
+
+        class MatchWithAlert:
+            def match(self, query):
+                assert query == "hermetic build"
+                return result
+
+            def check_false_alerts(self, rule_code):
+                assert rule_code == "hermetic_task.hermetic"
+                return [{"title": "Known exception", "condition": "test condition"}]
+
+        monkeypatch.setattr(match_violation, "ViolationMatcher", MatchWithAlert)
+        monkeypatch.setattr(match_violation.sys, "argv", ["match_violation.py", "hermetic", "build"])
+
+        assert match_violation.main() == 0
+        output = capsys.readouterr().out
+        assert "ID:       hermetic_task.hermetic" in output
+        assert "  1. Enable hermetic builds" in output
+        assert "     → https://example.test/hermetic" in output
+        assert "  2. Rebuild the component" in output
+        assert "Owner:    component_team" in output
+        assert "Effort:   medium" in output
+        assert "Rebuild:  True" in output
+        assert "Known false alert: Known exception" in output
+        assert "Condition: test condition" in output
+
+    def test_main_handles_minimal_match_without_optional_details(self, monkeypatch, capsys):
+        import match_violation
+
+        result = types.SimpleNamespace(
+            id="minimal.rule",
+            title="Minimal rule",
+            source="fallback",
+            fix_steps=[],
+            classification=None,
+            conforma_rule_codes=[],
+        )
+
+        class MinimalMatcher:
+            def match(self, query):
+                return result
+
+            def check_false_alerts(self, rule_code):
+                assert rule_code == "minimal.rule"
+                return []
+
+        monkeypatch.setattr(match_violation, "ViolationMatcher", MinimalMatcher)
+        monkeypatch.setattr(match_violation.sys, "argv", ["match_violation.py", "minimal.rule"])
+
+        assert match_violation.main() == 0
+        output = capsys.readouterr().out
+        assert "ID:       minimal.rule" in output
+        assert "Fix steps:" not in output
+        assert "Owner:" not in output
+
+
+def test_match_violation_fails_when_setup_loader_is_missing(monkeypatch):
+    """The standalone script reports a missing setup loader deterministically."""
+    import importlib.util
+
+    original = importlib.util.spec_from_file_location
+
+    def missing_loader(name, location):
+        if name == "_setup_env":
+            return types.SimpleNamespace(loader=None)
+        return original(name, location)
+
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", missing_loader)
+
+    with pytest.raises(RuntimeError, match="Cannot load _setup_env.py"):
+        runpy.run_path("skills/conforma-remedy/scripts/match_violation.py", run_name="match_violation_missing_setup")
+
+
+def test_match_violation_script_entrypoint(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["match_violation.py", "hermetic_task.hermetic"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_path("skills/conforma-remedy/scripts/match_violation.py", run_name="__main__")
+
+    assert exc_info.value.code == 0
+    assert "ID:       hermetic_task.hermetic" in capsys.readouterr().out

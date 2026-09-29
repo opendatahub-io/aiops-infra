@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+import types
+import runpy
 from unittest.mock import patch
 
 import pytest
@@ -9,6 +12,34 @@ import yaml
 
 import check_readiness
 import conforma_context_ops
+
+
+def test_load_violations_accepts_wrapped_and_unwrapped_yaml(tmp_path):
+    wrapped = tmp_path / "wrapped.yaml"
+    wrapped.write_text("violation_data:\n  violations_by_rule: {}\n", encoding="utf-8")
+    plain = tmp_path / "plain.yaml"
+    plain.write_text("violations_by_rule: {}\n", encoding="utf-8")
+
+    assert check_readiness.load_violations(wrapped) == {"violations_by_rule": {}}
+    assert check_readiness.load_violations(plain) == {"violations_by_rule": {}}
+
+
+def test_load_exceptions_uses_scanner_and_annotation(tmp_path):
+    scanner = types.ModuleType("manage_exceptions")
+    raw = [{"rule": "rule", "is_expired": False}]
+    scanner.scan_all_exceptions = lambda clone, environment: raw
+    scanner.annotate_expiry = lambda exceptions: [
+        {**exceptions[0], "annotated": True}
+    ]
+    with patch.dict(sys.modules, {"manage_exceptions": scanner}):
+        result = check_readiness.load_exceptions(tmp_path, "prod")
+
+    assert result == [{"rule": "rule", "is_expired": False, "annotated": True}]
+
+
+def test_load_exceptions_returns_empty_when_scanner_is_unavailable(tmp_path):
+    with patch.dict(sys.modules, {"manage_exceptions": None}):
+        assert check_readiness.load_exceptions(tmp_path, "stage") == []
 
 
 @pytest.fixture
@@ -109,6 +140,74 @@ class TestCheckReadiness:
         result = check_readiness.check_readiness("rhoai-3.4", violations_data, exceptions)
         assert result["verdict"] == "NO-SHIP"
 
+    def test_missing_rule_fields_and_nonmatching_scope_are_blocking(self):
+        data = {
+            "violations_by_rule": {
+                "rule:detail": {"releases": {"rhoai-3.5": ["comp-a"]}},
+                "empty": {"releases": {"rhoai-3.5": []}},
+            }
+        }
+        exceptions = [
+            {
+                "rule": "rule:detail",
+                "is_expired": False,
+                "is_unscoped": False,
+                "component_names": ["other-component"],
+            }
+        ]
+
+        result = check_readiness.check_readiness("rhoai-3.5", data, exceptions)
+
+        assert result["blocking_violations"] == [
+            {
+                "rule": "rule:detail",
+                "base_code": "rule",
+                "components": ["comp-a"],
+                "title": "",
+            }
+        ]
+
+    def test_matching_base_code_covers_scoped_component(self):
+        data = {
+            "violations_by_rule": {
+                "rule:detail": {
+                    "releases": {"rhoai-3.5": ["comp-a"]},
+                }
+            }
+        }
+        exceptions = [
+            {
+                "rule": "rule",
+                "is_expired": False,
+                "component_names": ["comp-a"],
+            }
+        ]
+
+        result = check_readiness.check_readiness("rhoai-3.5", data, exceptions)
+
+        assert result["verdict"] == "SHIP"
+        assert result["covered_violations"][0]["exception"] == "rule"
+
+    def test_expiring_boundary_and_missing_expiry_are_handled(self, violations_data):
+        exceptions = [
+            {
+                "rule": "hermetic_task.hermetic",
+                "is_expired": False,
+                "is_unscoped": True,
+                "expires_in_days": 14,
+            },
+            {
+                "rule": "trusted_task.trusted",
+                "is_expired": False,
+                "is_unscoped": True,
+            },
+        ]
+
+        result = check_readiness.check_readiness("rhoai-3.4", violations_data, exceptions)
+
+        assert [item["expires_in_days"] for item in result["expiring_soon"]] == [14]
+        assert result["active_exceptions_count"] == 2
+
 
 class TestContextIntegration:
     """Tests for context-based parameter discovery in main()."""
@@ -193,6 +292,146 @@ class TestContextIntegration:
 
         rc = check_readiness.main()
         assert rc in (0, 1)
+
+    def test_text_output_covers_blocking_and_expiring_sections(self, tmp_path, monkeypatch, capsys):
+        violations = tmp_path / "violations.yaml"
+        violations.write_text(
+            "violations_by_rule:\n"
+            "  hermetic_task.hermetic:\n"
+            "    releases:\n"
+            "      rhoai-3.5: [comp-a]\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "check_readiness.py",
+                "--release",
+                "rhoai-3.5",
+                "--violations-input",
+                str(violations),
+                "--environment",
+                "prod",
+                "--clone-dir",
+                str(tmp_path),
+                "--format",
+                "text",
+            ],
+        )
+        with patch(
+            "check_readiness.load_exceptions",
+            return_value=[
+                {
+                    "rule": "unrelated.rule",
+                    "is_expired": False,
+                    "expires_in_days": 3,
+                }
+            ],
+        ):
+            rc = check_readiness.main()
+
+        output = capsys.readouterr().out
+        assert rc == 1
+        assert "RELEASE READINESS: rhoai-3.5" in output
+        assert "BLOCKING (1)" in output
+        assert "EXPIRING SOON" in output
+        assert "unrelated.rule: 3d remaining" in output
+
+    def test_text_ship_output_omits_empty_sections(self, tmp_path, monkeypatch, capsys):
+        violations = tmp_path / "violations.yaml"
+        violations.write_text(
+            "violations_by_rule:\n"
+            "  hermetic_task.hermetic:\n"
+            "    releases:\n"
+            "      rhoai-3.5: [comp-a]\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "check_readiness.py",
+                "--release",
+                "rhoai-3.5",
+                "--violations-input",
+                str(violations),
+                "--environment",
+                "prod",
+                "--clone-dir",
+                str(tmp_path),
+                "--format",
+                "text",
+            ],
+        )
+        with patch(
+            "check_readiness.load_exceptions",
+            return_value=[
+                {
+                    "rule": "hermetic_task.hermetic",
+                    "is_expired": False,
+                    "is_unscoped": True,
+                }
+            ],
+        ):
+            rc = check_readiness.main()
+
+        output = capsys.readouterr().out
+        assert rc == 0
+        assert "VERDICT: SHIP" in output
+        assert "BLOCKING" not in output
+        assert "EXPIRING SOON" not in output
+
+    def test_missing_context_value_for_violations_reports_error(self, tmp_path, monkeypatch, capsys):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        (run_dir / "context.yaml").write_text("application: {}\n", encoding="utf-8")
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "check_readiness.py",
+                "--run-dir",
+                str(run_dir),
+                "--release",
+                "rhoai-3.5",
+                "--environment",
+                "prod",
+            ],
+        )
+
+        assert check_readiness.main() == 1
+        assert "--violations-input is required" in capsys.readouterr().err
+
+    def test_missing_violations_file_reports_error(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "check_readiness.py",
+                "--release",
+                "rhoai-3.5",
+                "--violations-input",
+                str(tmp_path / "missing.yaml"),
+                "--environment",
+                "prod",
+            ],
+        )
+
+        assert check_readiness.main() == 1
+        assert "violations file not found" in capsys.readouterr().err
+
+    def test_explicit_missing_run_dir_is_propagated(self, tmp_path, monkeypatch):
+        missing = tmp_path / "missing-run"
+        monkeypatch.setattr("sys.argv", ["check_readiness.py", "--run-dir", str(missing)])
+
+        with pytest.raises(FileNotFoundError):
+            check_readiness.main()
+
+    def test_script_entrypoint_exits_when_arguments_are_missing(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["check_readiness.py"])
+
+        with pytest.raises(SystemExit):
+            runpy.run_path(
+                "skills/conforma-release-readiness/scripts/check_readiness.py",
+                run_name="__main__",
+            )
 
     def test_no_context_requires_explicit_args(self, tmp_path, monkeypatch):
         """Without context and without required args, main() exits with error."""
