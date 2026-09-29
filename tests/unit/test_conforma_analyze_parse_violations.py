@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -134,6 +135,16 @@ class TestParseCsvFile:
         records = parse_violations.parse_csv_file(csv_file, "rhoai-3.4")
         assert records == []
 
+    def test_skips_nonviolations_and_incomplete_rows(self, tmp_path):
+        csv_file = tmp_path / "mixed.csv"
+        csv_file.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "warning,comp-a,img,msg,,rule.warning,title,desc,sol\n"
+            "violation,,img,msg,,rule.missing_component,title,desc,sol\n"
+            "violation,comp-b,img,msg,, ,title,desc,sol\n"
+        )
+        assert parse_violations.parse_csv_file(csv_file, "rhoai-3.4") == []
+
 
 class TestBuildViolationsIndex:
     def test_basic_structure(self, tmp_csv):
@@ -254,6 +265,29 @@ class TestParseWarningsCsvFile:
         records = parse_violations.parse_warnings_csv_file(csv_file, "rhoai-3.4")
         assert records == []
 
+    def test_skips_nonwarnings_and_incomplete_rows(self, tmp_path):
+        csv_file = tmp_path / "mixed-warnings.csv"
+        csv_file.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "violation,comp-a,img,msg,2026-06-11,rule.violation,title,desc,sol\n"
+            "warning,,img,msg,2026-06-11,rule.missing_component,title,desc,sol\n"
+            "warning,comp-b,img,msg,2026-06-11, ,title,desc,sol\n"
+        )
+        assert parse_violations.parse_warnings_csv_file(
+            csv_file, "rhoai-3.4", reference_date=datetime(2026, 6, 10, tzinfo=timezone.utc)
+        ) == []
+
+    def test_clamps_past_effective_date_to_zero(self, tmp_path):
+        csv_file = tmp_path / "past-warning.csv"
+        csv_file.write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            "warning,comp-a,img,msg,2026-06-01,rule.warning,title,desc,sol\n"
+        )
+        records = parse_violations.parse_warnings_csv_file(
+            csv_file, "rhoai-3.4", reference_date=datetime(2026, 6, 10, tzinfo=timezone.utc)
+        )
+        assert records[0]["days_until_effective"] == 0
+
 
 class TestBuildUpcomingViolationsSection:
     def test_basic_structure(self, tmp_warnings_csv):
@@ -270,6 +304,19 @@ class TestBuildUpcomingViolationsSection:
     def test_empty_records(self):
         section = parse_violations._build_upcoming_violations_section([], ["rhoai-3.4"], 21, "prod")
         assert section == {}
+
+    def test_uses_earliest_date_and_supports_multiple_releases(self):
+        records = [
+            {"code": "rule.check", "release": "rhoai-3.5", "component_name": "comp-a", "title": "Rule", "effective_on": "2026-06-20", "days_until_effective": 10},
+            {"code": "rule.check", "release": "rhoai-3.4", "component_name": "comp-a", "title": "Rule", "effective_on": "2026-06-15", "days_until_effective": 5},
+            {"code": "rule.check", "release": "rhoai-3.6", "component_name": "comp-a", "title": "Rule", "effective_on": "2026-06-25", "days_until_effective": 15},
+        ]
+        section = parse_violations._build_upcoming_violations_section(
+            records, ["rhoai-3.4", "rhoai-3.5", "rhoai-3.6", "rhoai-3.7"], 21, "prod"
+        )
+        assert section["by_rule"]["rule.check"]["effective_on"] == "2026-06-15"
+        assert section["by_component"]["comp-a"]["release"] == ["rhoai-3.4", "rhoai-3.5", "rhoai-3.6"]
+        assert "rhoai-3.7" not in section["summary"]
 
 
 class TestBuildViolationsIndexWithUpcoming:
@@ -290,6 +337,30 @@ class TestBuildViolationsIndexWithUpcoming:
     def test_no_upcoming_when_none(self, tmp_csv):
         records = parse_violations.parse_csv_file(tmp_csv, "rhoai-3.4")
         index = parse_violations.build_violations_index(records, ["rhoai-3.4"], "prod")
+        assert "upcoming_violations" not in index["violation_data"]
+
+    def test_handles_empty_optional_record_fields_and_unused_release(self):
+        records = [
+            {
+                "code": "rule.check",
+                "release": "rhoai-3.4",
+                "component_name": "comp-a",
+                "title": "Rule",
+                "semantic_detail": "detail",
+                "full_violation_code": "rule.check:detail",
+            }
+        ]
+        index = parse_violations.build_violations_index(records, ["rhoai-3.4", "rhoai-3.5"], "prod")
+        entry = index["violation_data"]["violations_by_rule"]["rule.check"]
+        assert entry["descriptions"] == []
+        assert entry["messages"] == []
+        assert "rhoai-3.5" not in entry["releases"]
+
+    def test_omits_empty_upcoming_section(self, monkeypatch):
+        monkeypatch.setattr(parse_violations, "_build_upcoming_violations_section", lambda *args: {})
+        index = parse_violations.build_violations_index(
+            [], ["rhoai-3.4"], "prod", upcoming_records=[{"release": "rhoai-3.4"}]
+        )
         assert "upcoming_violations" not in index["violation_data"]
 
 
@@ -617,6 +688,53 @@ class TestExtractSemanticDetail:
         )
         assert result == ""
 
+    def test_cataloged_rule_without_extraction_returns_empty(self):
+        result = parse_violations.extract_semantic_detail(
+            "cataloged.rule", "message", "cataloged.rule", {"rules": {"cataloged.rule": {"detail_label": "detail"}}}
+        )
+        assert result == ""
+
+    def test_load_catalog_returns_empty_when_file_is_missing(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(parse_violations, "Path", lambda _: tmp_path / "missing.py")
+        assert parse_violations._load_semantic_catalog() == {}
+
+    def test_apply_extraction_formats_multiple_groups(self):
+        result = parse_violations._apply_extraction(
+            {"field": "message", "pattern": r"([a-z]+)-([0-9]+)", "format": "{2}:{1}"},
+            "package-42",
+            "rule",
+        )
+        assert result == "42:package"
+
+    def test_apply_extraction_uses_full_code_suffix(self):
+        result = parse_violations._apply_extraction(
+            {"field": "full_violation_code_suffix", "pattern": r".+"},
+            "ignored",
+            "rule:suffix",
+        )
+        assert result == "suffix"
+
+    def test_apply_extraction_handles_unknown_field_and_missing_pattern(self):
+        assert parse_violations._apply_extraction({"field": "other", "pattern": ".+"}, "message", "rule") == ""
+        assert parse_violations._apply_extraction({"field": "message"}, "message", "rule") == ""
+
+    def test_apply_extraction_returns_full_match_when_group_is_unavailable(self):
+        result = parse_violations._apply_extraction(
+            {"field": "message", "pattern": r"package-[0-9]+", "group": 2},
+            "package-42",
+            "rule",
+        )
+        assert result == "package-42"
+
+    def test_catalog_without_default_falls_back_to_suffix_or_message(self):
+        assert parse_violations.extract_semantic_detail("new.rule", "message", "new.rule", {}) == "message"
+        assert parse_violations.extract_semantic_detail("new.rule", "message", "new.rule:suffix", {}) == "suffix"
+
+    def test_uncataloged_extraction_failure_falls_back_to_message(self):
+        catalog = {"_default": {"detail_label": "detail", "extraction": {"field": "message", "pattern": "missing"}}}
+        result = parse_violations.extract_semantic_detail("new.rule", "message", "new.rule", catalog)
+        assert result == "message"
+
 
 class TestSemanticViolationsInIndex:
     def test_semantic_violations_structure(self, tmp_path):
@@ -794,6 +912,12 @@ class TestBuildSemanticDetailLookup:
         assert detail_lookup[("some_rule.check", "comp-a")] == ["x"]
         assert detail_labels["some_rule.check"] == "item"
 
+    def test_semantic_violations_omits_empty_full_codes(self):
+        result = parse_violations._build_semantic_violations(
+            [{"semantic_detail": "detail", "component_name": "comp-a", "full_violation_code": ""}], {}
+        )
+        assert result == [{"detail": "detail", "components": ["comp-a"]}]
+
 
 class TestContextIntegration:
     """Tests for context.yaml auto-discovery and update."""
@@ -880,3 +1004,143 @@ class TestContextIntegration:
         monkeypatch.setattr("sys.argv", ["parse_violations.py", "--no-catalog"])
         with pytest.raises(SystemExit):
             parse_violations.main()
+
+    def test_explicit_missing_run_dir_raises(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "sys.argv", ["parse_violations.py", "--run-dir", str(tmp_path / "missing"), "--environment", "prod"]
+        )
+        with pytest.raises(FileNotFoundError):
+            parse_violations.main()
+
+    def test_explicit_directories_and_json_options(self, tmp_path, monkeypatch):
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        (reports_dir / "rhoai-3.4.csv").write_text(self.CSV_HEADER + self.CSV_ROW)
+        output = tmp_path / "nested" / "violations.yaml"
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "parse_violations.py",
+                "--no-catalog",
+                "--no-warnings",
+                "--reports-dir",
+                str(reports_dir),
+                "--output",
+                str(output),
+                "--environment",
+                "stage",
+                "--failed-releases-json",
+                '[{"release":"rhoai-3.5","error":"missing"}]',
+                "--report-dates-json",
+                '{"rhoai-3.4":"2026-06-10"}',
+            ],
+        )
+        assert parse_violations.main() == 0
+        assert output.is_file()
+
+    def test_release_missing_csv_returns_error(self, tmp_path, monkeypatch):
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "parse_violations.py",
+                "--no-catalog",
+                "--reports-dir",
+                str(reports_dir),
+                "--output",
+                str(tmp_path / "out.yaml"),
+                "--release",
+                "rhoai-3.99",
+                "--environment",
+                "prod",
+            ],
+        )
+        assert parse_violations.main() == 1
+
+    def test_missing_reports_directory_returns_error(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["parse_violations.py", "--no-catalog", "--reports-dir", str(tmp_path / "missing"), "--output", str(tmp_path / "out.yaml"), "--environment", "prod"],
+        )
+        assert parse_violations.main() == 1
+
+    def test_no_violation_csv_returns_error(self, tmp_path, monkeypatch):
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        monkeypatch.setattr(
+            "sys.argv",
+            ["parse_violations.py", "--no-catalog", "--reports-dir", str(reports_dir), "--output", str(tmp_path / "out.yaml"), "--environment", "prod"],
+        )
+        assert parse_violations.main() == 1
+
+    def test_missing_reports_dir_argument_returns_error(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "sys.argv", ["parse_violations.py", "--no-catalog", "--output", str(tmp_path / "out.yaml"), "--environment", "prod"]
+        )
+        assert parse_violations.main() == 1
+
+    def test_missing_output_argument_returns_error(self, tmp_path, monkeypatch):
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        monkeypatch.setattr(
+            "sys.argv", ["parse_violations.py", "--no-catalog", "--reports-dir", str(reports_dir), "--environment", "prod"]
+        )
+        assert parse_violations.main() == 1
+
+    def test_parses_warnings_without_release_filter(self, tmp_path, monkeypatch):
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        (reports_dir / "rhoai-3.4.csv").write_text(self.CSV_HEADER + self.CSV_ROW)
+        (reports_dir / "rhoai-3.4-warnings.csv").write_text(
+            self.CSV_HEADER
+            + 'warning,comp-a,img,"warning",2026-01-02,rule.warning,title,desc,sol\n'
+        )
+        output = tmp_path / "out.yaml"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["parse_violations.py", "--no-catalog", "--reports-dir", str(reports_dir), "--output", str(output), "--environment", "prod"],
+        )
+        assert parse_violations.main() == 0
+        assert "upcoming_violations" in output.read_text()
+
+    def test_catalog_failure_is_reported(self, tmp_path, monkeypatch):
+        import component_catalog_ops
+
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        (reports_dir / "rhoai-3.4.csv").write_text(self.CSV_HEADER + self.CSV_ROW)
+        monkeypatch.setattr(component_catalog_ops, "ensure_catalog_repo", lambda: {"ok": False, "error": "unavailable"})
+        monkeypatch.setattr(
+            "sys.argv",
+            ["parse_violations.py", "--reports-dir", str(reports_dir), "--output", str(tmp_path / "out.yaml"), "--environment", "prod"],
+        )
+        assert parse_violations.main() == 1
+
+    def test_catalog_success_enriches_output(self, tmp_path, monkeypatch):
+        import component_catalog_ops
+
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        (reports_dir / "rhoai-3.4.csv").write_text(self.CSV_HEADER + self.CSV_ROW)
+        monkeypatch.setattr(component_catalog_ops, "ensure_catalog_repo", lambda: {"ok": True, "path": "/tmp/catalog"})
+        monkeypatch.setattr(parse_violations, "_enrich_with_catalog", lambda index: True)
+        monkeypatch.setattr(
+            "sys.argv",
+            ["parse_violations.py", "--reports-dir", str(reports_dir), "--output", str(tmp_path / "out.yaml"), "--environment", "prod"],
+        )
+        assert parse_violations.main() == 0
+
+    def test_module_entrypoint_exits_with_main_result(self, tmp_path, monkeypatch):
+        import runpy
+
+        reports_dir = tmp_path / "reports"
+        reports_dir.mkdir()
+        (reports_dir / "rhoai-3.4.csv").write_text(self.CSV_HEADER + self.CSV_ROW)
+        monkeypatch.setattr(
+            "sys.argv",
+            ["parse_violations.py", "--no-catalog", "--reports-dir", str(reports_dir), "--output", str(tmp_path / "out.yaml"), "--environment", "prod"],
+        )
+        with pytest.raises(SystemExit) as error:
+            runpy.run_path(str(Path(parse_violations.__file__)), run_name="__main__")
+        assert error.value.code == 0

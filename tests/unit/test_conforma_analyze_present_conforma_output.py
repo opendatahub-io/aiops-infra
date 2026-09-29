@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
 
+import analyze_csv_report as analysis
 import conforma_context_ops
+import guide_renderers
 import present_conforma_output as mod
 
 
@@ -97,6 +100,46 @@ def test_validate_accepts_policy_changed_done_section_without_table():
     table_start = content.index(_table(), policy_start)
     content = content[:table_start] + "These violations were resolved by a recent policy change." + content[table_start + len(_table()) :]
 
+    assert mod.validate_todo_content(content) == []
+
+
+def test_validate_accepts_latest_build_missing_section_with_renderer_table():
+    content = _preview(
+        todo_kinds=("tooling", "latest-build-missing-violations"),
+        done_kinds=tuple(kind for kind in SECTION_KINDS if kind not in {"tooling", "latest-build-missing-violations"}),
+    )
+
+    assert mod.validate_todo_content(content) == []
+
+
+def test_rendered_latest_build_missing_section_validates_end_to_end():
+    coverage_data = {
+        "violations": [
+            {
+                "rule": "rule-a",
+                "coverage": "not_covered",
+                "all_components": ["component-a"],
+                "uncovered_components": ["component-a"],
+                "total_components": 1,
+            }
+        ]
+    }
+    rendered = guide_renderers.render_key_takeaways(
+        coverage_data,
+        analysis.AnalysisResult(total_violations=1, total_csv_rows=1, unique_codes=1, unique_components=1),
+        {("rule-a", "component-a"): 1},
+        source_records=[
+            {"type": "violation", "code": "rule-a", "full_violation_code": "rule-a", "component_name": "component-a"}
+        ],
+        latest_build_records=[],
+    )
+    content = (
+        "### Conforma Workflow — Context Confirmation\n\n"
+        "| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |\n\n"
+        + rendered
+    )
+
+    assert "<!-- conforma-section: latest-build-missing-violations -->" in content
     assert mod.validate_todo_content(content) == []
 
 
@@ -236,11 +279,122 @@ def test_present_todo_fails_before_output_for_invalid_content(tmp_path: Path):
         mod.present_todo(path)
 
 
+def test_present_todo_adds_terminal_newline(tmp_path: Path):
+    path = tmp_path / "conforma-todo-and-done.md"
+    path.write_text(_preview().rstrip("\n"), encoding="utf-8")
+    output = mod.present_todo(path)
+    assert output.endswith(f"{mod.END_MARKER}\n")
+
+
+def test_script_help_runs_main_guard():
+    script = Path(mod.__file__)
+    result = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=script.parents[3],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0
+    assert "Validate and present" in result.stdout
+
+
 def test_validate_rejects_missing_context_confirmation():
     content = _preview().split("## TODO", 1)[1]
 
     errors = mod.validate_todo_content("## TODO" + content)
     assert "TODO preview is missing the context confirmation section" in errors
+
+
+def test_validate_rejects_missing_todo_and_done_sections():
+    content = _preview()
+    assert "missing the '## TODO' section" in "\n".join(
+        mod.validate_todo_content(content.replace("## TODO\n", "## WORK\n", 1))
+    )
+    assert "missing the '## DONE' section" in "\n".join(
+        mod.validate_todo_content(content.replace("## DONE\n", "## WORK\n", 1))
+    )
+
+
+def test_section_groups_ignores_marker_without_immediate_heading():
+    groups = mod._section_groups("<!-- conforma-section: tooling -->\nnot a heading\n")
+    assert groups == {"TODO": [], "DONE": []}
+
+
+def test_section_groups_accepts_marker_with_immediate_heading():
+    groups = mod._section_groups("<!-- conforma-section: tooling -->\n### TODO #0 — tooling\nbody")
+    assert groups["TODO"] == [(0, "tooling", "\nbody", "tooling")]
+
+
+def test_section_groups_handles_marker_not_followed_by_newline():
+    groups = mod._section_groups("<!-- conforma-section: tooling -->### TODO #0 — tooling\nbody")
+    assert groups == {"TODO": [], "DONE": []}
+
+
+def test_validate_rejects_unknown_marker():
+    content = _preview().replace("conforma-section: tooling", "conforma-section: unknown", 1)
+    assert "unknown section marker: unknown" in "\n".join(mod.validate_todo_content(content))
+
+
+def test_validate_rejects_table_without_separator():
+    content = _preview()
+    done_start = content.index("### DONE #0")
+    table_start = content.index(_table(), done_start)
+    content = content[:table_start] + "| # | Value |\n| 1 | ok |" + content[table_start + len(_table()) :]
+    assert "missing its Markdown table separator" in "\n".join(mod.validate_todo_content(content))
+
+
+def test_validate_rejects_marker_with_blank_line_before_heading():
+    content = _preview().replace(
+        "<!-- conforma-section: tooling -->\n### TODO #0", "<!-- conforma-section: tooling -->\n\n### TODO #0", 1
+    )
+    assert "inventory is missing: tooling" in "\n".join(mod.validate_todo_content(content))
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("", "TODO preview is empty"),
+        (_preview().replace("<!-- conforma-violation-accounting:", "<!-- wrong-accounting:"), "exactly one violation accounting marker"),
+        (_preview().replace("source=11; todo=1; done=10", "source=12; todo=1; done=10"), "Violation accounting gate failed"),
+        (_preview().replace("## TODO", "BEGIN_VERBATIM_TODO_AND_DONE\n## TODO", 1), "presentation markers"),
+    ],
+)
+def test_validate_rejects_global_structure_errors(content, expected):
+    assert any(expected in error for error in mod.validate_todo_content(content))
+
+
+def test_validate_rejects_order_and_context_position_errors():
+    content = _preview()
+    todo_start = content.index("## TODO\n")
+    done_start = content.index("## DONE\n")
+    todo = content[todo_start:done_start]
+    done = content[done_start:]
+    reordered = content[:todo_start] + done + "\n" + todo
+    errors = mod.validate_todo_content(reordered)
+    assert "TODO section must appear before the DONE section" in "\n".join(errors)
+
+    context = content[: content.index("## TODO")]
+    without_context = content.replace(context, "") + context
+    assert "Context confirmation section must appear before" in "\n".join(mod.validate_todo_content(without_context))
+
+
+def test_validate_rejects_duplicate_numbers_and_invalid_optional_status():
+    duplicate = _preview(todo_kinds=("tooling", "warnings-before-release"), todo_numbers=(0, 0))
+    assert "must not be duplicated" in "\n".join(mod.validate_todo_content(duplicate))
+
+    latest_done = _preview(
+        todo_kinds=(),
+        done_kinds=("latest-build-missing-violations",) + SECTION_KINDS,
+    )
+    assert "invalid status" in "\n".join(mod.validate_todo_content(latest_done))
+
+
+def test_validate_rejects_context_table_without_separator():
+    content = _preview().replace("|---|---|", "| value | value |", 1)
+    assert "context confirmation section is missing its markdown table separator" in "\n".join(
+        error.lower() for error in mod.validate_todo_content(content)
+    )
 
 
 def test_validate_rejects_context_confirmation_without_table():
@@ -251,6 +405,75 @@ def test_validate_rejects_context_confirmation_without_table():
     assert mod.validate_todo_content(content) == [
         "Context confirmation section is missing its Markdown table"
     ]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        [],
+        {"status": "unknown", "confirmation_display": "display"},
+        {"status": "resolved", "confirmation_display": "display"},
+        {"status": "ambiguous", "confirmation_display": "display", "question_text": "q", "question_options": ["yes"]},
+        {"status": "list", "confirmation_display": "display"},
+        {"status": "list", "versions": [], "confirmation_display": "display", "question_text": "q"},
+        {"status": "error", "confirmation_display": "display", "question_text": "q"},
+        {"status": "resolved", "confirmation_display": "display", "release": "r", "version_dir": "v", "environment": "e", "question_text": "q", "question_options": []},
+        {"status": "ambiguous", "confirmation_display": "display", "candidates": [{}], "question_text": "q", "question_options": ["yes"]},
+        {"status": "list", "confirmation_display": "display", "versions": [{}], "question_text": "q", "question_options": ["yes"]},
+        {"status": "error", "confirmation_display": "display", "validation_errors": [""]},
+        {"status": "error", "confirmation_display": "BEGIN_CONTEXT_CONFIRMATION_STATUS"},
+    ],
+)
+def test_validate_context_result_rejects_malformed_variants(result):
+    assert mod.validate_context_result(result)
+
+
+def test_resolve_context_result_rejects_malformed_context_files(tmp_path: Path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    context = run_dir / "context.yaml"
+    for value, expected in (("[]\n", "root"), ("steps: []\n", "steps"), ("steps:\n  resolve: []\n", "steps.resolve"), ("steps:\n  resolve: {}\n", "result")):
+        context.write_text(value, encoding="utf-8")
+        with pytest.raises(ValueError, match=expected):
+            mod.resolve_context_result(run_dir)
+
+
+def test_present_context_confirmation_preserves_trailing_display_newline(tmp_path: Path):
+    result = _context_result("not_found")
+    result["confirmation_display"] += "\n"
+    output = mod.present_context_confirmation(_context_run(tmp_path, result))
+    assert f"{result['confirmation_display']}{mod.END_CONTEXT_MARKER}" in output
+
+
+def test_main_presents_context_confirmation_and_todo_modes(tmp_path: Path, monkeypatch, capsys):
+    result = _context_result("not_found")
+    run_dir = _context_run(tmp_path, result)
+    conforma_context_ops.put(run_dir, "application.release", "rhoai-3.6")
+    monkeypatch.setattr("sys.argv", ["present_conforma_output.py", "context-confirmation", "--run-dir", str(run_dir)])
+    assert mod.main() == 0
+    assert mod.BEGIN_CONTEXT_STATUS_MARKER in capsys.readouterr().out
+
+    (run_dir / "conforma-todo-and-done.md").write_text(_preview() + "\n", encoding="utf-8")
+    conforma_context_ops.update_step(
+        run_dir,
+        "resolution_guide",
+        "completed",
+        todo_file="conforma-todo-and-done.md",
+        guide_file="conforma-resolution-guide.md",
+    )
+    monkeypatch.setattr("sys.argv", ["present_conforma_output.py", "todo-done", "--run-dir", str(run_dir)])
+    assert mod.main() == 0
+    assert mod.BEGIN_MARKER in capsys.readouterr().out
+
+
+def test_main_reports_presentation_errors_without_stdout(tmp_path: Path, monkeypatch, capsys):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setattr("sys.argv", ["present_conforma_output.py", "context-confirmation", "--run-dir", str(run_dir)])
+    assert mod.main() == 1
+    captured = capsys.readouterr()
+    assert captured.err
+    assert captured.out == ""
 
 
 def _context_result(status: str = "resolved") -> dict:

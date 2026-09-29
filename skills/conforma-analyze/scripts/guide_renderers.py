@@ -764,9 +764,6 @@ def render_key_takeaways(
         for t in tooling_tools
         if t.get("health", {}).get("status") in ("unhealthy", "error", "in_progress")
     ]
-    unhealthy_tools = [
-        t for t in problem_tools if t.get("health", {}).get("status") in ("unhealthy", "error")
-    ]
     tooling_unknown = not tooling_health_data or not tooling_tools or any(
         t.get("health", {}).get("status") not in ("healthy", "unhealthy", "error", "in_progress")
         for t in tooling_tools
@@ -923,6 +920,7 @@ def render_key_takeaways(
             "Provide a valid release date and regenerate the report, or perform the check manually.",
             "",
             "| | Evaluation unavailable | |",
+            "|---|---|---|",
             "",
             "---",
         ]

@@ -39,6 +39,25 @@ VIOLATION_SECTION_IDS = (
     SECTION_WARNINGS_AFTER_RELEASE,
 )
 
+# The renderer and presenter share this contract.  Keeping it beside the
+# section identifiers prevents a newly emitted section from becoming an
+# undocumented validation failure.
+SECTION_PRESENTATION_RULES = {
+    SECTION_TOOLING: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": False, "required": True},
+    SECTION_NO_EXCEPTION: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_EXPIRING_NO_MR: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_EXPIRING_MR_BEFORE_RELEASE: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_EXPIRING_MR_AFTER_RELEASE: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_MR_BEFORE_RELEASE: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_OPEN_MR: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_WARNINGS_BEFORE_RELEASE: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_WARNINGS_AFTER_RELEASE: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_COVERED: {"allowed_statuses": frozenset({"TODO", "DONE"}), "requires_table": True, "required": True},
+    SECTION_POLICY_CHANGED: {"allowed_statuses": frozenset({"DONE"}), "requires_table": False, "required": True},
+    # This comparison section is emitted only when a latest-build mismatch exists.
+    SECTION_LATEST_BUILD_MISSING: {"allowed_statuses": frozenset({"TODO"}), "requires_table": True, "required": False},
+}
+
 
 def _value(record: Any, name: str, default: Any = "") -> Any:
     if isinstance(record, dict):

@@ -19,6 +19,7 @@ import _setup_env  # noqa: F401
 import conforma_context_ops
 import yaml
 from submit_resolution_guide import build_submission_prompt
+from violation_section_ledger import SECTION_PRESENTATION_RULES
 
 BEGIN_MARKER = "BEGIN_VERBATIM_TODO_AND_DONE"
 END_MARKER = "END_VERBATIM_TODO_AND_DONE"
@@ -52,7 +53,7 @@ def _section_groups(content: str) -> dict[str, list[tuple[int, str, str, str]]]:
     groups: dict[str, list[tuple[int, str, str, str]]] = {"TODO": [], "DONE": []}
     for index, marker in enumerate(marker_matches):
         heading_start = marker.end()
-        if content.startswith("\n", heading_start):
+        if content.startswith("\n", heading_start):  # pragma: no branch - marker regex consumes the newline
             heading_start += 1
         heading = headings_by_start.get(heading_start)
         if heading is None:
@@ -65,19 +66,7 @@ def _section_groups(content: str) -> dict[str, list[tuple[int, str, str, str]]]:
     return groups
 
 
-EXPECTED_SECTION_KINDS = (
-    "tooling",
-    "violations-without-exception-or-merge-request",
-    "expiring-exceptions-without-merge-request",
-    "expiring-exceptions-merge-request-before-release",
-    "expiring-exceptions-merge-request-after-release",
-    "merge-request-expiring-before-release",
-    "open-merge-requests-not-merged",
-    "warnings-before-release",
-    "warnings-after-release",
-    "covered-violations",
-    "policy-changed-resolutions",
-)
+EXPECTED_SECTION_KINDS = tuple(SECTION_PRESENTATION_RULES)
 
 
 def validate_todo_content(content: str) -> list[str]:
@@ -100,8 +89,10 @@ def validate_todo_content(content: str) -> list[str]:
     if BEGIN_MARKER in content or END_MARKER in content:
         errors.append("TODO preview contains presentation markers; markers belong only in script output")
 
-    todo_start = content.find("## TODO")
-    done_start = content.find("## DONE")
+    todo_heading = re.search(r"^## TODO\s*$", content, re.MULTILINE)
+    done_heading = re.search(r"^## DONE\s*$", content, re.MULTILINE)
+    todo_start = todo_heading.start() if todo_heading else -1
+    done_start = done_heading.start() if done_heading else -1
     warning_headings = list(WARNINGS_HEADING_RE.finditer(content))
     if todo_start == -1:
         errors.append("TODO preview is missing the '## TODO' section")
@@ -145,23 +136,30 @@ def validate_todo_content(content: str) -> list[str]:
         if len(numbers) != len(set(numbers)):
             errors.append(f"{status} section numbers must not be duplicated")
         for number, title, body, kind in sections:
-            if kind not in EXPECTED_SECTION_KINDS:
+            rule = SECTION_PRESENTATION_RULES.get(kind)
+            if rule is None:
                 errors.append(f"{status} #{number} has an unknown section marker: {kind}")
             elif kind in seen_kinds:
                 errors.append(f"Section inventory contains a duplicate: {kind}")
             else:
                 seen_kinds.add(kind)
+                if status not in rule["allowed_statuses"]:
+                    errors.append(f"{status} #{number} has an invalid status for section marker: {kind}")
             if kind == "tooling" and number != 0:
                 errors.append(f"Tooling must always be {status} #0")
             if not body.strip():
                 errors.append(f"{status} #{number} has an empty body")
-            elif kind not in {"tooling", "policy-changed-resolutions"}:
+            elif rule is not None and rule["requires_table"]:
                 if not TABLE_HEADER_RE.search(body):
                     errors.append(f"{status} #{number} is missing its Markdown table")
                 elif not TABLE_SEPARATOR_RE.search(body):
                     errors.append(f"{status} #{number} is missing its Markdown table separator")
 
-    missing = set(EXPECTED_SECTION_KINDS) - seen_kinds
+    missing = {
+        kind
+        for kind, rule in SECTION_PRESENTATION_RULES.items()
+        if rule["required"] and kind not in seen_kinds
+    }
     for kind in sorted(missing):
         errors.append(f"TODO/DONE section inventory is missing: {kind}")
     if "tooling" not in seen_kinds:

@@ -23,3 +23,31 @@ def test_setup_env_is_checkable():
 def test_non_python_and_unrelated_paths_are_not_checkable():
     assert hook._is_checkable("skills/conforma-demo/SKILL.md") is False
     assert hook._is_checkable("docs/example.py") is False
+
+
+def test_collected_test_files_extracts_owner_paths(monkeypatch):
+    class Result:
+        returncode = 0
+        stdout = "tests/unit/test_example.py::test_one\n2 tests collected\n"
+        stderr = ""
+
+    monkeypatch.setattr(hook.subprocess, "run", lambda *args, **kwargs: Result())
+
+    collected, error = hook._collected_test_files()
+
+    assert error is None
+    assert collected == {"tests/unit/test_example.py"}
+
+
+def test_collected_test_files_reports_collection_failure(monkeypatch):
+    class Result:
+        returncode = 2
+        stdout = ""
+        stderr = "collection failed"
+
+    monkeypatch.setattr(hook.subprocess, "run", lambda *args, **kwargs: Result())
+
+    collected, error = hook._collected_test_files()
+
+    assert collected == set()
+    assert error == "collection failed"

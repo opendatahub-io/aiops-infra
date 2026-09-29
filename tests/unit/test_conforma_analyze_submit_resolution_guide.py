@@ -8,6 +8,7 @@ cleaned up automatically when --metadata-file is provided.
 from __future__ import annotations
 
 import json
+import runpy
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -133,6 +134,93 @@ class TestBranchCheck:
         assert "not found" in result["error"].lower()
         assert result["committed"] is False
 
+    def test_branch_check_request_failure_returns_false(self):
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "get", side_effect=mod.requests.RequestException("offline")),
+        ):
+            assert mod._check_branch_exists("test/repo", "rhoai-3.5") is False
+
+
+class TestExistingFileLookup:
+    @pytest.mark.parametrize(
+        "response",
+        [
+            mod.requests.RequestException("offline"),
+            json.JSONDecodeError("bad", "", 0),
+            KeyError("sha"),
+        ],
+    )
+    def test_lookup_failures_return_none(self, response):
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "get", side_effect=response),
+        ):
+            assert mod._get_existing_file_sha("test/repo", "guide.md", "main") is None
+
+    def test_branch_check_request_failure_returns_false(self):
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "get", side_effect=mod.requests.RequestException("offline")),
+        ):
+            assert mod._check_branch_exists("owner/repo", "rhoai-3.5") is False
+
+
+class TestGitHubHelperFailures:
+    def test_existing_file_sha_returns_none_for_request_failure(self):
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "get", side_effect=mod.requests.RequestException("offline")),
+        ):
+            assert mod._get_existing_file_sha("owner/repo", "guide.md", "rhoai-3.5") is None
+
+    @pytest.mark.parametrize("response_error", [json.JSONDecodeError("bad json", "", 0), KeyError("sha")])
+    def test_existing_file_sha_returns_none_for_invalid_response(self, response_error):
+        response = MagicMock(status_code=200)
+        response.json.side_effect = response_error
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "get", return_value=response),
+        ):
+            assert mod._get_existing_file_sha("owner/repo", "guide.md", "rhoai-3.5") is None
+
+    def test_headers_include_token_and_github_api_headers(self):
+        with patch.object(mod, "_get_github_token", return_value="token"):
+            assert mod._gh_headers() == {
+                "Authorization": "token token",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            }
+
+    def test_delete_file_returns_none_when_file_is_absent(self):
+        with patch.object(mod, "_get_existing_file_sha", return_value=None):
+            assert mod._delete_file_if_exists("owner/repo", "guide.md", "rhoai-3.5", "remove") is None
+
+    def test_delete_file_returns_deleted_record(self):
+        response = MagicMock(status_code=200)
+        with (
+            patch.object(mod, "_get_existing_file_sha", return_value="sha"),
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "delete", return_value=response),
+        ):
+            assert mod._delete_file_if_exists("owner/repo", "guide.md", "rhoai-3.5", "remove") == {
+                "deleted": "guide.md",
+                "branch": "rhoai-3.5",
+            }
+
+    @pytest.mark.parametrize(
+        "delete_side_effect, status_code",
+        [(mod.requests.RequestException("offline"), 200), (None, 500)],
+    )
+    def test_delete_file_returns_none_when_delete_fails(self, delete_side_effect, status_code):
+        response = MagicMock(status_code=status_code)
+        with (
+            patch.object(mod, "_get_existing_file_sha", return_value="sha"),
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "delete", side_effect=delete_side_effect, return_value=response),
+        ):
+            assert mod._delete_file_if_exists("owner/repo", "guide.md", "rhoai-3.5", "remove") is None
+
 
 class TestCreateNewFile:
     def test_creates_file_when_not_exists(self, sample_guide):
@@ -227,6 +315,25 @@ class TestResolveOldPath:
         bad.write_text("not json", encoding="utf-8")
         assert mod._resolve_old_path(str(bad), "rhoai-3.5-ea.2") is None
 
+    @pytest.mark.parametrize("payload", ["[]", '{"releases": {"rhoai-3.5-ea.2": null}}'])
+    def test_returns_none_for_invalid_metadata_shape(self, tmp_path, payload):
+        metadata = tmp_path / "metadata.json"
+        metadata.write_text(payload, encoding="utf-8")
+        assert mod._resolve_old_path(str(metadata), "rhoai-3.5-ea.2") is None
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"releases": {"rhoai-3.5-ea.2": {}}},
+            {"releases": {"rhoai-3.5-ea.2": {"source_path": None}}},
+        ],
+    )
+    def test_returns_none_for_incomplete_metadata(self, tmp_path, payload):
+        metadata = tmp_path / "metadata.json"
+        metadata.write_text(json.dumps(payload), encoding="utf-8")
+        assert mod._resolve_old_path(str(metadata), "rhoai-3.5-ea.2") is None
+
 
 class TestEnvironmentTargetPath:
     def test_prod_targets_prod_dir(self, sample_guide):
@@ -283,6 +390,205 @@ class TestErrorHandling:
 
         assert "error" in result
         assert result["committed"] is False
+
+    def test_put_request_failure_returns_error(self, sample_guide):
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", return_value=None),
+            patch.object(mod.requests, "put", side_effect=mod.requests.RequestException("offline")),
+        ):
+            result = mod.submit_resolution_guide(
+                str(sample_guide), "rhoai-3.5", "prod"
+            )
+        assert result == {"error": "GitHub API request failed: offline", "committed": False}
+
+    def test_protected_branch_error_is_actionable(self, sample_guide):
+        response = MagicMock(status_code=422, text="protected branch")
+        response.json.return_value = {"message": "Protected branch update rejected"}
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", return_value=None),
+            patch.object(mod.requests, "put", return_value=response),
+        ):
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+        assert "protected" in result["error"].lower()
+        assert "PR mode" in result["error"]
+
+    @pytest.mark.parametrize("text", ["", "not-json"])
+    def test_api_error_with_invalid_json_uses_response_text(self, sample_guide, text):
+        response = MagicMock(status_code=500, text=text)
+        response.json.side_effect = json.JSONDecodeError("bad", "", 0)
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", return_value=None),
+            patch.object(mod.requests, "put", return_value=response),
+        ):
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+        expected = text or "Unknown error"
+        assert result["error"] == f"GitHub API error 500: {expected}"
+
+    def test_success_with_invalid_json_uses_fallback_url(self, sample_guide):
+        response = MagicMock(status_code=201)
+        response.json.side_effect = json.JSONDecodeError("bad", "", 0)
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", return_value=None),
+            patch.object(mod.requests, "put", return_value=response),
+        ):
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+        assert result["committed"] is True
+        assert result["url"].endswith("/rhoai-3.5/prod/conforma-resolution-guide.md")
+        assert result["sha"] == ""
+
+
+class TestCleanup:
+    def test_successful_submit_records_deleted_legacy_paths(self, sample_guide, sample_metadata):
+        response = MagicMock(status_code=201)
+        response.json.return_value = {"content": {"html_url": "https://guide", "sha": "new"}}
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", side_effect=[None, "old-sha", "root-sha"]),
+            patch.object(mod.requests, "put", return_value=response),
+            patch.object(mod.requests, "delete", return_value=MagicMock(status_code=200)) as delete,
+        ):
+            result = mod.submit_resolution_guide(
+                str(sample_guide), "rhoai-3.5-ea.2", "prod", metadata_file=str(sample_metadata)
+            )
+        assert result["cleaned_up"] == [
+            "prod/future/build_type_latest/conforma-violations-resolution-guide.md",
+            "conforma-resolution-guide.md",
+        ]
+        assert delete.call_count == 2
+
+    def test_empty_environment_still_checks_root_cleanup(self, sample_guide, monkeypatch):
+        class EqualFilename:
+            def __str__(self):
+                return "conforma-resolution-guide.md"
+
+            def __ne__(self, other):
+                return False
+
+        monkeypatch.setattr(mod, "DEFAULT_FILENAME", EqualFilename())
+        response = MagicMock(status_code=201)
+        response.json.return_value = {"content": {"html_url": "https://guide", "sha": "new"}}
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", return_value=None),
+            patch.object(mod.requests, "put", return_value=response),
+            patch.object(mod.requests, "delete") as delete,
+        ):
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+        assert result["target_path"] == "prod/conforma-resolution-guide.md"
+        delete.assert_not_called()
+
+
+class TestDeleteFile:
+    def test_deletes_existing_file(self):
+        with (
+            patch.object(mod, "_get_existing_file_sha", return_value="sha"),
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "delete", return_value=MagicMock(status_code=200)),
+        ):
+            result = mod._delete_file_if_exists("test/repo", "old.md", "main", "remove")
+        assert result == {"deleted": "old.md", "branch": "main"}
+
+    def test_delete_request_failure_returns_none(self):
+        with (
+            patch.object(mod, "_get_existing_file_sha", return_value="sha"),
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "delete", side_effect=mod.requests.RequestException("offline")),
+        ):
+            assert mod._delete_file_if_exists("test/repo", "old.md", "main", "remove") is None
+
+    def _submit_with_response(self, sample_guide, response):
+        branch_resp = MagicMock(status_code=200)
+        contents_resp = MagicMock(status_code=404)
+
+        def mock_get(url, **kwargs):
+            return branch_resp if "branches" in url else contents_resp
+
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "get", side_effect=mock_get),
+            patch.object(mod.requests, "put", return_value=response),
+        ):
+            return mod.submit_resolution_guide(
+                guide_file=str(sample_guide),
+                release="rhoai-3.5-ea.2",
+                environment="prod",
+            )
+
+    def test_request_failure_returns_error(self, sample_guide):
+        with (
+            patch.object(mod, "_get_github_token", return_value="token"),
+            patch.object(mod.requests, "get", return_value=MagicMock(status_code=200)),
+            patch.object(mod.requests, "put", side_effect=mod.requests.RequestException("offline")),
+        ):
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+        assert result == {"error": "GitHub API request failed: offline", "committed": False}
+
+    def test_protected_branch_error_is_actionable(self, sample_guide):
+        response = MagicMock(status_code=422, text="protected branch")
+        response.json.return_value = {"message": "Protected branch policy"}
+        result = self._submit_with_response(sample_guide, response)
+        assert result["committed"] is False
+        assert "protected" in result["error"].lower()
+        assert "PR mode" in result["error"]
+
+    @pytest.mark.parametrize("json_side_effect, text", [(ValueError("bad json"), "plain error"), (ValueError("bad json"), "")])
+    def test_api_error_handles_non_json_response(self, sample_guide, json_side_effect, text):
+        response = MagicMock(status_code=500, text=text)
+        response.json.side_effect = json_side_effect
+        result = self._submit_with_response(sample_guide, response)
+        assert result["committed"] is False
+        assert "GitHub API error 500" in result["error"]
+
+    def test_success_with_malformed_json_uses_fallback_url(self, sample_guide):
+        response = MagicMock(status_code=201)
+        response.json.side_effect = json.JSONDecodeError("bad json", "", 0)
+        result = self._submit_with_response(sample_guide, response)
+        assert result["committed"] is True
+        assert result["sha"] == ""
+        assert result["url"].endswith("/rhoai-3.5-ea.2/prod/conforma-resolution-guide.md")
+
+    def test_success_cleans_up_legacy_paths(self, sample_guide, sample_metadata):
+        response = MagicMock(status_code=201)
+        response.json.return_value = {"content": {"html_url": "https://example/guide", "sha": "new"}}
+        with (
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", return_value=None),
+            patch.object(mod.requests, "put", return_value=response),
+            patch.object(mod, "_delete_file_if_exists", side_effect=[{"deleted": "old.md"}, {"deleted": "root.md"}]) as delete,
+            patch.object(mod, "_get_github_token", return_value="token"),
+        ):
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5-ea.2", "prod", metadata_file=str(sample_metadata))
+        assert result["cleaned_up"] == ["old.md", "root.md"]
+        assert delete.call_count == 2
+
+    def test_success_omits_cleanup_when_legacy_files_are_absent(self, sample_guide, sample_metadata):
+        response = MagicMock(status_code=201)
+        response.json.return_value = {"content": {"html_url": "https://example/guide", "sha": "new"}}
+        with (
+            patch.object(mod, "_check_branch_exists", return_value=True),
+            patch.object(mod, "_get_existing_file_sha", return_value=None),
+            patch.object(mod.requests, "put", return_value=response),
+            patch.object(mod, "_delete_file_if_exists", return_value=None) as delete,
+            patch.object(mod, "_get_github_token", return_value="token"),
+        ):
+            result = mod.submit_resolution_guide(
+                str(sample_guide),
+                "rhoai-3.5-ea.2",
+                "prod",
+                metadata_file=str(sample_metadata),
+            )
+        assert "cleaned_up" not in result
+        assert delete.call_count == 2
 
 
 class TestContextIntegration:
@@ -384,6 +690,100 @@ class TestContextIntegration:
 
         with pytest.raises(SystemExit):
             mod.main()
+
+    def test_explicit_run_dir_missing_context_is_not_silently_ignored(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--run-dir", str(tmp_path / "missing")])
+        with pytest.raises(FileNotFoundError):
+            mod.main()
+
+    def test_context_guide_fallback_is_used(self, tmp_path, monkeypatch):
+        run_dir, work_dir = self._setup_run_with_guide(tmp_path)
+        (run_dir / "conforma-resolution-guide.md").unlink()
+        fallback = run_dir / "alternate.md"
+        fallback.write_text("# Alternate", encoding="utf-8")
+        context = conforma_context_ops.load(run_dir)
+        context["steps"]["resolution_guide"]["guide_file"] = "alternate.md"
+        (run_dir / "context.yaml").write_text(yaml.dump(context), encoding="utf-8")
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        assert mod.main() == 0
+
+    def test_context_without_guide_file_returns_one(self, tmp_path, monkeypatch, capsys):
+        run_dir, work_dir = self._setup_run_with_guide(tmp_path)
+        (run_dir / "conforma-resolution-guide.md").unlink()
+        context = conforma_context_ops.load(run_dir)
+        context["steps"]["resolution_guide"].pop("guide_file")
+        (run_dir / "context.yaml").write_text(yaml.dump(context), encoding="utf-8")
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        assert mod.main() == 1
+        assert "--guide-file is required" in capsys.readouterr().err
+
+    def test_missing_guide_file_returns_one(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "discover_run_dir",
+            lambda value: (_ for _ in ()).throw(FileNotFoundError("no active run")),
+        )
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda value: (_ for _ in ()).throw(FileNotFoundError))
+        monkeypatch.setattr(mod.conforma_context_ops, "resolve_arg", lambda *args: "value")
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        assert mod.main() == 1
+        assert "--guide-file is required" in capsys.readouterr().err
+
+    def test_main_reports_submit_error(self, sample_guide, monkeypatch, capsys):
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "discover_run_dir",
+            lambda value: (_ for _ in ()).throw(FileNotFoundError("no active run")),
+        )
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda value: (_ for _ in ()).throw(FileNotFoundError))
+        monkeypatch.setattr("sys.argv", [
+            "submit_resolution_guide.py", "--guide-file", str(sample_guide),
+            "--release", "rhoai-3.5", "--environment", "prod",
+        ])
+        with patch.object(mod, "submit_resolution_guide", return_value={"error": "failed", "committed": False}):
+            assert mod.main() == 1
+        assert "ERROR: failed" in capsys.readouterr().err
+
+    def test_main_discovers_metadata_file(self, tmp_path, monkeypatch):
+        run_dir, work_dir = self._setup_run_with_guide(tmp_path)
+        (run_dir / "fetch-metadata.json").write_text("{}", encoding="utf-8")
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        with patch.object(mod, "submit_resolution_guide", wraps=mod.submit_resolution_guide) as submit:
+            assert mod.main() == 0
+        assert submit.call_args.kwargs["metadata_file"] == str(run_dir / "fetch-metadata.json")
+
+    def test_context_without_canonical_or_fallback_guide_returns_one(self, tmp_path, monkeypatch, capsys):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda value: run_dir)
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda value: {})
+        monkeypatch.setattr(mod.conforma_context_ops, "resolve_arg", lambda *args: "value")
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        assert mod.main() == 1
+        assert "--guide-file is required" in capsys.readouterr().err
+
+    def test_context_fallback_without_guide_file_returns_one(self, tmp_path, monkeypatch, capsys):
+        run_dir, work_dir = self._setup_run_with_guide(tmp_path)
+        (run_dir / "conforma-resolution-guide.md").unlink()
+        context = conforma_context_ops.load(run_dir)
+        context["steps"]["resolution_guide"].pop("guide_file")
+        (run_dir / "context.yaml").write_text(yaml.dump(context), encoding="utf-8")
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        assert mod.main() == 1
+        assert "--guide-file is required" in capsys.readouterr().err
+
+    def test_module_entry_point_exits_successfully(self, sample_guide, monkeypatch):
+        monkeypatch.setattr("sys.argv", [
+            "submit_resolution_guide.py", "--guide-file", str(sample_guide),
+            "--release", "rhoai-3.5", "--environment", "prod", "--dry-run",
+        ])
+        with pytest.raises(SystemExit) as raised:
+            runpy.run_path(mod.__file__, run_name="__main__")
+        assert raised.value.code == 0
 
 
 class TestLoadCreatedJiraKeys:

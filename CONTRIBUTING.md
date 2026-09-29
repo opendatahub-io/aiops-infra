@@ -151,6 +151,21 @@ user-invocable: true
 
 **Every new script MUST have a corresponding test file.** The `check_test_coverage.py` pre-commit hook enforces this. Existing legacy onboarding scripts are exempted via `tests/.test-ignore-list`.
 
+Every dynamically discovered Conforma script, including each `_setup_env.py`,
+must meet at least 99% line coverage and 99% branch coverage when branches
+exist. Callable coverage must meet the same exact 99% ratio for checkable
+function and method bodies; structurally empty or abstract stubs are excluded
+only when the gate records an explicit exclusion reason. Coverage is enforced
+per script, not only as an aggregate.
+
+The dynamic gate discovers Conforma skill scripts and reachable root scripts,
+derives canonical owner test paths, validates pytest collection, and fails on
+missing or malformed coverage data. Run it with:
+
+```bash
+python3 tests/check_script_coverage.py --min 99
+```
+
 Conforma scripts are NOT exempted — they must always have tests.
 
 ### Test file naming

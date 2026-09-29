@@ -14,6 +14,7 @@ Manual run:
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -82,9 +83,28 @@ def _is_checkable(path: str) -> bool:
     return False
 
 
+def _collected_test_files() -> tuple[set[str], str | None]:
+    """Return owner files present in pytest collection output."""
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        return set(), result.stderr.strip() or result.stdout.strip() or "pytest collection failed"
+    collected: set[str] = set()
+    for line in result.stdout.splitlines():
+        path = line.split("::", 1)[0].strip()
+        if path.startswith("tests/") and path.endswith(".py"):
+            collected.add(path)
+    return collected, None
+
+
 def main() -> int:
     requested = sys.argv[1:]
-    if "--all-conforma" in requested:
+    all_conforma = "--all-conforma" in requested
+    if all_conforma:
         requested.remove("--all-conforma")
         sys.path.insert(0, str(REPO_ROOT / "tests"))
         from check_script_coverage import discover_targets
@@ -103,6 +123,13 @@ def main() -> int:
 
     ignore_list = _load_ignore_list()
     failures: list[tuple[str, str]] = []
+    collection_failures: list[str] = []
+    collected_files: set[str] = set()
+    if all_conforma:
+        collected_files, collection_error = _collected_test_files()
+        if collection_error:
+            print(f"ERROR: pytest collection failed: {collection_error}", file=sys.stderr)
+            return 1
 
     for filepath in sorted(set(requested)):
         rel_path = str(Path(filepath).relative_to(REPO_ROOT)) if Path(filepath).is_absolute() else filepath
@@ -118,6 +145,8 @@ def main() -> int:
 
         if not test_path.exists():
             failures.append((rel_path, expected_test))
+        elif all_conforma and str(test_path.relative_to(REPO_ROOT)) not in collected_files:
+            collection_failures.append(str(test_path.relative_to(REPO_ROOT)))
 
     if failures:
         print("ERROR: The following scripts are missing test files:\n", file=sys.stderr)
@@ -130,6 +159,12 @@ def main() -> int:
             "be tested yet,\nadd it to tests/.test-ignore-list",
             file=sys.stderr,
         )
+        return 1
+
+    if collection_failures:
+        print("ERROR: The following owner files are not present in pytest collection:\n", file=sys.stderr)
+        for test_path in sorted(set(collection_failures)):
+            print(f"  {test_path}", file=sys.stderr)
         return 1
 
     return 0

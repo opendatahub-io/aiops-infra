@@ -153,6 +153,27 @@ class TestBuildComponentExceptionDetails:
         result = mod._build_component_exception_details(gate, ["comp-a"], policy_files=None)
         assert result[0]["file"] == "any-file.yaml"
 
+    def test_duplicate_permanent_exclusions_keep_first_detail(self, monkeypatch):
+        monkeypatch.setattr(conforma_mr_ops, "GITLAB_HOST", "")
+        monkeypatch.setattr(conforma_mr_ops, "GITLAB_PROJECT", "")
+        gate = self._gate(
+            permanent_exclusions=[
+                {"file": "first.yaml", "line": 1},
+                {"file": "second.yaml", "line": 2},
+            ]
+        )
+        result = mod._build_component_exception_details(gate, ["comp-a"])
+        assert result == [
+            {
+                "component": "comp-a",
+                "file": "first.yaml",
+                "line": 1,
+                "effective_until": None,
+                "url": None,
+                "exception_matches": [],
+            }
+        ]
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # _load_component_policy_mapping
@@ -920,6 +941,109 @@ class TestCheckViolationsCoverageFlow:
         assert v["coverage"] == "fully_covered"
         assert len(v["covered_components"]) == 2
 
+    def test_self_service_checked_without_rescue_keeps_ec_result(self, tmp_path, monkeypatch):
+        vpath, csv_path, clone_dir = self._self_service_ec(
+            tmp_path,
+            monkeypatch,
+            {"checked": True, "covered_components": {"other-comp"}, "has_unscoped": False},
+        )
+        result = mod.check_violations_coverage(
+            vpath,
+            ["fbc.yaml"],
+            "prod",
+            clone_dir=clone_dir,
+            csv_path=csv_path,
+            self_service_files=["exceptions.yaml"],
+            require_slack=False,
+        )
+        assert result["violations"][0]["coverage"] == "not_covered"
+
+    def test_self_service_unchecked_keeps_ec_result(self, tmp_path, monkeypatch):
+        vpath, csv_path, clone_dir = self._self_service_ec(
+            tmp_path, monkeypatch, {"checked": False, "covered_components": set()}
+        )
+        result = mod.check_violations_coverage(
+            vpath,
+            ["fbc.yaml"],
+            "prod",
+            clone_dir=clone_dir,
+            csv_path=csv_path,
+            self_service_files=["exceptions.yaml"],
+            require_slack=False,
+        )
+        assert result["violations"][0]["coverage"] == "not_covered"
+
+    def test_tickets_are_not_classified_without_analyzed_release(self, tmp_path, monkeypatch):
+        data = {
+            "violation_data": {
+                "releases": [],
+                "violations_by_rule": {"hermetic_task.hermetic": {"releases": {"unknown": ["comp-a"]}}},
+                "violations_by_component": {},
+            }
+        }
+        vpath = tmp_path / "violations.yaml"
+        vpath.write_text(yaml.dump(data))
+        csv_path, clone_dir = _make_run_env(tmp_path, monkeypatch, components=["comp-a"])
+        _mock_auth(monkeypatch)
+        ticket = {"key": "PSX-1", "url": "https://jira/PSX-1", "status": "Open"}
+        monkeypatch.setattr(
+            conforma_jira_ops, "prefetch_open_jira_tickets", lambda *a, **k: {"hermetic_task.hermetic": [ticket]}
+        )
+        result = mod.check_violations_coverage(
+            str(vpath), ["fbc.yaml"], "prod", clone_dir=clone_dir, csv_path=csv_path, require_slack=False
+        )
+        assert "version_relevance" not in result["violations"][0]["open_jira_tickets"][0]
+
+    def test_gate_error_returns_partial_results(self, tmp_path, monkeypatch):
+        vpath = _write_violations_yaml(tmp_path, components=["comp-a"])
+        csv_path, clone_dir = _make_run_env(tmp_path, monkeypatch, components=["comp-a"])
+        _mock_auth(monkeypatch)
+        monkeypatch.setattr(
+            conforma_policy_ops,
+            "check_existing_exception_gate",
+            lambda **_kw: {"status": "error", "reason": "gate unavailable"},
+        )
+        result = mod.check_violations_coverage(
+            vpath, ["fbc.yaml"], "prod", clone_dir=clone_dir, csv_path=csv_path, require_slack=False
+        )
+        assert result["failed_rule"] == "hermetic_task.hermetic"
+        assert result["error"] == "Exception coverage check failed for hermetic_task.hermetic: gate unavailable"
+
+    @pytest.mark.parametrize(
+        ("covered_components", "expected_coverage"),
+        [({"comp-a", "comp-b"}, "fully_covered"), ({"comp-a"}, "partially_covered"), (set(), "not_covered")],
+    )
+    def test_metadata_only_gate_coverage_variants(
+        self, tmp_path, monkeypatch, covered_components, expected_coverage
+    ):
+        vpath = _write_violations_yaml(tmp_path)
+        _mock_auth(monkeypatch)
+        monkeypatch.setattr(
+            conforma_policy_ops,
+            "check_existing_exception_gate",
+            lambda **_kw: {
+                "status": "passed",
+                "covered_components": covered_components,
+                "permanent_exclusions": [],
+                "active_exceptions": [],
+                "open_merge_requests": [],
+            },
+        )
+        result = mod.check_violations_coverage(
+            vpath, ["fbc.yaml"], "prod", run_ec_validation=False, require_slack=False
+        )
+        assert result["violations"][0]["coverage"] == expected_coverage
+
+    def test_manual_search_url_absence_is_handled(self, tmp_path, monkeypatch):
+        vpath, clone_dir = _make_run_env(tmp_path, monkeypatch, components=["comp-a"])
+        vpath = _write_violations_yaml(tmp_path, components=["comp-a"])
+        _mock_auth(monkeypatch)
+        monkeypatch.setattr(mod, "_build_search_urls", lambda *_a: {"mr": "", "jira": "", "slack": ""})
+        result = mod.check_violations_coverage(
+            vpath, ["fbc.yaml"], "prod", clone_dir=clone_dir, csv_path=vpath, require_slack=False
+        )
+        assert result["violations"][0]["open_jira_search_url"] == ""
+
     def _mr_scenario(self, tmp_path, monkeypatch, mr, ec_result=None):
         """Run check_violations_coverage with a single open MR and given ec result."""
         vpath = _write_violations_yaml(tmp_path)
@@ -940,7 +1064,8 @@ class TestCheckViolationsCoverageFlow:
             },
         )
         _mock_auth(monkeypatch)
-        monkeypatch.setattr(conforma_mr_ops, "prefetch_open_mrs", lambda *a, **k: {"hermetic_task.hermetic": [mr]})
+        mrs = mr if isinstance(mr, list) else [mr]
+        monkeypatch.setattr(conforma_mr_ops, "prefetch_open_mrs", lambda *a, **k: {"hermetic_task.hermetic": mrs})
         monkeypatch.setattr(
             conforma_policy_ops,
             "check_existing_exception_gate",
@@ -948,7 +1073,7 @@ class TestCheckViolationsCoverageFlow:
                 "status": "blocked",
                 "permanent_exclusions": [],
                 "active_exceptions": [],
-                "open_merge_requests": [mr],
+                "open_merge_requests": mrs,
             },
         )
         return mod.check_violations_coverage(
@@ -1024,6 +1149,27 @@ class TestCheckViolationsCoverageFlow:
         v = result["violations"][0]
         assert "fully covered by" in v["open_mr_label"]
         assert "(remedy)" in v["open_mr_label"]
+
+    def test_mr_extend_label_after_non_matching_mr(self, tmp_path, monkeypatch):
+        mrs = [
+            {
+                "suggestion": "other",
+                "iid": 1,
+                "url": "https://gitlab/mr/1",
+                "rules_in_diff": [],
+                "title_mentions_rule": False,
+            },
+            {
+                "suggestion": "extend_mr",
+                "iid": 2,
+                "url": "https://gitlab/mr/2",
+                "covered": ["comp-a"],
+                "rules_in_diff": ["hermetic_task.hermetic"],
+                "title_mentions_rule": True,
+            },
+        ]
+        result = self._mr_scenario(tmp_path, monkeypatch, mrs)
+        assert "[!2]" in result["violations"][0]["open_mr_label"]
 
     def test_display_components_truncated(self, tmp_path, monkeypatch):
         """More than 3 components → truncated with '+N more'."""
@@ -1264,6 +1410,26 @@ class TestMainEdgeCases:
         assert rc == 1
         assert "--csv is required" in capsys.readouterr().err
 
+    def test_context_without_parse_output_reports_missing_yaml(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "20260101-000000"
+        conforma_context_ops.create(run_dir, {"environment": "prod", "resolve": {"policy_files": ["a.yaml"]}})
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setattr("sys.argv", ["violations_coverage.py"])
+        assert mod.main() == 1
+        assert "violations-yaml is required" in capsys.readouterr().err
+
+    def test_context_without_csv_output_reports_missing_csv(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "20260101-000000"
+        conforma_context_ops.create(run_dir, {"environment": "prod", "resolve": {"policy_files": ["a.yaml"]}})
+        conforma_context_ops.update_step(run_dir, "parse", "completed", violations_yaml="v.yaml")
+        conforma_context_ops.set_active(run_dir)
+        (run_dir / "v.yaml").write_text("violation_data: {}\n")
+        monkeypatch.setattr("sys.argv", ["violations_coverage.py"])
+        assert mod.main() == 1
+        assert "--csv is required" in capsys.readouterr().err
+
     def test_error_result_returns_1(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
         monkeypatch.setattr(mod, "check_violations_coverage", lambda **_kw: {"error": "boom"})
@@ -1323,6 +1489,62 @@ class TestMainEdgeCases:
         assert captured["policy_files"] == ["fbc-rhoai-prod.yaml"]
         assert str(run_dir) in captured["csv_path"]
         assert captured["run_ec_validation"] is True
+
+    def test_context_passes_self_service_and_metadata(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "20260101-000000"
+        conforma_context_ops.create(
+            run_dir,
+            {
+                "application": {"release": "rhoai-3.4"},
+                "environment": "prod",
+                "resolve": {"policy_files": ["fbc.yaml"], "self_service_files": ["exceptions.yaml"]},
+            },
+        )
+        conforma_context_ops.update_step(run_dir, "fetch", "completed", csv_files=["rhoai-3.4.csv"])
+        conforma_context_ops.update_step(run_dir, "parse", "completed", violations_yaml="v.yaml")
+        conforma_context_ops.set_active(run_dir)
+        (run_dir / "rhoai-3.4.csv").write_text("h\n")
+        (run_dir / "v.yaml").write_text("violation_data: {}\n")
+        (run_dir / "fetch-metadata.json").write_text("{}\n")
+        captured = {}
+        monkeypatch.setattr(
+            mod,
+            "check_violations_coverage",
+            lambda **kw: captured.update(kw) or {"summary": {}, "violations": []},
+        )
+        monkeypatch.setattr("sys.argv", ["violations_coverage.py"])
+        assert mod.main() == 0
+        assert captured["self_service_files"] == ["exceptions.yaml"]
+        assert captured["metadata_file"] == str(run_dir / "fetch-metadata.json")
+
+    def test_explicit_policy_files_can_supply_missing_context_policy_files(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "20260101-000000"
+        conforma_context_ops.create(
+            run_dir,
+            {
+                "application": {"release": "rhoai-3.4"},
+                "environment": "prod",
+                "resolve": {"self_service_files": ["exceptions.yaml"]},
+            },
+        )
+        conforma_context_ops.update_step(run_dir, "fetch", "completed", csv_files=["rhoai-3.4.csv"])
+        conforma_context_ops.update_step(run_dir, "parse", "completed", violations_yaml="v.yaml")
+        conforma_context_ops.set_active(run_dir)
+        (run_dir / "rhoai-3.4.csv").write_text("h\n")
+        (run_dir / "v.yaml").write_text("violation_data: {}\n")
+        monkeypatch.setattr("sys.argv", ["violations_coverage.py"])
+        assert mod.main() == 1
+
+    def test_module_entrypoint_exits_with_main_result(self, tmp_path, monkeypatch):
+        import runpy
+
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        monkeypatch.setattr("sys.argv", ["violations_coverage.py", "--environment", "prod", "--policy-files", "a.yaml"])
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(str(Path(mod.__file__)), run_name="__main__")
+        assert exc_info.value.code == 1
 
     def test_explicit_ec_validation_flag_is_forwarded(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))

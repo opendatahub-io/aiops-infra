@@ -6,6 +6,8 @@ the base test file.
 from __future__ import annotations
 
 import json
+import runpy
+import sys
 from unittest.mock import MagicMock, patch
 
 import requests
@@ -154,3 +156,140 @@ class TestFetchCommits:
         with patch.object(mod.requests, "get", return_value=_mock_resp(200, json_data=commits)):
             result = mod._fetch_commits("rhoai-3.4", "report.csv", 10)
         assert len(result[0]["message"]) == 120
+
+
+class TestFetchCsvContent:
+    def test_no_token_returns_none(self):
+        with patch.object(mod, "_get_github_token", return_value=None):
+            assert mod._fetch_csv_content("abc123", "report.csv") is None
+
+    def test_non_200_returns_none(self):
+        with (
+            patch.object(mod, "_get_github_token", return_value="tok"),
+            patch.object(mod.requests, "get", return_value=_mock_resp(404, text="ignored")),
+        ):
+            assert mod._fetch_csv_content("abc123", "report.csv") is None
+
+    def test_blank_content_returns_none(self):
+        with (
+            patch.object(mod, "_get_github_token", return_value="tok"),
+            patch.object(mod.requests, "get", return_value=_mock_resp(200, text=" \n\t")),
+        ):
+            assert mod._fetch_csv_content("abc123", "report.csv") is None
+
+    def test_request_exception_returns_none(self):
+        with (
+            patch.object(mod, "_get_github_token", return_value="tok"),
+            patch.object(mod.requests, "get", side_effect=requests.RequestException("timeout")),
+        ):
+            assert mod._fetch_csv_content("abc123", "report.csv") is None
+
+    def test_returns_nonblank_content(self):
+        with (
+            patch.object(mod, "_get_github_token", return_value="tok"),
+            patch.object(mod.requests, "get", return_value=_mock_resp(200, text="csv\n")),
+        ):
+            assert mod._fetch_csv_content("abc123", "report.csv") == "csv\n"
+
+
+class TestTraceHistoryEdgeCases:
+    def test_rejects_unsafe_csv_path(self):
+        result = mod.trace_history(
+            "rhoai-3.4",
+            "hermetic_task.hermetic",
+            environment="prod",
+            csv_path_override="../report.csv",
+        )
+        assert result["error"] == "Unsafe CSV path: '../report.csv'"
+
+    def test_fetch_failures_and_disappearance_are_recorded(self):
+        commits = [
+            {"sha": "head00000001", "date": "2026-06-01T00:00:00Z", "message": "head"},
+            {"sha": "seen00000002", "date": "2026-05-01T00:00:00Z", "message": "seen"},
+        ]
+        csv_absent = "type,component_name,code,message\n"
+        csv_content = "type,component_name,code,message\nviolation,comp-a,hermetic_task.hermetic,msg\n"
+        with (
+            patch.object(mod, "_fetch_commits", return_value=commits),
+            patch.object(mod, "_fetch_csv_content", side_effect=[csv_absent, csv_content]),
+        ):
+            result = mod.trace_history(
+                "rhoai-3.4",
+                "hermetic_task.hermetic",
+                environment="prod",
+                csv_path_override="report.csv",
+            )
+
+        assert result["currently_present"] is False
+        assert result["last_seen"]["sha"] == "seen00000002"
+        assert result["disappeared_on"]["sha"] == "head00000001"
+
+    def test_fetch_failure_is_recorded_and_disappearance_is_derived(self):
+        commits = [
+            {"sha": "head00000001", "date": "2026-06-01T00:00:00Z", "message": "head"},
+            {"sha": "seen00000002", "date": "2026-05-01T00:00:00Z", "message": "seen"},
+            {"sha": "old000000003", "date": "2026-04-01T00:00:00Z", "message": "old"},
+        ]
+        csv_absent = "type,component_name,code,message\n"
+        csv_content = "type,component_name,code,message\nviolation,comp-a,hermetic_task.hermetic,msg\n"
+        with (
+            patch.object(mod, "_fetch_commits", return_value=commits),
+            patch.object(mod, "_fetch_csv_content", side_effect=[csv_absent, csv_content, None]),
+        ):
+            result = mod.trace_history(
+                "rhoai-3.4",
+                "hermetic_task.hermetic",
+                environment="prod",
+                csv_path_override="report.csv",
+            )
+
+        assert result["currently_present"] is False
+        assert result["disappeared_on"]["sha"] == "head00000001"
+        assert result["first_seen_in_history"]["sha"] == "seen00000002"
+        assert result["timeline"][-1]["fetch_failed"] is True
+
+    def test_truthy_empty_commit_iterable_reports_content_error(self):
+        class TruthyEmptyCommits:
+            def __bool__(self):
+                return True
+
+            def __len__(self):
+                return 1
+
+            def __getitem__(self, index):
+                return {"date": "2026-06-01T00:00:00Z"}
+
+            def __iter__(self):
+                return iter(())
+
+        with patch.object(mod, "_fetch_commits", return_value=TruthyEmptyCommits()):
+            result = mod.trace_history(
+                "rhoai-3.4",
+                "hermetic_task.hermetic",
+                environment="prod",
+                csv_path_override="report.csv",
+            )
+        assert result["error"] == "Could not fetch any commit content"
+
+
+def test_script_entrypoint_exits_with_trace_error(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "violation_history.py",
+            "--release",
+            "rhoai-3.5",
+            "--code",
+            "hermetic_task.hermetic",
+            "--environment",
+            "prod",
+        ],
+    )
+    with patch.object(mod.requests, "get", return_value=_mock_resp(200, json_data=[])):
+        try:
+            runpy.run_path(mod.__file__, run_name="__main__")
+        except SystemExit as exc_info:
+            assert exc_info.code == 1
+        else:
+            raise AssertionError("script entrypoint did not exit")

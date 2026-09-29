@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import check_script_coverage as gate
 
@@ -51,6 +53,37 @@ def test_discovery_ignores_historical_documents_and_reports_missing_literal_scri
     assert errors[0].expression == "scripts/missing.py"
 
 
+def test_discovery_rejects_unresolved_relative_import_and_dynamic_local_dispatch(tmp_path):
+    _write(tmp_path / "skills/conforma-demo/SKILL.md", "run scripts/entry.py\n")
+    _write(
+        tmp_path / "skills/conforma-demo/scripts/entry.py",
+        "from .missing import value\nimport subprocess\nsubprocess.run(['scripts/helper.py', script_path])\n",
+    )
+    _write(tmp_path / "scripts/helper.py", "VALUE = 1\n")
+
+    _targets, errors = gate.discover_targets(tmp_path)
+
+    messages = "\n".join(error.message for error in errors)
+    assert "local import could not be resolved" in messages
+    assert "dynamic local dispatch is not supported" in messages
+
+
+def test_discovery_rejects_repository_escaping_symlink(tmp_path):
+    outside = tmp_path.parent / "outside-script.py"
+    outside.write_text("VALUE = 1\n", encoding="utf-8")
+    link = tmp_path / "skills/conforma-demo/scripts/linked.py"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    _write(tmp_path / "skills/conforma-demo/SKILL.md", "run scripts/linked.py\n")
+
+    _targets, errors = gate.discover_targets(tmp_path)
+
+    assert any("escapes repository" in error.message for error in errors)
+
+
 def test_callable_records_exclude_docstrings_and_record_nested_callables(tmp_path):
     source = tmp_path / "skills/conforma-demo/scripts/example.py"
     _write(source, 'class Worker:\n    """Docs."""\n    @property\n    def value(self):\n        return 1\n\ndef outer():\n    def inner():\n        return 2\n    return inner()\n')
@@ -58,7 +91,7 @@ def test_callable_records_exclude_docstrings_and_record_nested_callables(tmp_pat
     records = gate.callable_records(source, tmp_path)
 
     assert [(record.qualified_name, record.kind) for record in records] == [
-        ("Worker.value", "method"),
+        ("Worker.value", "property"),
         ("outer", "function"),
         ("outer.inner", "function"),
     ]
@@ -98,6 +131,20 @@ def test_check_targets_applies_exact_threshold_without_rounding(tmp_path):
     assert result["status"] == "FAIL"
     result = gate.check_targets(_report("scripts/example.py", covered=99, statements=100, branches=0, covered_branches=0), ["scripts/example.py"], 99.0, tmp_path)[0]
     assert result["status"] == "PASS"
+
+
+def test_check_targets_requires_well_formed_callable_data_and_99_percent_callable_ratio(tmp_path):
+    _write(tmp_path / "tests/unit/test_example.py", "def test_example(): pass\n")
+    _write(tmp_path / "scripts/example.py", "def one():\n    return 1\n\ndef two():\n    return 2\n")
+    report = _report("scripts/example.py", branches=0, covered_branches=0)
+    report["files"]["scripts/example.py"]["executed_lines"] = [1, 2]
+    result = gate.check_targets(report, ["scripts/example.py"], 99.0, tmp_path)[0]
+    assert result["status"] == "FAIL"
+    assert result["callable_pct"] == 50.0
+
+    report["files"]["scripts/example.py"]["executed_lines"] = None
+    result = gate.check_targets(report, ["scripts/example.py"], 99.0, tmp_path)[0]
+    assert result["error"] == "callable_analysis_failed:executed_lines must be a list of integers"
 
 
 def test_format_report_is_deterministic():

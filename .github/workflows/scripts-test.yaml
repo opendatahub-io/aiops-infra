@@ -3,10 +3,10 @@ name: Scripts Tests
 on:
   push:
     branches: [main]
-    paths: ["scripts/**", "tests/unit/**", "tests/conftest.py", "pyproject.toml"]
+    paths: ["scripts/**", "tests/check_*.py", "tests/unit/**", "tests/conftest.py", "pyproject.toml", ".githooks/**", "CONTRIBUTING.md"]
   pull_request:
     branches: [main]
-    paths: ["scripts/**", "tests/unit/**", "tests/conftest.py", "pyproject.toml"]
+    paths: ["scripts/**", "tests/check_*.py", "tests/unit/**", "tests/conftest.py", "pyproject.toml", ".githooks/**", "CONTRIBUTING.md"]
 
 jobs:
   unit-tests:
@@ -20,6 +20,7 @@ jobs:
           python-version: "3.11"
       - run: pip install -e ".[dev]"
       - run: pytest tests/unit/ -k "_ops" --cov --cov-report=term-missing
+      - run: python3 tests/check_script_coverage.py --scope-prefix scripts/ --min 99
 
   integration-tests:
     runs-on: ubuntu-latest

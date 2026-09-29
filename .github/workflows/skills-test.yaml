@@ -3,10 +3,10 @@ name: Skills Tests
 on:
   push:
     branches: [main]
-    paths: ["skills/**/scripts/**", "tests/unit/**", "tests/conftest.py", "pyproject.toml"]
+    paths: ["skills/**/scripts/**", "tests/check_*.py", "tests/unit/**", "tests/conftest.py", "pyproject.toml", ".githooks/**", "CONTRIBUTING.md"]
   pull_request:
     branches: [main]
-    paths: ["skills/**/scripts/**", "tests/unit/**", "tests/conftest.py", "pyproject.toml"]
+    paths: ["skills/**/scripts/**", "tests/check_*.py", "tests/unit/**", "tests/conftest.py", "pyproject.toml", ".githooks/**", "CONTRIBUTING.md"]
 
 jobs:
   unit-tests:
@@ -20,3 +20,4 @@ jobs:
           python-version: "3.11"
       - run: pip install -e ".[dev]"
       - run: pytest tests/unit/ -k "conforma" --cov --cov-report=term-missing
+      - run: python3 tests/check_script_coverage.py --scope-prefix skills/ --min 99

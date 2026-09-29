@@ -316,3 +316,164 @@ class TestContextIntegration:
         with pytest.raises(SystemExit) as exc_info:
             violation_history.main()
         assert exc_info.value.code != 0
+
+
+def test_format_text_renders_component_and_current_components():
+    data = {
+        "release": "rhoai-3.4",
+        "code": "hermetic_task.hermetic",
+        "component_filter": "comp-a",
+        "csv_path": "report.csv",
+        "total_commits_checked": 1,
+        "history_range": {"oldest": "2026-06-01T00:00:00Z", "newest": "2026-06-01T00:00:00Z"},
+        "currently_present": True,
+        "current_status": {"count": 1, "components": ["comp-a"]},
+        "presence_summary": {"present_in": 1, "absent_in": 0, "total": 1},
+    }
+    text = violation_history.format_text(data)
+    assert "Component:  comp-a" in text
+    assert "    - comp-a" in text
+
+
+def test_format_text_handles_current_status_without_components():
+    data = {
+        "release": "rhoai-3.4",
+        "code": "hermetic_task.hermetic",
+        "component_filter": None,
+        "csv_path": "report.csv",
+        "total_commits_checked": 1,
+        "history_range": {"oldest": "2026-06-01T00:00:00Z", "newest": "2026-06-01T00:00:00Z"},
+        "currently_present": True,
+        "current_status": {"count": 1, "components": []},
+        "presence_summary": {"present_in": 1, "absent_in": 0, "total": 1},
+    }
+    assert "CURRENTLY PRESENT" in violation_history.format_text(data)
+
+
+def test_format_text_reports_missing_last_seen():
+    data = {
+        "release": "rhoai-3.4",
+        "code": "hermetic_task.hermetic",
+        "component_filter": None,
+        "csv_path": "report.csv",
+        "total_commits_checked": 1,
+        "history_range": {"oldest": "2026-06-01T00:00:00Z", "newest": "2026-06-01T00:00:00Z"},
+        "currently_present": False,
+        "presence_summary": {"present_in": 0, "absent_in": 1, "total": 1},
+    }
+    assert "Last seen:  NEVER in checked history" in violation_history.format_text(data)
+
+
+def test_main_rejects_non_positive_max_commits(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "violation_history.py",
+            "--release",
+            "rhoai-3.5",
+            "--code",
+            "hermetic_task.hermetic",
+            "--environment",
+            "prod",
+            "--max-commits",
+            "0",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        violation_history.main()
+    assert exc_info.value.code == 2
+
+
+def test_main_text_format_returns_success(monkeypatch, capsys):
+    data = {"release": "rhoai-3.5", "code": "hermetic_task.hermetic", "currently_present": False}
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "violation_history.py",
+            "--release",
+            "rhoai-3.5",
+            "--code",
+            "hermetic_task.hermetic",
+            "--environment",
+            "prod",
+            "--format",
+            "text",
+            "--max-commits",
+            "1",
+        ],
+    )
+    with patch.object(violation_history, "trace_history", return_value=data), patch.object(
+        violation_history, "format_text", return_value="text"
+    ):
+        assert violation_history.main() == 0
+    assert capsys.readouterr().out.strip() == "text"
+
+
+def test_main_rejects_missing_code_from_context(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr("sys.argv", ["violation_history.py", "--release", "rhoai-3.5", "--environment", "prod"])
+    with (
+        patch.object(violation_history.conforma_context_ops, "discover_run_dir", return_value="run-dir"),
+        patch.object(violation_history.conforma_context_ops, "get", return_value=None),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            violation_history.main()
+    assert exc_info.value.code == 2
+
+
+def test_main_keeps_cli_release_and_code_when_context_supplies_environment(monkeypatch):
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "violation_history.py",
+            "--release",
+            "rhoai-3.5",
+            "--code",
+            "hermetic_task.hermetic",
+            "--format",
+            "json",
+        ],
+    )
+    with (
+        patch.object(violation_history.conforma_context_ops, "discover_run_dir", return_value="run-dir"),
+        patch.object(violation_history.conforma_context_ops, "get", return_value="stage"),
+        patch.object(violation_history, "trace_history", return_value={"ok": True}) as mock_trace,
+    ):
+        assert violation_history.main() == 0
+    assert mock_trace.call_args.kwargs["environment"] == "stage"
+
+
+def test_main_uses_context_user_query_and_default_environment(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["violation_history.py", "--format", "json"])
+    with (
+        patch.object(violation_history.conforma_context_ops, "discover_run_dir", return_value="run-dir"),
+        patch.object(
+            violation_history.conforma_context_ops,
+            "get",
+            side_effect=[None, "release-from-query", "code-from-context", None],
+        ),
+        patch.object(violation_history, "trace_history", return_value={"ok": True}) as mock_trace,
+    ):
+        assert violation_history.main() == 0
+    assert mock_trace.call_args.kwargs == {
+        "release": "release-from-query",
+        "code": "code-from-context",
+        "component": None,
+        "max_commits": 100,
+        "csv_path_override": None,
+        "until_found": False,
+        "environment": "prod",
+    }
+
+
+def test_main_context_lookup_errors_fall_back_to_parser(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr("sys.argv", ["violation_history.py", "--format", "json"])
+    with patch.object(violation_history.conforma_context_ops, "discover_run_dir", side_effect=FileNotFoundError):
+        with pytest.raises(SystemExit) as exc_info:
+            violation_history.main()
+    assert exc_info.value.code == 2

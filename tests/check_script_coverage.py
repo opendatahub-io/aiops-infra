@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = REPO_ROOT / "tests" / "unit"
 DEFAULT_MIN_PCT = 99.0
 LIVE_DOC_NAMES = {"SKILL.md", "README.md"}
+LOCAL_PATH_RE = re.compile(r"(?<![\w./-])((?:scripts|skills)/[^\s`'\"(),;]+\.py)")
+LOCAL_MODULE_RE = re.compile(r"\b(?:python3?|python)\s+-m\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,17 @@ def _relative(path: Path, root: Path = REPO_ROOT) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
 
 
+def _resolve_repository_path(path: Path, repo_root: Path) -> Path:
+    """Resolve a local path and reject paths or symlinks escaping the repository."""
+    resolved_root = repo_root.resolve()
+    resolved = path.resolve(strict=False)
+    try:
+        resolved.relative_to(resolved_root)
+    except ValueError as error:
+        raise ValueError("local path escapes repository") from error
+    return resolved
+
+
 def _skill_dirs(repo_root: Path) -> list[Path]:
     return sorted(p for p in repo_root.glob("skills/conforma*") if p.is_dir() and not p.is_symlink())
 
@@ -61,7 +75,7 @@ def _live_documents(repo_root: Path) -> Iterable[Path]:
     for skill in _skill_dirs(repo_root):
         for path in skill.rglob("*.md"):
             parts = path.relative_to(skill).parts
-            if any(part in {"todo", "done"} for part in parts):
+            if any(part in {"todo", "done", "plans", "history", "historical"} for part in parts):
                 continue
             if path.name in LIVE_DOC_NAMES or "workflows" in parts or "references" in parts:
                 yield path
@@ -94,7 +108,7 @@ def _literal_script_paths(tree: ast.AST, source: Path, repo_root: Path) -> list[
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             value = node.value.replace("\\", "/")
             if value.startswith(("scripts/", "skills/")) and value.endswith(".py"):
-                found.append(((repo_root / value).resolve(), getattr(node, "lineno", 0), value))
+                found.append((repo_root / value, getattr(node, "lineno", 0), value))
     return found
 
 
@@ -104,6 +118,40 @@ def _resolve_import(module: str, index: dict[str, list[Path]]) -> list[Path]:
         return candidates
     candidates = index.get(module.rsplit(".", 1)[-1], [])
     return candidates if len(candidates) == 1 else []
+
+
+def _call_name(node: ast.Call) -> str:
+    try:
+        return ast.unparse(node.func)
+    except AttributeError:
+        return ""
+
+
+def _dynamic_dispatch_errors(tree: ast.AST, source: Path, repo_root: Path) -> list[DiscoveryError]:
+    errors: list[DiscoveryError] = []
+
+    def _contains_dynamic_value(node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant):
+            return False
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return any(_contains_dynamic_value(element) for element in node.elts)
+        return True
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node)
+        if name in {"exec", "eval", "runpy.run_path"}:
+            if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
+                errors.append(DiscoveryError(_relative(source, repo_root), getattr(node, "lineno", 0), name, "dynamic local dispatch is not supported"))
+                continue
+        if name in {"subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output", "os.system"}:
+            constants = [child.value for child in ast.walk(node) if isinstance(child, ast.Constant) and isinstance(child.value, str)]
+            has_local_literal = any(value.replace("\\", "/").startswith(("scripts/", "skills/")) for value in constants)
+            has_dynamic_argument = bool(node.args) and _contains_dynamic_value(node.args[0])
+            if has_local_literal and has_dynamic_argument:
+                errors.append(DiscoveryError(_relative(source, repo_root), getattr(node, "lineno", 0), name, "dynamic local dispatch is not supported"))
+    return errors
 
 
 def _python_dependencies(source: Path, repo_root: Path, index: dict[str, list[Path]]) -> tuple[list[Path], list[DiscoveryError]]:
@@ -116,6 +164,7 @@ def _python_dependencies(source: Path, repo_root: Path, index: dict[str, list[Pa
     package_parts = list(source.relative_to(repo_root).with_suffix("").parts)
     if package_parts[-1] == "__init__":
         package_parts.pop()
+    errors.extend(_dynamic_dispatch_errors(tree, source, repo_root))
     for node in ast.walk(tree):
         modules: list[str] = []
         if isinstance(node, ast.Import):
@@ -127,10 +176,24 @@ def _python_dependencies(source: Path, repo_root: Path, index: dict[str, list[Pa
             else:
                 modules.append(node.module)
         for module in modules:
-            dependencies.extend(_resolve_import(module.lstrip("."), index))
+            normalized_module = module.lstrip(".")
+            local_candidate = source.parent / (normalized_module.replace(".", "/") + ".py")
+            if local_candidate.is_file():
+                dependencies.append(local_candidate)
+                continue
+            resolved = _resolve_import(normalized_module, index)
+            dependencies.extend(resolved)
+            is_relative = isinstance(node, ast.ImportFrom) and node.level > 0
+            if not resolved and (is_relative or normalized_module.startswith(("scripts.", "skills."))):
+                errors.append(DiscoveryError(_relative(source, repo_root), getattr(node, "lineno", 0), normalized_module, "local import could not be resolved"))
     for candidate, line, expression in _literal_script_paths(tree, source, repo_root):
-        if candidate.is_file():
-            dependencies.append(candidate)
+        try:
+            resolved = _resolve_repository_path(candidate, repo_root)
+        except ValueError as error:
+            errors.append(DiscoveryError(_relative(source, repo_root), line, expression, str(error)))
+            continue
+        if resolved.is_file():
+            dependencies.append(resolved)
         else:
             errors.append(DiscoveryError(_relative(source, repo_root), line, expression, "local script does not exist"))
     return dependencies, errors
@@ -149,16 +212,33 @@ def discover_targets(repo_root: Path = REPO_ROOT) -> tuple[list[Path], list[Disc
             errors.append(DiscoveryError(_relative(document, repo_root), 0, "<document>", str(error)))
             continue
         for line_number, line in enumerate(text.splitlines(), 1):
-            words = line.replace("\\", "/").split()
-            for word in words:
-                if word.startswith(("scripts/", "skills/")) and word.endswith(".py"):
-                    candidate = (repo_root / word.strip("`'\"(),")).resolve()
-                    if candidate.is_file():
-                        if candidate not in targets:
-                            targets.add(candidate)
-                            pending.append(candidate)
-                    else:
-                        errors.append(DiscoveryError(_relative(document, repo_root), line_number, word, "local script does not exist"))
+            for match in LOCAL_PATH_RE.finditer(line.replace("\\", "/")):
+                expression = match.group(1)
+                try:
+                    candidate_roots = [document.parent, repo_root] if expression.startswith("scripts/") else [repo_root]
+                    candidate = next(
+                        (
+                            _resolve_repository_path(candidate_root / expression, repo_root)
+                            for candidate_root in candidate_roots
+                            if (candidate_root / expression).exists()
+                        ),
+                        _resolve_repository_path(candidate_roots[0] / expression, repo_root),
+                    )
+                except ValueError as error:
+                    errors.append(DiscoveryError(_relative(document, repo_root), line_number, expression, str(error)))
+                    continue
+                if candidate.is_file():
+                    if candidate not in targets:
+                        targets.add(candidate)
+                        pending.append(candidate)
+                else:
+                    errors.append(DiscoveryError(_relative(document, repo_root), line_number, expression, "local script does not exist"))
+            for match in LOCAL_MODULE_RE.finditer(line):
+                module = match.group(1)
+                for candidate in _resolve_import(module, index):
+                    if candidate not in targets:
+                        targets.add(candidate)
+                        pending.append(candidate)
     while pending:
         source = pending.pop(0)
         dependencies, source_errors = _python_dependencies(source, repo_root, index)
@@ -187,6 +267,15 @@ def _node_lines(node: ast.AST) -> set[int]:
     return {child.lineno for child in ast.walk(node) if hasattr(child, "lineno")}
 
 
+def _meaningful_body_lines(body: list[ast.stmt]) -> tuple[int, ...]:
+    lines: set[int] = set()
+    for statement in body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        lines.update(_node_lines(statement))
+    return tuple(sorted(lines))
+
+
 def callable_records(source: Path, repo_root: Path = REPO_ROOT) -> list[CallableRecord]:
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     records: list[CallableRecord] = []
@@ -196,11 +285,16 @@ def callable_records(source: Path, repo_root: Path = REPO_ROOT) -> list[Callable
             body = list(node.body)
             if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) and isinstance(body[0].value.value, str):
                 body = body[1:]
-            body_lines = tuple(sorted({line for child in body for line in _node_lines(child)}))
+            body_lines = _meaningful_body_lines(body)
             exclusion = None
             if not body_lines or all(isinstance(child, ast.Pass) or (isinstance(child, ast.Expr) and isinstance(getattr(child, "value", None), ast.Constant) and child.value.value is Ellipsis) for child in body):
                 exclusion = "structurally_empty_or_stub"
-            kind = "async_function" if isinstance(node, ast.AsyncFunctionDef) else ("method" if in_class else "function")
+            is_property = any(isinstance(decorator, ast.Name) and decorator.id == "property" for decorator in node.decorator_list)
+            is_generator = any(isinstance(child, (ast.Yield, ast.YieldFrom)) for child in ast.walk(node))
+            if in_class:
+                kind = "property" if is_property else ("generator_method" if is_generator else "async_method" if isinstance(node, ast.AsyncFunctionDef) else "method")
+            else:
+                kind = "generator" if is_generator else "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function"
             records.append(CallableRecord(_relative(source, repo_root), ".".join(scope + [node.name]), kind, node.lineno, body_lines, exclusion))
             for child in node.body:
                 visit(child, scope + [node.name], False)
@@ -255,6 +349,8 @@ def check_targets(report: dict, targets: list[str], minimum: float, repo_root: P
             statements = int(summary["num_statements"])
             covered_branches = int(summary["covered_branches"])
             branches = int(summary["num_branches"])
+            if min(covered, statements, covered_branches, branches) < 0 or covered > statements or covered_branches > branches:
+                raise ValueError("coverage counts are outside valid bounds")
         except (KeyError, TypeError, ValueError) as error:
             result["error"] = f"malformed_summary:{error}"
             results.append(result)
@@ -264,14 +360,20 @@ def check_targets(report: dict, targets: list[str], minimum: float, repo_root: P
         source = repo_root / target
         try:
             records = callable_records(source, repo_root)
-            executed_lines = set(entry.get("executed_lines", []))
-            uncovered_callables = [record.qualified_name for record in records if record.exclusion_reason is None and not executed_lines.intersection(record.body_lines)]
-        except (OSError, SyntaxError) as error:
+            executed_lines_value = entry.get("executed_lines")
+            if not isinstance(executed_lines_value, list) or not all(isinstance(line, int) for line in executed_lines_value):
+                raise ValueError("executed_lines must be a list of integers")
+            executed_lines = set(executed_lines_value)
+            checkable = [record for record in records if record.exclusion_reason is None]
+            covered_callables = [record for record in checkable if executed_lines.intersection(record.body_lines)]
+            callable_pct = _ratio(len(covered_callables), len(checkable))
+            uncovered_callables = [record for record in checkable if record not in covered_callables]
+        except (OSError, SyntaxError, ValueError) as error:
             result["error"] = f"callable_analysis_failed:{error}"
             results.append(result)
             continue
-        callable_ok = not uncovered_callables
-        result.update({"line_pct": _ratio(covered, statements), "branch_pct": _ratio(covered_branches, branches), "branch_status": "not_applicable" if branches == 0 else "measured", "callable_status": "PASS" if callable_ok else "FAIL", "uncovered_callables": uncovered_callables, "status": "PASS" if line_ok and branch_ok and callable_ok else "FAIL"})
+        callable_ok = _passes_ratio(len(checkable) - len(uncovered_callables), len(checkable), minimum)
+        result.update({"line_pct": _ratio(covered, statements), "branch_pct": _ratio(covered_branches, branches), "branch_status": "not_applicable" if branches == 0 else "measured", "callable_pct": callable_pct, "callable_status": "PASS" if callable_ok else "FAIL", "uncovered_callables": [record.qualified_name for record in uncovered_callables], "status": "PASS" if line_ok and branch_ok and callable_ok else "FAIL"})
         results.append(result)
     return results
 

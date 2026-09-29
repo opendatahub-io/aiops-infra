@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import sys
+import runpy
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests as requests_lib
 import yaml
 
@@ -133,6 +137,29 @@ class TestAuthHeadersForUrl:
             headers = mod._auth_headers_for_url("https://github.com/org/repo")
         assert headers == {}
 
+    def test_redhat_url_without_gitlab_token_returns_empty(self):
+        with patch.object(mod, "_get_gitlab_token", return_value=""):
+            headers = mod._auth_headers_for_url("https://console.redhat.com/page")
+        assert headers == {}
+
+
+class TestGitlabTokenDiscovery:
+    def test_uses_environment_token(self, monkeypatch):
+        monkeypatch.setenv("GITLAB_TOKEN", "  env-token  ")
+        assert mod._get_gitlab_token() == "env-token"
+
+    def test_discovers_token_from_gitlab_ops(self, monkeypatch):
+        monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+        fake_gitlab_ops = SimpleNamespace(discover_token=lambda: "discovered-token")
+        with patch.dict(sys.modules, {"gitlab_ops": fake_gitlab_ops}):
+            assert mod._get_gitlab_token() == "discovered-token"
+
+    def test_returns_empty_when_discovery_fails(self, monkeypatch):
+        monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+        fake_gitlab_ops = SimpleNamespace(discover_token=MagicMock(side_effect=RuntimeError("unavailable")))
+        with patch.dict(sys.modules, {"gitlab_ops": fake_gitlab_ops}):
+            assert mod._get_gitlab_token() == ""
+
 
 # ---------------------------------------------------------------------------
 # Single link check tests
@@ -176,6 +203,22 @@ class TestCheckSingleLink:
         assert result.ok is False
         assert result.reason == "Timeout"
 
+    def test_request_exception_is_reported(self):
+        with patch.object(mod.requests, "head", side_effect=requests_lib.RequestException("bad request")):
+            result = mod._check_single_link("https://example.com/error")
+        assert result.ok is False
+        assert result.reason == "bad request"
+
+    def test_all_request_methods_failed_after_head_405(self):
+        response = MagicMock(status_code=405)
+        with (
+            patch.object(mod.requests, "head", return_value=response),
+            patch.object(mod.requests, "get", new=mod.requests.head),
+        ):
+            result = mod._check_single_link("https://example.com/method")
+        assert result.ok is False
+        assert result.reason == "All request methods failed"
+
 
 # ---------------------------------------------------------------------------
 # Full guide validation tests
@@ -215,6 +258,14 @@ class TestValidateGuideLinks:
         report = mod.validate_guide_links("Just text, no links.")
         assert report["all_ok"] is True
         assert report["total"] == 0
+
+    def test_ignores_non_http_non_anchor_urls_and_accepts_existing_heading(self):
+        content = "## Summary\n\n[local](./guide.md) [summary](#summary)"
+        report = mod.validate_guide_links(content)
+        assert report["all_ok"] is True
+        assert report["total"] == 2
+        assert report["external_checked"] == 0
+        assert report["anchor_checked"] == 1
 
     def test_mixed_broken_and_valid(self):
         content = (
@@ -341,3 +392,135 @@ class TestContextIntegration:
         assert rc == 1
         captured = capsys.readouterr()
         assert "required" in captured.out.lower()
+
+    def test_latest_uses_explicit_work_dir_and_reports_missing_guide(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--latest", "--work-dir", str(tmp_path)])
+
+        rc = mod.main()
+
+        assert rc == 0
+        assert "No resolution guide found" in capsys.readouterr().out
+
+    def test_latest_validates_the_latest_guide_from_explicit_work_dir(self, tmp_path, monkeypatch):
+        work_dir = tmp_path / "work"
+        run_dir = work_dir / "run"
+        run_dir.mkdir(parents=True)
+        (run_dir / "conforma-resolution-guide.md").write_text("# Guide\n", encoding="utf-8")
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--latest", "--work-dir", str(work_dir)])
+
+        assert mod.main() == 0
+
+    def test_latest_uses_found_guide_file(self, tmp_path, monkeypatch):
+        guide = tmp_path / "latest-guide.md"
+        guide.write_text("# Latest\n\nNo links here.", encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--latest", "--work-dir", str(tmp_path)])
+        with patch.object(mod, "find_latest_guide", return_value=str(guide)):
+            assert mod.main() == 0
+
+    def test_latest_uses_context_work_dir(self, tmp_path, monkeypatch):
+        run_dir, work_dir = self._setup_run_with_guide(tmp_path)
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--latest"])
+
+        with patch.object(mod.requests, "head", return_value=MagicMock(status_code=200)):
+            rc = mod.main()
+
+        assert rc == 0
+
+    def test_latest_without_context_uses_default_work_dir(self, monkeypatch, capsys):
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--latest"])
+        with (
+            patch.object(mod.conforma_context_ops, "discover_run_dir", side_effect=FileNotFoundError),
+            patch.object(mod, "find_latest_guide", return_value=None) as find_latest,
+        ):
+            rc = mod.main()
+
+        assert rc == 0
+        find_latest.assert_called_once()
+        assert "No resolution guide found" in capsys.readouterr().out
+
+    def test_missing_explicit_guide_file_returns_error(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        missing = tmp_path / "missing-guide.md"
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--guide-file", str(missing)])
+
+        rc = mod.main()
+
+        assert rc == 1
+        assert "Guide file not found" in capsys.readouterr().out
+
+    def test_run_dir_with_missing_context_guide_returns_error(self, tmp_path, monkeypatch, capsys):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        (run_dir / "context.yaml").write_text("application: {}\n", encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--run-dir", str(run_dir)])
+
+        rc = mod.main()
+
+        assert rc == 1
+        assert "No guide_file in context" in capsys.readouterr().out
+
+    def test_context_guide_path_is_used_when_canonical_file_is_absent(self, tmp_path, monkeypatch):
+        run_dir, _ = self._setup_run_with_guide(tmp_path)
+        canonical = run_dir / "conforma-resolution-guide.md"
+        canonical.unlink()
+        alternate = run_dir / "alternate-guide.md"
+        alternate.write_text("# Alternate\n\nNo links here.", encoding="utf-8")
+        context = {"steps": {"resolution_guide": {"guide_file": alternate.name}}}
+
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--run-dir", str(run_dir)])
+        with (
+            patch.object(mod.conforma_context_ops, "load", return_value=context),
+            patch.object(mod.conforma_context_ops, "get", return_value=alternate.name),
+        ):
+            assert mod.main() == 0
+
+    def test_run_dir_without_context_returns_error(self, tmp_path, monkeypatch, capsys):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py"])
+        with (
+            patch.object(mod.conforma_context_ops, "discover_run_dir", return_value=run_dir),
+            patch.object(mod.conforma_context_ops, "load", side_effect=FileNotFoundError),
+        ):
+            rc = mod.main()
+
+        assert rc == 1
+        assert "no context available" in capsys.readouterr().out.lower()
+
+    def test_explicit_missing_run_dir_propagates_context_error(self, tmp_path, monkeypatch):
+        missing = tmp_path / "missing-run"
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--run-dir", str(missing)])
+
+        with patch.object(mod.conforma_context_ops, "discover_run_dir", side_effect=FileNotFoundError):
+            try:
+                mod.main()
+            except FileNotFoundError:
+                pass
+            else:
+                raise AssertionError("main() should propagate an explicit run-directory error")
+
+    def test_broken_guide_reports_details_to_stderr(self, tmp_path, monkeypatch, capsys):
+        guide = tmp_path / "broken-guide.md"
+        guide.write_text("[missing](#not-there)\n", encoding="utf-8")
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--guide-file", str(guide)])
+
+        rc = mod.main()
+        captured = capsys.readouterr()
+
+        assert rc == 1
+        assert "Broken links (1)" in captured.err
+        assert "#not-there" in captured.err
+
+    def test_module_entry_point_exits_with_main_result(self, tmp_path, monkeypatch):
+        guide = tmp_path / "guide.md"
+        guide.write_text("# Guide\n\nNo links here.", encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["validate_guide_links.py", "--guide-file", str(guide)])
+
+        with pytest.raises(SystemExit) as error:
+            runpy.run_path(str(mod.__file__), run_name="__main__")
+
+        assert error.value.code == 0

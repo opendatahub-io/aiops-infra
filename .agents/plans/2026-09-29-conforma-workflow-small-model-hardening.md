@@ -63,11 +63,22 @@ flowchart LR
 | [Phase 1.3 — Validate Phase 1](#phase-13--validate-phase-1) | Complete with pre-existing suite findings |
 | [Phase 1.4 — Reconcile existing worktree scope](#phase-14--reconcile-existing-worktree-scope) | Complete |
 | [Phase 2.1 — Review the completed change](#phase-21--review-the-completed-change) | Complete with amendments |
-| [Phase 3.1 — Finalize the context-only result contract](#phase-31--finalize-the-context-only-result-contract) | Complete |
-| [Phase 3.2 — Rename and extend the deterministic presenter](#phase-32--rename-and-extend-the-deterministic-presenter) | Complete |
-| [Phase 3.3 — Update workflow instructions and presentation references](#phase-33--update-workflow-instructions-and-presentation-references) | Complete |
-| [Phase 3.4 — Deterministic reference check and phased validation](#phase-34--deterministic-reference-check-and-phased-validation) | Complete with known unrelated suite failure |
-| [Phase 3.5 — Independent fresh-context implementation review](#phase-35--independent-fresh-context-plan-review) | Complete with Important findings addressed |
+| [Phase 3.1 — Finalize the context-only result contract](#phase-31--finalize-the-context-only-result-contract) | Implemented; final plan validation pending |
+| [Phase 3.2 — Rename and extend the deterministic presenter](#phase-32--rename-and-extend-the-deterministic-presenter) | Implemented; marker integration gap remains |
+| [Phase 3.3 — Update workflow instructions and presentation references](#phase-33--update-workflow-instructions-and-presentation-references) | Implemented; final plan validation pending |
+| [Phase 3.4 — Deterministic reference check and phased validation](#phase-34--deterministic-reference-check-and-phased-validation) | Historical validation; Phase 4 required |
+| [Phase 3.5 — Independent fresh-context implementation review](#phase-35--independent-fresh-context-plan-review) | Historical review complete; plan blocked by Phase 4 |
+| [Phase 4.1 — Close marker-contract gaps](#phase-41--close-marker-contract-gaps) | Pending; required before this plan is complete |
+
+## Review Status
+
+Phases 1–3 record historical implementation work. This plan is not complete:
+the renderer can still emit `latest-build-missing-violations` without the
+presentation validator accepting it, and the marker inventory is duplicated
+across the ledger, renderer, and presenter. Phase 4 is the remaining feature
+work. The separate script-coverage plan owns the repository-wide 99% gate;
+any Python source changed here must pass that plan's dynamic per-script line,
+branch, and callable requirements before this plan can be closed.
 
 ## Global Constraints
 
@@ -129,7 +140,7 @@ flowchart LR
 - [x] Add a test that verifies the failure contract requires stopping and reporting exact command/error details instead of manual fallback.
 - [x] Keep assertions focused on stable contract phrases and ordering anchors, not line numbers or incidental prose formatting.
 
-**Definition of Done:** The new and modified tests cover every new contract branch, pass against the intended documents, and fail if a future edit removes or reverses the required safety rules.
+**Definition of Done:** The new and modified tests cover every new contract branch, pass against the intended documents, and fail if a future edit removes or reverses the required safety rules. Any modified Python code also passes the dynamic 99% line, branch, and callable gate from the coverage plan.
 
 ### Phase 1.3 — Validate Phase 1
 
@@ -149,7 +160,7 @@ flowchart LR
 - [x] Inspect the diff and confirm the additional existing worktree changes were explicitly requested and documented.
 - [x] Commit the completed Phase 1 changes with a focused message.
 
-**Definition of Done:** Focused tests, applicable coverage checks, and the relevant Conforma unit suite pass; the final diff contains the planned hardening plus the explicitly requested existing worktree changes; Phase 1 is committed.
+**Definition of Done:** Focused tests, applicable coverage checks, and the relevant Conforma unit suite pass; any modified Python code meets the dynamic 99% line, branch, and callable gate; the final diff contains the planned hardening plus the explicitly requested existing worktree changes; Phase 1 is committed.
 
 ### Phase 1.4 — Reconcile existing worktree scope
 
@@ -187,7 +198,7 @@ flowchart LR
 - [x] Re-run the focused tests after the review fixes.
 - [x] Report that the reviewer found no Critical findings; the review's Important findings were addressed in the amended commit.
 
-**Definition of Done:** The independent review found no Critical issue, all Important findings were addressed, focused coverage tests passed (`142 passed`), and the review fixes are committed.
+**Definition of Done:** The independent review found no Critical issue, all Important findings were addressed, focused coverage tests passed (`142 passed`), any modified Python code meets the dynamic 99% line, branch, and callable gate, and the review fixes are committed.
 
 ## Phase 3: Centralized Context Confirmation Presentation
 
@@ -261,7 +272,7 @@ The question block is omitted for `not_found` and `error`. The status marker is 
 - [x] Persist the resolver result under `steps.resolve.result` using the existing `conforma_context_ops.put()` atomic context update API; do not modify `scripts/conforma_context_ops.py`, add a JSON result file, or embed the result in the operational `resolve` section.
 - [x] Update tests that previously asserted display fields were excluded from `context.yaml`; they now assert complete `steps.resolve.result` persistence for success and failure paths.
 
-**Definition of Done:** Every resolver status used by the workflow is persisted in `context.yaml`, the resolver does not emit presentation markers or relay instructions, downstream `resolve` data remains compatible, and focused resolver tests cover the new context contract.
+**Definition of Done:** Every resolver status used by the workflow is persisted in `context.yaml`, the resolver does not emit presentation markers or relay instructions, downstream `resolve` data remains compatible, focused resolver tests cover the new context contract, and the modified resolver script passes the coverage plan's 99% line/branch/callable gate.
 
 ### Phase 3.2 — Rename and extend the deterministic presenter
 
@@ -287,7 +298,7 @@ The question block is omitted for `not_found` and `error`. The status marker is 
 - [x] Add command-line help coverage proving both explicit modes are discoverable.
 - [x] Remove the old script name completely; do not add a compatibility wrapper.
 
-**Definition of Done:** One generic presenter owns all presentation markers and relay-envelope instructions, both modes have unit coverage, invalid context cannot produce partial marked output, and no implementation code or test imports the old script name.
+**Definition of Done:** One generic presenter owns all presentation markers and relay-envelope instructions, both modes have unit coverage, invalid context cannot produce partial marked output, no implementation code or test imports the old script name, and the modified presenter passes the coverage plan's 99% line/branch/callable gate.
 
 ### Phase 3.3 — Update workflow instructions and presentation references
 
@@ -312,7 +323,7 @@ The question block is omitted for `not_found` and `error`. The status marker is 
 - [x] Keep prerequisite presentation unchanged because prerequisite mode is explicitly out of scope.
 - [x] Update generic output-presentation rules so marker ownership belongs to the presenter script and source scripts provide structured data only.
 
-**Definition of Done:** All workflow and reference documents use the new presenter command, the context confirmation and report presentation contracts are explicit and non-conflicting, and no stale old-script reference remains.
+**Definition of Done:** All workflow and reference documents use the new presenter command, the context confirmation and report presentation contracts are explicit and non-conflicting, no stale old-script reference remains, and any modified Python script passes the coverage plan's 99% line/branch/callable gate.
 
 ### Phase 3.4 — Deterministic reference check and phased validation
 
@@ -335,7 +346,7 @@ The question block is omitted for `not_found` and `error`. The status marker is 
 - [x] Run `git diff --check`, Ruff on changed Python files, and the full unit suite; record the known unrelated full-suite failure in the handover.
 - [x] Update this plan’s phase checklist and handover with commands, test results, reviewer feedback, and remaining decisions.
 
-**Definition of Done:** The old presenter reference has zero active matches, the new presenter contract is fully tested, before/after reference-check evidence is recorded, and the phase handover allows a fresh model to continue without chat history.
+**Definition of Done:** The old presenter reference has zero active matches, the new presenter contract is fully tested, before/after reference-check evidence is recorded, any modified Python script passes the coverage plan's 99% line/branch/callable gate, and the phase handover allows a fresh model to continue without chat history.
 
 ### Phase 3.5 — Independent fresh-context plan review
 
@@ -357,6 +368,67 @@ The question block is omitted for `not_found` and `error`. The status marker is 
 - [x] Initial plan review found two Critical and eight Important gaps; all were resolved before implementation.
 
 **Definition of Done:** The reviewed plan had no unresolved Critical or Important findings, the user explicitly approved the reviewed plan, and implementation started only after that approval.
+
+## Phase 4: Marker Contract and End-to-End Presentation Validation
+
+This phase is added by the review of the implemented workflow. It addresses a
+real remaining failure mode: the renderer and presenter can disagree about the
+set of valid section markers.
+
+### Phase 4.1 — Close marker-contract gaps
+
+**Files:**
+
+- Modify: `skills/conforma-analyze/scripts/violation_section_ledger.py`
+- Modify: `skills/conforma-analyze/scripts/guide_renderers.py`
+- Modify: `skills/conforma-analyze/scripts/present_conforma_output.py`
+- Modify: `tests/unit/test_conforma_analyze_present_conforma_output.py`
+- Modify or create: the derived renderer and ledger owner tests
+
+**Interfaces:**
+
+- Consumes: the existing section-ledger identifiers, renderer output, and
+  `present_todo()` validation contract.
+- Produces: one authoritative marker inventory and a validation path that
+  accepts every section the renderer is allowed to emit while rejecting
+  unknown or structurally invalid sections.
+
+- [ ] Make `violation_section_ledger.py` the authoritative marker source. It
+  must export the supported section identifiers plus structural rules stating
+  each section's expected TODO/DONE kind and whether a Markdown table is
+  required. The presenter must import those rules rather than maintain a
+  second inventory.
+- [ ] Keep `latest-build-missing-violations` as a supported section because
+  the ledger and renderer already emit it; add it to the shared contract with
+  its actual expected kind and table requirement.
+- [ ] Add an end-to-end unit test that builds a representative guide containing
+  policy-changed and latest-build-missing sections, renders it, and validates
+  the generated TODO/DONE content through `present_todo()`.
+- [ ] Add negative tests for an unknown marker, a missing required table, and a
+  prose-only marker incorrectly containing a table.
+- [ ] Run focused marker, renderer, and presenter tests after each change.
+- [ ] Run the dynamic coverage gate for every modified script; each must meet
+  99% line coverage, 99% branch coverage where applicable, and executed
+  meaningful callable bodies.
+
+**Definition of Done:** The renderer-to-presenter integration test passes, the
+ledger is the sole authoritative marker contract, all marker validation
+failures are deterministic, focused tests pass, and every modified Python
+script passes the coverage plan's 99% line/branch/callable gate.
+
+### Phase 4.2 — Validate and hand over
+
+- [ ] Run the focused marker and workflow tests, the relevant full Conforma
+  unit-test subset, and the dynamic coverage gate.
+- [ ] Run Ruff and `git diff --check`.
+- [ ] Dispatch an independent fresh-context reviewer with no implementation
+  authority; resolve every Critical or Important finding.
+- [ ] Add a Phase 4 Handover recording files, commands, exact test results,
+  coverage results, reviewer findings, and the next action.
+
+**Definition of Done:** Phase 4 has reproducible test and coverage evidence,
+an independent review with no unresolved Critical or Important findings, and a
+handover sufficient for a fresh worker to continue or close the plan.
 
 ## Handover
 
@@ -388,3 +460,24 @@ After each phase, update this plan’s checklist and add a concise handover note
 - **Implementation reviews:** Reviewer `Dirac` found no Critical issues. Important findings covered result-first persistence, empty and terminal status question handling, stricter presenter schemas, contradictory release auto-continue wording, command sequencing, and stale handover. Reviewer `Wegener` then found one remaining Important contradiction in the auto-continue section and two Minor schema/help gaps. Reviewer `Raman` found four remaining Important issues involving optional Slack wording, empty-list routing, stale empty-list questions, and `--output-dir` help. Reviewer `Hubble` found two remaining Important contradictions involving the optional Slack requirement and a combined resolver/list-presenter command block. All were addressed: required checks are distinguished from optional Slack, persistence writes the result before operational fields, empty lists and terminal statuses emit no question, schema checks cover metadata and item shapes including unhashable statuses and stale empty-list questions, optional Slack follows its emitted question, empty lists stop, and every dependent command is in its own tool call.
 - **Validation:** Final focused resolver, context, presenter, reference, workflow, wrapper, guide, and workflow-determinism tests pass (`517 passed`); Ruff and `git diff --check` pass. The full unit suite reports `2928 passed, 5 skipped, 1 failed` because of three pre-existing broken path references unrelated to this change.
 - **Remaining:** The working tree cannot create `.git/index.lock` in this managed session, so no commit was created. The unrelated path-reference failure remains outside this change’s scope.
+
+## Current Review State
+
+The preceding handovers are historical records from the earlier implementation
+session; they are not current completion evidence. At the review checkpoint:
+
+- Current implementation baseline: commit `a890409`.
+- Current worktree: both plan files have uncommitted review updates; no source
+  or test files were changed by this review.
+- Phase 4 implementation in progress: the ledger now exports the shared
+  presentation rules, the presenter derives its inventory from that contract,
+  the renderer emits valid fallback table separators, and an end-to-end
+  latest-build marker test passes.
+- Phase 4 marker work: implemented. Negative marker-contract tests, renderer
+  fallback-table coverage, and renderer-to-presenter end-to-end validation now
+  pass; the scoped `conforma-analyze` coverage gate is green.
+- Remaining Phase 4 work: obtain the independent implementation review and
+  keep the plan open until the repository-wide coverage plan is complete.
+- Coverage dependency: after Phase 4, rerun the dynamic
+  `conforma-analyze` 99% line/branch/callable gate from the separate coverage
+  plan before declaring this plan complete.
