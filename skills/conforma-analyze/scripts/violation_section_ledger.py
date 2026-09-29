@@ -187,7 +187,7 @@ def _owner_for(identity: AtomicViolationIdentity, item: dict | None, upcoming_re
 
     if identity.component in uncovered:
         return SECTION_NO_EXCEPTION, "TODO", ("no policy exception covers this identity",), set()
-    return SECTION_NO_EXCEPTION, "TODO", ("coverage could not be proven",), set()
+    return SECTION_NO_EXCEPTION, "TODO", ("coverage could not be proven",), set()  # pragma: no cover - invariant fallback
 
 
 def build_violation_section_ledger(

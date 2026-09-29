@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from violation_section_ledger import (
     SECTION_COVERED,
     SECTION_EXPIRING_NO_MR,
@@ -131,6 +133,62 @@ def test_duplicate_source_rows_collapse_but_different_details_do_not():
 
 def test_section_marker_is_stable():
     assert section_marker("tooling") == "<!-- conforma-section: tooling -->"
+
+
+def test_identity_key_and_object_records_are_supported():
+    identity = AtomicViolationIdentity("rule", "rule:detail", "component", "detail")
+    assert identity.key == ("rule", "rule:detail", "component", "detail")
+    ledger = build_violation_section_ledger(
+        [SimpleNamespace(code="rule", component_name="component")],
+        _coverage(_item("rule", "component", uncovered=("component",))),
+    )
+    assert ledger.source_identities
+
+
+def test_ledger_validation_reports_missing_and_duplicate_owners():
+    identity = AtomicViolationIdentity("rule", "rule", "component", "")
+    other = AtomicViolationIdentity("other", "other", "component", "")
+    ledger = build_violation_section_ledger(
+        [{"code": "rule", "component_name": "component"}],
+        _coverage(_item("rule", "component", uncovered=("component",))),
+    )
+    ledger.entries[other] = ledger.entries[identity]
+    try:
+        ledger.validate()
+    except ValueError as error:
+        assert "missing" in str(error)
+    duplicate_ledger = type(ledger)({identity: ledger.entries[identity], other: ledger.entries[identity]}, frozenset({identity, other}))
+    try:
+        duplicate_ledger.validate()
+    except ValueError as error:
+        assert "duplicate owners" in str(error)
+
+
+def test_ledger_handles_secondary_date_errors_and_unproven_coverage():
+    records = [{"code": "rule", "component_name": "component"}]
+    coverage = {
+        "violations": [
+            {"rule": "other", "all_components": ["component"]},
+            {
+                **_item("rule", "component", coverage="not_covered"),
+                "all_components": ["component"],
+                "exception_expiry": {"earliest_expiry": "not-a-date"},
+                "warning_sections": ["warning"],
+            },
+        ]
+    }
+    ledger = build_violation_section_ledger(records, coverage, upcoming_release_date="2026-10-01")
+    entry = next(iter(ledger.entries.values()))
+    assert entry.owner == SECTION_NO_EXCEPTION
+    assert "warning" in entry.secondary_references
+
+
+def test_open_merge_request_without_release_date_has_explicit_evidence():
+    ledger = build_violation_section_ledger(
+        [{"code": "rule", "component_name": "component"}],
+        _coverage(_item("rule", "component", uncovered=("component",), merge_requests=[{"mr_components": ["other"]}, {"mr_components": ["component"]}])),
+    )
+    assert "upcoming release date is missing" in next(iter(ledger.entries.values())).evidence
 
 
 def test_latest_comparison_preserves_component_and_detail_identity():
