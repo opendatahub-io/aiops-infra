@@ -499,7 +499,9 @@ class TestConfirmationDisplay:
         assert "Confirmation display is missing the Conforma policy files row" in errors
         assert "Confirmation display is missing the Conforma self-service exception files row" in errors
         assert "Confirmation display is missing the code-freeze row" in errors
-        assert any(error.startswith("Unknown code-freeze state must include a deterministic reason") for error in errors)
+        assert any(
+            error.startswith("Unknown code-freeze state must include a deterministic reason") for error in errors
+        )
 
     def test_context_validator_reports_missing_self_service_and_code_freeze_date(self):
         errors = mod.validate_resolved_context(
@@ -560,6 +562,11 @@ class TestConfirmationDisplay:
             in display
         )
         assert "| **Source CSV generated** | set after the source CSV is fetched (step 4) |" in display
+        assert "| **Source CSV** | resolved after fetch |" in display
+        assert "| **Source CSV - supported locations** |" in display
+        assert "prod/release_day/conforma-violations-report.csv" in display
+        assert "- [prod/future/build_type_latest/conforma-violations-report.csv](" in display
+        assert "location 1" not in display
 
     def test_placeholder_rows_keep_step9_row_order(self, mock_env):
         """Row order matches the Step 9 metadata header: Generated first, the
@@ -1266,7 +1273,10 @@ class TestCodeFreezeDate:
         assert result["code_freeze_already_passed"] is False
         display = result["confirmation_display"]
         assert "Unknown — no ga_code_freeze milestone was found for 3.3 in [rhai-release-data.yaml]" in display
-        assert "https://github.com/red-hat-data-services/rhods-devops-infra/blob/main/src/config/rhai-release-data.yaml" in display
+        assert (
+            "https://github.com/red-hat-data-services/rhods-devops-infra/blob/main/src/config/rhai-release-data.yaml"
+            in display
+        )
 
     def test_code_freeze_before_upcoming_release_is_relevant(self):
         with (

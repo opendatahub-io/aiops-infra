@@ -49,6 +49,7 @@ from conforma_constants import (  # noqa: E402
     csv_paths_for_environment,
     warnings_csv_paths_for_environment,
 )
+from conforma_report_source_ops import csv_urls_for_release  # noqa: E402
 
 _github_token_cache: str | None = None
 
@@ -589,10 +590,52 @@ def main() -> int:
         default=None,
         help="Write JSON metadata to this file instead of stdout (avoids stdout/stderr mixing issues)",
     )
+    parser.add_argument(
+        "--list-csv-urls",
+        action="store_true",
+        help="List every violations CSV URL that this fetcher will try, without downloading files",
+    )
     args = parser.parse_args()
 
     context = None
     run_dir = None
+
+    if args.list_csv_urls:
+        invalid_options = any(
+            (
+                not args.releases,
+                not args.environment,
+                args.fetch_all,
+                args.run_dir,
+                args.local_dir,
+                args.output_dir,
+                args.metadata_file,
+            )
+        )
+        if invalid_options:
+            print(
+                "--list-csv-urls requires explicit --releases and --environment and does not accept context, fetch, or output options",
+                file=sys.stderr,
+            )
+            return 1
+        releases = [release.strip() for release in args.releases.split(",") if release.strip()]
+        if not releases:
+            print(
+                "--list-csv-urls requires explicit --releases and --environment and does not accept context, fetch, or output options",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            json.dumps(
+                {
+                    "environment": args.environment,
+                    "releases": {release: csv_urls_for_release(release, args.environment) for release in releases},
+                },
+                indent=2,
+            )
+        )
+        return 0
+
     try:
         run_dir = conforma_context_ops.discover_run_dir(args.run_dir)
         context = conforma_context_ops.load(run_dir)

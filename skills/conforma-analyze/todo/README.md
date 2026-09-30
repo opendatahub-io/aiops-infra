@@ -19,6 +19,11 @@ contains only active and outstanding work.
 | [open-merge-request-enterprise-contract-coverage.md](open-merge-request-enterprise-contract-coverage.md) | Validate open Merge Request policy exceptions with isolated Enterprise Contract runs | NOT STARTED | [ec-based-violation-exception-coverage.md](ec-based-violation-exception-coverage.md), GitLab Merge Request discovery |
 | [local-policy-enterprise-contract-coverage.md](local-policy-enterprise-contract-coverage.md) | Run Enterprise Contract coverage with local copies of context-confirmed policy files | NOT STARTED | Existing published-policy Enterprise Contract coverage |
 | [context-confirmation-completeness-gate.md](context-confirmation-completeness-gate.md) | Require complete environment-specific context confirmation and date-aware release gating | PLAN READY — AWAITING IMPLEMENTATION | User-approved design |
+| [jira-connection-diagnostics-and-retry.md](jira-connection-diagnostics-and-retry.md) | Add Jira endpoint diagnostics, bounded retries, and sanitized failure details | NOT STARTED | Existing Jira client and Conforma Jira discovery |
+| [jira-ticket-title-presentation.md](jira-ticket-title-presentation.md) | Show Jira ticket identifiers with summaries in coverage, labeling, and creation results | NOT STARTED | Existing Jira result models and renderers |
+| [conforma-jira-label-batching.md](conforma-jira-label-batching.md) | Discover and apply Conforma Jira labels in sequential missing-label batches | PLAN READY — AWAITING IMPLEMENTATION | Approved bounded design; strict coverage policy |
+| [conforma-analyze-confirmation-gates.md](conforma-analyze-confirmation-gates.md) | Fail closed when Jira confirmation or command output is missing | PLAN READY — AWAITING IMPLEMENTATION | Completed C12 Jira creation workflow |
+| [split-cross-reference-long-tasks-by-system.md](split-cross-reference-long-tasks-by-system.md) | Split cross-reference coverage into separate Enterprise Contract, GitLab, and Jira routes | NOT STARTED | Existing `violations_coverage.py` per-route work and long-task runner |
 
 ## Execution order
 

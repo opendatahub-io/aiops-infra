@@ -28,12 +28,12 @@ import conforma_context_ops  # noqa: E402
 import conforma_counting  # noqa: E402
 import yaml  # noqa: E402
 from parse_violations import build_semantic_detail_lookup  # noqa: E402
+from conforma_report_source_ops import fetched_report_url, validate_fetched_metadata  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))
 import analyze_csv_report as analysis  # noqa: E402
 
 from conforma_constants import (  # noqa: E402
-    CONFORMA_REPORTER_URL,
     RESOLUTION_GUIDE_FILENAME,
     TODO_PREVIEW_FILENAME,
 )
@@ -301,8 +301,7 @@ def generate_resolution_guide(
     analysis_result = analysis.analyze(records, upcoming=warnings)
 
     # Assemble sections
-    ref = source_sha or release
-    source_csv_url = f"{CONFORMA_REPORTER_URL}/blob/{ref}/{source_path}"
+    source_csv_url = fetched_report_url(release, source_path, source_sha)
 
     # Extract work_scope per rule from violations YAML
     work_scope_by_rule: dict[str, dict] = {}
@@ -619,25 +618,52 @@ def main() -> int:
         if candidate.exists():
             metadata_file = str(candidate)
 
-    if metadata_file:
-        try:
-            metadata = json.loads(Path(metadata_file).read_text(encoding="utf-8"))
-            release_meta = metadata.get("releases", {}).get(release, {})
+    environment = conforma_context_ops.get(run_dir, "environment", "") if context else ""
+    confirmation_display = conforma_context_ops.get(run_dir, "resolve.confirmation_display", "") if context else ""
+    requires_fetched_metadata = "resolved after fetch" in confirmation_display
+    try:
+        if requires_fetched_metadata and not metadata_file:
+            raise ValueError("fetch metadata file is required when confirmation contains resolved after fetch")
+
+        if metadata_file:
+            try:
+                metadata = json.loads(Path(metadata_file).read_text(encoding="utf-8"))
+                release_meta = (
+                    validate_fetched_metadata(release, environment, metadata)
+                    if requires_fetched_metadata
+                    else metadata.get("releases", {}).get(release, {})
+                )
+                if requires_fetched_metadata:
+                    source_path = release_meta.get("source_path", "")
+                    source_created_at = release_meta.get("created_at", "")
+                    source_sha = release_meta.get("source_sha", "")
+                else:
+                    if not source_path:
+                        source_path = release_meta.get("source_path", "")
+                    if not source_created_at:
+                        source_created_at = release_meta.get("created_at", "")
+                    if not source_sha:
+                        source_sha = release_meta.get("source_sha", "")
+            except json.JSONDecodeError as exc:
+                if requires_fetched_metadata:
+                    raise ValueError(f"fetch metadata file '{metadata_file}' is not valid JSON") from exc
+                print(f"WARNING: Could not read metadata file: {exc}", file=sys.stderr)
+            except OSError as exc:
+                if requires_fetched_metadata:
+                    raise ValueError(f"fetch metadata file '{metadata_file}' could not be read") from exc
+                print(f"WARNING: Could not read metadata file: {exc}", file=sys.stderr)
+        elif context and run_dir:
             if not source_path:
-                source_path = release_meta.get("source_path", "")
+                source_path = conforma_context_ops.get(run_dir, "steps.fetch.source_path", "")
             if not source_created_at:
-                source_created_at = release_meta.get("created_at", "")
+                source_created_at = conforma_context_ops.get(run_dir, "steps.fetch.source_created_at", "")
             if not source_sha:
-                source_sha = release_meta.get("source_sha", "")
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"WARNING: Could not read metadata file: {exc}", file=sys.stderr)
-    elif context and run_dir:
-        if not source_path:
-            source_path = conforma_context_ops.get(run_dir, "steps.fetch.source_path", "")
-        if not source_created_at:
-            source_created_at = conforma_context_ops.get(run_dir, "steps.fetch.source_created_at", "")
-        if not source_sha:
-            source_sha = conforma_context_ops.get(run_dir, "steps.fetch.source_sha", "")
+                source_sha = conforma_context_ops.get(run_dir, "steps.fetch.source_sha", "")
+    except ValueError as exc:
+        if requires_fetched_metadata:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        raise
 
     if context:
         if not policy_dir_url:
@@ -758,10 +784,8 @@ def main() -> int:
             todo_file=todo_file,
             analysis_output_file=analysis_output_file,
             end_of_support=end_of_support,
-            confirmation_display=conforma_context_ops.get(run_dir, "resolve.confirmation_display", "")
-            if context
-            else "",
-            environment=conforma_context_ops.get(run_dir, "environment", "") if context else "",
+            confirmation_display=confirmation_display,
+            environment=environment,
             upcoming_release_date=upcoming_release_date,
             code_freeze_date=code_freeze_date,
             ai_model=ai_model,

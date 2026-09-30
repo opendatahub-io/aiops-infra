@@ -27,6 +27,7 @@ import conforma_release_component_ops
 import gitlab_ops
 import konflux_environment
 import release_dates
+from conforma_report_source_ops import csv_urls_for_release  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +226,7 @@ def _format_resolved(
     upcoming_release_source: str = "",
     eos_source: str = "",
     current_date: date | None = None,
+    source_csv_urls: list[str] | None = None,
 ) -> str:
     release = version_to_release(version_dir)
     app = version_to_konflux_app(version_dir)
@@ -255,16 +257,23 @@ def _format_resolved(
         NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE,
         NOT_YET_AVAILABLE_TOTAL_VIOLATIONS_NOTE,
         ROW_LABEL_GENERATED,
+        ROW_LABEL_SOURCE_CSV,
+        ROW_LABEL_SOURCE_CSV_SUPPORTED_LOCATIONS,
         ROW_LABEL_SOURCE_CSV_GENERATED,
         ROW_LABEL_SOURCE_CSV_ROWS,
         ROW_LABEL_TOTAL_VIOLATIONS,
-        build_report_url,
+        csv_paths_for_environment,
     )
 
     eos_text = end_of_support if end_of_support else f"Unknown (not in {release_dates.RELEASE_DATA_LINK})"
     version_label = release_dates.format_version_label(release)
     product_pages_url = release_dates.PRODUCT_PAGES_URL
-    source_csv_url = build_report_url(release, environment)
+    supported_source_paths = csv_paths_for_environment(environment)
+    supported_source_urls = source_csv_urls or csv_urls_for_release(release, environment)
+    supported_source_links = "<br>".join(
+        f"- [{source_path}]({url})"
+        for source_path, url in zip(supported_source_paths, supported_source_urls, strict=True)
+    )
 
     lines = [
         "### Conforma Workflow \u2014 Context Confirmation",
@@ -275,7 +284,8 @@ def _format_resolved(
         f"| **User requested** | {query} |",
         f"| **Release branch** | {release} |",
         f"| **Environment** | {environment} |",
-        f"| **Source CSV** | [conforma-violations-report.csv]({source_csv_url}) |",
+        f"| **{ROW_LABEL_SOURCE_CSV_SUPPORTED_LOCATIONS}** | {supported_source_links} |",
+        f"| **{ROW_LABEL_SOURCE_CSV}** | resolved after fetch |",
         f"| **{ROW_LABEL_SOURCE_CSV_GENERATED}** | {NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE} |",
         f"| **{ROW_LABEL_SOURCE_CSV_ROWS}** | {NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE} |",
         f"| **{ROW_LABEL_TOTAL_VIOLATIONS}** | {NOT_YET_AVAILABLE_TOTAL_VIOLATIONS_NOTE} |",
@@ -305,7 +315,10 @@ def _format_resolved(
             f"verify on [Product Pages]({product_pages_url}) |"
         )
     else:
-        reason = code_freeze_reason or f"code-freeze date was not found in [rhai-release-data.yaml]({release_dates.RELEASE_DATA_LINK})"
+        reason = (
+            code_freeze_reason
+            or f"code-freeze date was not found in [rhai-release-data.yaml]({release_dates.RELEASE_DATA_LINK})"
+        )
         if code_freeze_reason and "rhai-release-data.yaml" not in code_freeze_reason:
             reason = f"{code_freeze_reason} in [rhai-release-data.yaml]({release_dates.RELEASE_DATA_LINK})"
         lines.append(f"| **Code freeze ({version_label})** | Unknown — {reason} |")
@@ -595,14 +608,15 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             "links": links,
             "confirmation_display": display,
             "question_text": (
-                f"Are the above details correct for {release_branch}? "
-                "If not, select 'No, something needs to change'."
+                f"Are the above details correct for {release_branch}? If not, select 'No, something needs to change'."
             ),
             "question_options": ["Yes, continue", "No, something needs to change"],
         }
         validation_errors = validate_resolved_context(result)
         if validation_errors:
-            display = _format_error(["Resolved context validation failed:"] + [f"  - {error}" for error in validation_errors])
+            display = _format_error(
+                ["Resolved context validation failed:"] + [f"  - {error}" for error in validation_errors]
+            )
             result["status"] = "error"
             result["confirmation_display"] = display
             result["validation_errors"] = validation_errors

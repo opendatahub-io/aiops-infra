@@ -3131,6 +3131,116 @@ class TestContextIntegration:
         assert (run_dir / "conforma-resolution-guide.md").is_file()
         assert (run_dir / TODO_PREVIEW_FILENAME).is_file()
 
+    def test_placeholder_confirmation_requires_fetch_metadata(self, tmp_path, monkeypatch, sample_catalog, capsys):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        conforma_context_ops.put(run_dir, "resolve.confirmation_display", "| **Source CSV** | resolved after fetch |")
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--catalog", str(sample_catalog)],
+        )
+
+        assert mod.main() == 1
+        assert "fetch metadata file is required" in capsys.readouterr().err
+
+    def test_placeholder_confirmation_rejects_invalid_fetch_metadata(
+        self, tmp_path, monkeypatch, sample_catalog, capsys
+    ):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        conforma_context_ops.put(run_dir, "resolve.confirmation_display", "| **Source CSV** | resolved after fetch |")
+        metadata_file = run_dir / "fetch-metadata.json"
+        metadata_file.write_text("not-json")
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--catalog", str(sample_catalog)],
+        )
+
+        assert mod.main() == 1
+        error = capsys.readouterr().err
+        assert "fetch metadata file" in error
+        assert "is not valid JSON" in error
+
+    def test_placeholder_confirmation_uses_fetched_nonfirst_source_authoritatively(
+        self, tmp_path, monkeypatch, sample_catalog
+    ):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        conforma_context_ops.put(run_dir, "resolve.confirmation_display", "| **Source CSV** | resolved after fetch |")
+        (run_dir / "fetch-metadata.json").write_text(
+            json.dumps(
+                {
+                    "releases": {
+                        "rhoai-3.5-ea.2": {
+                            "source_path": "prod/future/build_type_nightly/conforma-violations-report.csv",
+                            "created_at": "2026-06-11T05:19:05Z",
+                            "source_sha": "abc1234",
+                        }
+                    }
+                }
+            )
+        )
+        output = run_dir / "fetched-guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "generate_resolution_guide.py",
+                "--catalog",
+                str(sample_catalog),
+                "--source-path",
+                "stale/path.csv",
+                "--source-created-at",
+                "2020-01-01T00:00:00Z",
+                "--source-sha",
+                "stale123",
+                "--output",
+                str(output),
+            ],
+        )
+
+        assert mod.main() == 0
+        content = output.read_text()
+        assert "blob/abc1234/prod/future/build_type_nightly/conforma-violations-report.csv" in content
+        assert "stale/path.csv" not in content
+        assert "blob/stale123" not in content
+
+    def test_main_warns_when_metadata_file_cannot_be_read(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch, capsys
+    ):
+        (tmp_path / "rhoai-3.5-ea.2.csv").write_text(
+            "type,component_name,image,message,effective_on,code,title,description,solution\n"
+            'violation,comp-a,img:sha,"Not hermetic",,hermetic_task.hermetic,Hermetic,desc,Fix\n'
+        )
+        unreadable_metadata = tmp_path / "metadata-directory"
+        unreadable_metadata.mkdir()
+        output = tmp_path / "guide.md"
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty-workdir"))
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "generate_resolution_guide.py",
+                "--violations-yaml",
+                str(sample_violations_yaml),
+                "--coverage-json",
+                str(sample_coverage_json),
+                "--reports-dir",
+                str(tmp_path),
+                "--catalog",
+                str(sample_catalog),
+                "--release",
+                "rhoai-3.5-ea.2",
+                "--metadata-file",
+                str(unreadable_metadata),
+                "--source-path",
+                "report.csv",
+                "--source-created-at",
+                "2026-06-10T05:19:05Z",
+                "--output",
+                str(output),
+            ],
+        )
+
+        assert mod.main() == 0
+        assert output.exists()
+        assert "Could not read metadata file" in capsys.readouterr().err
+
     def test_renders_pending_jira_preview_from_context(self, tmp_path, monkeypatch, sample_catalog):
         run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
         preview = {

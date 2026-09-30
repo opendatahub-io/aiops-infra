@@ -30,6 +30,33 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for how to write scripts, add tests, str
   repository safety checks, Conforma workflow checks, and the dynamic
   per-script coverage gate.
 
+## Script coverage requirements
+
+- Every added or modified script MUST have its conventionally derived owner
+  test file under `tests/unit/`, even when another existing test file already
+  exercises the same script.
+- Every added or modified script MUST exceed 99% line, branch, and callable
+  coverage. Callable coverage includes every function and method, including
+  `main()`, private helpers, nested functions, methods, and error handlers.
+- Every executable branch MUST be covered, including success, fallback, and
+  error-handler branches.
+- Structurally unmeasurable code may be excluded by the coverage analyzer;
+  coverage pragmas MUST NOT exclude otherwise executable code.
+- The repository uses Python `coverage.py --branch` together with the
+  repository's AST callable analysis for Python scripts. Bash coverage tools
+  such as `bashcov`, `kcov`, and `shcov`, and language-specific tools such as
+  `coverlet`, are not required unless a corresponding script language is
+  introduced.
+- When independent test work exists, develop tests with fresh, narrowly
+  scoped workers in parallel, using no more than 10 workers at once. Each
+  worker MUST inspect existing changes first, edit only its assigned file or
+  test area, and report files changed, tests run, failures, and remaining
+  risks. The parent agent owns integration, conflict resolution, and final
+  verification.
+- Tests asserting equivalent behavior may be consolidated only after the
+  equivalence is demonstrated. Every consolidation MUST be recorded in the
+  phase handover; distinct input and error-path coverage MUST be preserved.
+
 ## Plans
 
 Durable feature/work plans (implementation plans, design records for in-flight work) SHOULD be saved in `.agents/plans/` in this repository — a plain, tool-agnostic location any AI harness can read and write, so plans stay portable across tools (unlike harness-local plan storage such as `~/.claude/plans/`). This is a soft rule: ephemeral single-session scratch plans may still live in the harness's own plan area, but any plan worth reusing or reviewing belongs in `.agents/plans/` and is version-controlled with the work it describes.

@@ -18,6 +18,8 @@ ROW_LABEL_GENERATED = "Generated"
 ROW_LABEL_SOURCE_CSV_ROWS = "Source CSV rows (raw, per-image)"
 ROW_LABEL_TOTAL_VIOLATIONS = "Total violations (deduplicated per image)"
 ROW_LABEL_SOURCE_CSV_GENERATED = "Source CSV generated"
+ROW_LABEL_SOURCE_CSV = "Source CSV"
+ROW_LABEL_SOURCE_CSV_SUPPORTED_LOCATIONS = "Source CSV - supported locations"
 # Placeholder shown in Step 2 for each value that is not known yet. Each one
 # tells the user the step at which the value becomes available so the pending
 # rows read as "expected, will fill in shortly" rather than as an error.
@@ -130,10 +132,7 @@ def fixed_csv_path(environment: str, build_type: str) -> str:
         return PRODUCTION_NIGHTLY_CSV_PATH
     if environment == "stage" and build_type == "latest":
         return STAGE_LATEST_CSV_PATH
-    raise ValueError(
-        "Unsupported fixed report selection: "
-        f"environment={environment!r}, build_type={build_type!r}"
-    )
+    raise ValueError(f"Unsupported fixed report selection: environment={environment!r}, build_type={build_type!r}")
 
 
 def build_label_discovery_jql(

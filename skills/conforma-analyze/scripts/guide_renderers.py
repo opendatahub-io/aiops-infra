@@ -24,9 +24,9 @@ from violation_section_ledger import (  # noqa: E402
     section_marker,
     violations_absent_from_latest,
 )
+from conforma_report_source_ops import fetched_report_url  # noqa: E402
 from conforma_constants import (  # noqa: E402
     CONFORMA_REPORTER_ACTIONS_URL,
-    CONFORMA_REPORTER_URL,
     CSV_FILENAME,
     NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE,
     NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE,
@@ -116,8 +116,7 @@ def render_metadata_header(
 ) -> str:
     """Render the document metadata header."""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ref = source_sha or release
-    source_url = f"{CONFORMA_REPORTER_URL}/blob/{ref}/{source_path}"
+    source_url = fetched_report_url(release, source_path, source_sha)
 
     lines = [f"# {title_prefix}: {release}", ""]
 

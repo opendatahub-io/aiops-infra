@@ -34,4 +34,4 @@ python3 tests/check_no_secrets_in_examples.py
 python3 tests/check_no_dotwork_paths.py
 python3 tests/check_path_references.py
 python3 tests/check_workflow_determinism.py
-python3 tests/check_script_coverage.py
+python3 tests/check_script_coverage.py --min 99 --strict
