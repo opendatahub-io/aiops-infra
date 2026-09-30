@@ -521,51 +521,41 @@ scope.
 
 ## Current Implementation Handover
 
-- Status: in progress; implementation has begun after plan approval.
-- Implemented: ledger-owned presentation rules, optional latest-build marker
-  validation, renderer fallback-table output, deterministic discovery failures,
-  callable-ratio validation, pytest owner collection checks, continuous-
-  integration gate commands, and coverage documentation.
-- Focused evidence: `3800 passed, 5 skipped`; owner collection and discovery
-  checks pass. The twelve `skills/conforma-analyze/scripts/` targets plus
-  `scripts/conforma_constants.py`, `scripts/conforma_context_ops.py`,
-  `scripts/conforma_counting.py`, `scripts/conforma_jira_ticket_ops.py`,
-  `scripts/conforma_jira_ops.py`, `scripts/init_conforma_run.py`,
-  `scripts/resolve_release_context.py`, and `scripts/conforma_mr_ops.py`
-  plus `scripts/_repo_root.py`, `scripts/conforma_yaml_ops.py`, and
-  `scripts/gitlab_ops.py`
-  plus `skills/conforma-docs/scripts/search_docs.py`,
-  `skills/conforma-feedback/scripts/submit_feedback.py`,
-  `skills/conforma-release-readiness/scripts/check_readiness.py`,
-  `skills/conforma-remedy/scripts/match_violation.py`, and
-  `skills/conforma-report-fetch/scripts/fetch_csv_reports.py`, plus
-  `skills/conforma-exception/scripts/exception_mr_text.py`,
-  `skills/conforma-exception/scripts/fill_prodsec_form.py`,
-  `skills/conforma-exception/scripts/generate_report.py`, and
-  `skills/conforma-exception/scripts/search_open_mrs.py`, plus
-  `scripts/conforma_ec_validate.py`,
-  `scripts/conforma_release_component_ops.py`,
-  `scripts/conforma_runtime_failure.py`, and
-  `scripts/verify_conforma_prerequisites.py`, plus
-  `scripts/bootstrap_conforma_runtime.py`,
-  `scripts/component_alias_ops.py`,
-  `scripts/jira_ops.py`, and
-  `scripts/release_dates.py`, plus
-  `scripts/component_catalog_ops.py`,
-  `scripts/conforma_jira_adjudication_ops.py`,
-  `scripts/conforma_jira_mapping_ops.py`, and
-  `scripts/conforma_policy_ops.py`, plus
-  `scripts/git_ops.py`, `scripts/github_ops.py`,
-  `scripts/conforma_slack_ops.py`, and `scripts/slack_ops.py`
-  plus `scripts/konflux_environment.py`,
-  `scripts/konflux_tenant_env_discovery.py`,
-  `scripts/run_long_task.py`, and `scripts/yaml_ops.py`
-  plus `skills/conforma-exception/scripts/add_jira_watchers.py`
-  pass at 99% or higher for line, branch, and callable coverage.
-- Current global dynamic gate: not complete. The gate still reports numerous
-  root shared scripts and other Conforma skill scripts below 99%, including
-  the full exception, report-fetch, feedback, release-readiness, and remedy
-  slices. No completion claim is made.
-- Exact next command: continue from
-  `python3 tests/check_script_coverage.py --min 99` and process failing scopes
-  without adding a static target list.
+- Status: complete; commit remains pending because the current environment's
+  Git metadata is read-only.
+- Scope: dynamic discovery reports 79 targets; no static script/test inventory
+  was added. Every discovered target has an owner test, including
+  `_setup_env.py` scripts and the newly owned `scripts/run_github_workflow.py`.
+- Coverage contract: the callable gate includes every discovered function and
+  method, including `main()`, private helpers, nested functions, and error
+  handlers. Executable branches are covered directly; no coverage pragmas were
+  added except where code is structurally unmeasurable.
+- Full unit suite: `4164 passed, 5 skipped` via `python3 -m pytest -q`.
+- Ownership check: `python3 tests/check_test_coverage.py --all-conforma`
+  passed with no output.
+- Dynamic coverage gate: `python3 tests/check_script_coverage.py --min 99`
+  passed for all 79 discovered targets. Every applicable target is at least
+  99% for lines, branches, and callable/function coverage; zero-branch targets
+  retain the gate's `not_applicable` status.
+- Focused additions include the exception workflow scripts, report-fetch
+  Tekton result fetcher, tooling-health checker, and repository GitHub workflow
+  launcher. All external boundaries are mocked in the corresponding owner
+  tests, and the focused suites plus Ruff and `git diff --check` passed.
+- Refactors: no production behavior was changed; one coverage test was
+  corrected to mock an approval/label boundary instead of reaching Jira retry
+  behavior. No duplicate tests were removed because no demonstrably redundant
+  owner tests were identified; distinct input and error-path coverage remains
+  preserved. If a future consolidation is demonstrated, its removed and
+  retained tests must be recorded in this handover.
+- Review status: independent fresh-context review completed. No Critical
+  findings were identified. The Important findings were addressed by keeping
+  the new GitHub workflow owner test explicitly in the pending change set,
+  removing generated `.local` state, and rerunning the gates after the review.
+  The reviewer Minor finding about global GitHub-module replacement was also
+  addressed with a scoped module patch during test import.
+- Commit status: the validated changes remain in the working tree because this
+  environment currently exposes `.git` as read-only (`git commit` failed while
+  creating `.git/index.lock`).
+- Exact next command after review: `git add` the validated owner tests and plan,
+  commit them, then rerun `python3 -m pytest -q` and
+  `python3 tests/check_script_coverage.py --min 99`.

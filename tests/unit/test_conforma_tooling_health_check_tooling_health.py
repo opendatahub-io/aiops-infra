@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -161,6 +162,14 @@ class TestClassifyHealth:
         assert health["consecutive_failures"] == 3
         assert health["last_success"] is None
 
+    def test_count_skips_non_completed_runs(self):
+        runs = [
+            {"status": "in_progress", "conclusion": None},
+            {"status": "completed", "conclusion": "failure"},
+            {"status": "completed", "conclusion": "success"},
+        ]
+        assert check_tooling_health._count_consecutive_failures(runs) == 1
+
 
 # ---------------------------------------------------------------------------
 # Symptom matching tests
@@ -191,6 +200,25 @@ class TestClassifyFailure:
         result = check_tooling_health.classify_failure("ERROR: BAD CREDENTIALS", tool_config)
         assert result is not None
         assert result["id"] == "auth_expired"
+
+    def test_skips_empty_symptoms_and_returns_none_without_unknown(self):
+        config = {"failure_modes": [{"id": "empty", "symptoms": []}]}
+        assert check_tooling_health.classify_failure("anything", config) is None
+
+
+class TestCatalogAndLookup:
+    def test_missing_catalog_returns_empty_tools(self, tmp_path):
+        assert check_tooling_health.load_catalog(tmp_path / "missing.yaml") == {"tools": []}
+
+    def test_empty_catalog_file_returns_empty_tools(self, tmp_path):
+        path = tmp_path / "catalog.yaml"
+        path.write_text("", encoding="utf-8")
+        assert check_tooling_health.load_catalog(path) == {"tools": []}
+
+    def test_get_tool_config_returns_match_or_none(self):
+        catalog = {"tools": [{"id": "first"}, {"id": "second"}]}
+        assert check_tooling_health._get_tool_config(catalog, "second")["id"] == "second"
+        assert check_tooling_health._get_tool_config(catalog, "missing") is None
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +336,30 @@ class TestFetchWorkflowRuns:
         assert "error" in result
         assert "request failed" in result["error"]
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("API rate limit exceeded", "rate limit exceeded"), ("Forbidden", "access denied")],
+    )
+    @patch("check_tooling_health.requests.get")
+    def test_403_errors(self, mock_get, text, expected):
+        mock_get.return_value = MagicMock(status_code=403, text=text)
+        result = check_tooling_health._fetch_workflow_runs("org/repo", "workflow.yaml", "main", 5, "token", "prod")
+        assert expected in result["error"]
+
+    @patch("check_tooling_health.requests.get")
+    def test_other_http_error(self, mock_get):
+        mock_get.return_value = MagicMock(status_code=500, text="server error")
+        result = check_tooling_health._fetch_workflow_runs("org/repo", "workflow.yaml", "main", 5, "token", "prod")
+        assert result["error"] == "GitHub API error (HTTP 500): server error"
+
+    @patch("check_tooling_health.requests.get")
+    def test_invalid_json_error(self, mock_get):
+        response = MagicMock(status_code=200)
+        response.json.side_effect = ValueError("invalid json")
+        mock_get.return_value = response
+        result = check_tooling_health._fetch_workflow_runs("org/repo", "workflow.yaml", "main", 5, "token", "prod")
+        assert "Failed to parse GitHub API response" in result["error"]
+
 
 # ---------------------------------------------------------------------------
 # Full check_all_tools tests
@@ -397,6 +449,20 @@ class TestComputeOverallHealth:
 
     def test_empty_tools(self):
         assert check_tooling_health._compute_overall_health([]) == "error"
+
+    def test_unknown_status_is_treated_as_error(self):
+        assert check_tooling_health._compute_overall_health([{"health": {"status": "unknown"}}]) == "error"
+
+    def test_unmatched_priority_falls_back_to_error(self, monkeypatch):
+        class PriorityMapping(dict):
+            def values(self):
+                return [4]
+
+            def items(self):
+                return []
+
+        monkeypatch.setattr(check_tooling_health, "HEALTH_PRIORITY", PriorityMapping())
+        assert check_tooling_health._compute_overall_health([{"health": {"status": "healthy"}}]) == "error"
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +575,37 @@ class TestRenderDisplay:
     def test_empty_tools(self):
         result = check_tooling_health._render_display([])
         assert result == ""
+
+    def test_missing_latest_run_renders_na(self):
+        result = check_tooling_health._render_display(
+            [{"name": "missing-run", "health": {"status": "no_runs", "consecutive_failures": 0}}]
+        )
+        assert "| missing-run | NO_RUNS | N/A | 0 | None found |" in result
+
+
+class TestCheckToolHealth:
+    @patch("check_tooling_health._fetch_workflow_runs", return_value={"error": "Bad credentials"})
+    def test_error_result_includes_failure_classification(self, _mock_fetch):
+        result = check_tooling_health.check_tool_health(
+            "conforma-reporter",
+            "org/repo",
+            "workflow.yaml",
+            "release",
+            5,
+            "token",
+            SAMPLE_CATALOG,
+            "prod",
+        )
+        assert result["health"]["status"] == "error"
+        assert result["failure_classification"]["id"] == "auth_expired"
+
+    @patch("check_tooling_health._fetch_workflow_runs", return_value={"runs": []})
+    def test_no_runs_result_has_no_failure_classification(self, _mock_fetch):
+        result = check_tooling_health.check_tool_health(
+            "unknown-tool", "org/repo", "workflow.yaml", "release", 5, "token", {}, "prod"
+        )
+        assert result["latest_run"] is None
+        assert "failure_classification" not in result
 
 
 # ---------------------------------------------------------------------------
@@ -772,3 +869,36 @@ class TestContextIntegration:
         monkeypatch.setattr("sys.argv", ["check_tooling_health.py"])
         with pytest.raises(SystemExit):
             check_tooling_health.main()
+
+    def test_cli_prints_json_without_run_directory(self, monkeypatch, capsys):
+        monkeypatch.setattr("sys.argv", ["check_tooling_health.py", "--release", "release", "--environment", "prod"])
+        with (
+            patch("check_tooling_health.conforma_context_ops.discover_run_dir", side_effect=FileNotFoundError),
+            patch("check_tooling_health.check_all_tools", return_value={"release": "release", "tools": []}),
+        ):
+            assert check_tooling_health.main() == 0
+        assert '"release": "release"' in capsys.readouterr().out
+
+    def test_explicit_missing_run_directory_is_re_raised(self, monkeypatch):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["check_tooling_health.py", "--run-dir", "/missing", "--release", "release", "--environment", "prod"],
+        )
+        with patch("check_tooling_health.conforma_context_ops.discover_run_dir", side_effect=FileNotFoundError):
+            with pytest.raises(FileNotFoundError):
+                check_tooling_health.main()
+
+
+def test_module_entrypoint_executes_main(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["check_tooling_health.py", "--release", "release", "--environment", "prod"])
+    with (
+        patch("conforma_context_ops.discover_run_dir", side_effect=FileNotFoundError),
+        patch(
+            "conforma_context_ops.resolve_arg",
+            side_effect=lambda _args, name, _context, _key: "prod" if name == "environment" else "release",
+        ),
+        patch("check_tooling_health.check_all_tools", return_value={"release": "release", "tools": []}),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(check_tooling_health.__file__, run_name="__main__")
+    assert exc_info.value.code == 0

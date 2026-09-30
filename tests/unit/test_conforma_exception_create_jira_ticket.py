@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import base64
+import json
+import urllib.error
 
 import pytest
 
@@ -63,6 +68,10 @@ class TestMatchTemplateCategory:
     def test_unknown_rule_falls_back_to_other(self):
         assert cjt.match_template_category("totally.unknown.rule.xyz") == "other"
 
+    def test_returns_none_when_catalog_has_no_catch_all(self, monkeypatch):
+        monkeypatch.setattr(cjt, "_load_templates", lambda: {"categories": {"only": {"matches_rules": []}}})
+        assert cjt.match_template_category("unknown") is None
+
 
 class TestLookupRuleInCatalog:
     def test_finds_known_rule(self):
@@ -120,6 +129,35 @@ class TestResolveTemplate:
     def test_unknown_category_raises(self):
         with pytest.raises(ValueError, match="Unknown template category"):
             cjt.resolve_template("nonexistent_category", {})
+
+    def test_preserves_unresolved_fields_and_unknown_justification(self, monkeypatch):
+        monkeypatch.setattr(
+            cjt,
+            "_load_templates",
+            lambda: {
+                "categories": {
+                    "custom": {
+                        "summary_context": "{missing}",
+                        "scope": "scope",
+                        "impact": "{missing}",
+                        "violation_summary": "{missing}",
+                        "applicable_justifications": [],
+                    }
+                },
+                "justifications": {"known": {"risk": "{missing}", "remediation": "{missing}"}},
+            },
+        )
+        result = cjt.resolve_template("custom", {}, justification_id="unknown")
+        assert result == {
+            "summary_context": "{missing}",
+            "scope": "scope",
+            "impact": "{missing}",
+            "risk": "",
+            "remediation": "",
+        }
+        known = cjt.resolve_template("custom", {}, justification_id="known")
+        assert known["risk"] == "{missing}"
+        assert known["remediation"] == "{missing}"
 
 
 class TestBuildSummary:
@@ -348,3 +386,890 @@ class TestThreeTicketModel:
         )
         text = desc["content"][0]["content"][0]["text"]
         assert "Fix Target Version" not in text
+
+
+def _ticket_kwargs(project="PSX", **overrides):
+    values = {
+        "project": project,
+        "rule": "hermetic_task.hermetic",
+        "components": ["odh-mlflow-v3-3"],
+        "rhoai_version": "rhoai-3.3",
+        "effective_until": "2026-12-31T00:00:00Z",
+    }
+    values.update(overrides)
+    return values
+
+
+class TestJiraHelpers:
+    def test_verify_ticket_state_handles_empty_and_all_optional_fields(self):
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {}}):
+            result = cjt._verify_ticket_state("ABC-1")
+        assert result == {"verified": True, "checks": [], "unmet": []}
+
+    def test_verify_ticket_state_accepts_exact_summary_and_outward_links(self):
+        data = {
+            "fields": {
+                "summary": "expected",
+                "labels": ["required"],
+                "issuelinks": [{"outwardIssue": {"key": "XYZ-1"}}],
+                "description": {"content": [1]},
+                "customfield_10938": "account-id",
+            }
+        }
+        with patch.object(cjt, "_jira_rest_get", return_value=data):
+            result = cjt._verify_ticket_state("ABC-1", "expected", ["required"], ["XYZ-1"], 1, True)
+        assert result["verified"] is True
+
+    def test_auth_and_rest_get_paths(self, monkeypatch):
+        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+        monkeypatch.delenv("JIRA_EMAIL", raising=False)
+        assert cjt._jira_auth() is None
+        monkeypatch.setenv("JIRA_API_TOKEN", "token")
+        monkeypatch.setenv("JIRA_EMAIL", "user@example.com")
+        assert cjt._jira_auth() == ("user@example.com", base64.b64encode(b"user@example.com:token").decode())
+
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b'{"ok": true}'
+        with patch("urllib.request.urlopen", return_value=response) as urlopen:
+            assert cjt._jira_rest_get("issue/ABC-1", fields="summary") == {"ok": True}
+            request = urlopen.call_args.args[0]
+            assert "fields=summary" in request.full_url
+        with patch("urllib.request.urlopen", side_effect=OSError("network")):
+            assert cjt._jira_rest_get("issue/ABC-1") is None
+        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+        monkeypatch.delenv("JIRA_EMAIL", raising=False)
+        assert cjt._jira_rest_get("issue/ABC-1") is None
+
+    def test_rest_put_success_http_and_generic_failures(self, monkeypatch):
+        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+        monkeypatch.delenv("JIRA_EMAIL", raising=False)
+        assert cjt._jira_rest_put("issue/ABC-1", {})["status"] == 0
+        monkeypatch.setenv("JIRA_API_TOKEN", "token")
+        monkeypatch.setenv("JIRA_EMAIL", "user@example.com")
+        for status, expected in ((200, True), (204, True), (500, False)):
+            response = MagicMock(status=status)
+            response.__enter__.return_value = response
+            with patch("urllib.request.urlopen", return_value=response):
+                assert cjt._jira_rest_put("issue/ABC-1", {})["ok"] is expected
+        error = urllib.error.HTTPError("url", 400, "bad", {}, MagicMock(read=MagicMock(return_value=b"oops")))
+        with patch("urllib.request.urlopen", side_effect=error):
+            result = cjt._jira_rest_put("issue/ABC-1", {})
+        assert result == {"ok": False, "status": 400, "error": "oops"}
+        error = urllib.error.HTTPError("url", 401, "bad", {}, MagicMock(read=MagicMock(side_effect=OSError())))
+        with patch("urllib.request.urlopen", side_effect=error):
+            assert cjt._jira_rest_put("issue/ABC-1", {})["error"] == ""
+        with patch("urllib.request.urlopen", side_effect=RuntimeError("boom")):
+            assert cjt._jira_rest_put("issue/ABC-1", {})["error"] == "boom"
+
+    def test_verify_ticket_state_success_and_mismatches(self):
+        data = {
+            "fields": {
+                "summary": "contains expected",
+                "labels": ["one"],
+                "issuelinks": [{"inwardIssue": {"key": "ABC-1"}}, {"outwardIssue": {"key": "XYZ-2"}}],
+                "description": {"content": [1, 2]},
+                "customfield_10938": {"displayName": "Alice"},
+            }
+        }
+        with patch.object(cjt, "_jira_rest_get", return_value=data):
+            result = cjt._verify_ticket_state("ABC-2", "expected", ["one"], ["ABC-1", "XYZ-2"], 2, True)
+        assert result["verified"] is True
+        assert len(result["checks"]) == 5
+
+        with patch.object(cjt, "_jira_rest_get", return_value=None):
+            assert cjt._verify_ticket_state("ABC-2")["verified"] is False
+        mismatch = {
+            "fields": {
+                "summary": "wrong",
+                "labels": [],
+                "issuelinks": [],
+                "description": "bad",
+                "customfield_10938": "",
+            }
+        }
+        with patch.object(cjt, "_jira_rest_get", return_value=mismatch):
+            result = cjt._verify_ticket_state("ABC-2", "expected", ["one"], ["XYZ-2"], 2, True)
+        assert result["verified"] is False
+        assert len(result["unmet"]) == 5
+
+    def test_template_fetch_and_field_setters(self):
+        with patch.object(cjt.jira_ops, "get_issue", return_value={"description": "text"}):
+            assert cjt.fetch_template_description() == "text"
+        with patch.object(cjt.jira_ops, "get_issue", return_value={"description": {"a": 1}}):
+            assert cjt.fetch_template_description() == '{"a": 1}'
+        with patch.object(cjt.jira_ops, "get_issue", return_value={"description": ""}):
+            assert cjt.fetch_template_description() == ""
+        with patch.object(cjt.jira_ops, "get_issue", return_value={"error": "nope"}), pytest.raises(SystemExit):
+            cjt.fetch_template_description()
+
+        with (
+            patch.object(
+                cjt.jira_ops, "search_user", return_value={"found": True, "account_id": "a1", "display_name": "Alice"}
+            ),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": True, "error": ""}),
+        ):
+            assert cjt._set_authorized_party_field("ABC-1", "Alice")["account_id"] == "a1"
+        with (
+            patch.object(cjt.jira_ops, "search_user", return_value={"found": False}),
+            patch.dict("os.environ", {}, clear=True),
+        ):
+            assert cjt._set_authorized_party_field("ABC-1", "Nobody")["error"] == "JIRA auth not configured"
+        with (
+            patch.object(cjt.jira_ops, "search_user", side_effect=RuntimeError("bad")),
+            patch.dict("os.environ", {"JIRA_EMAIL": "e", "JIRA_API_TOKEN": "t"}),
+            patch("urllib.request.urlopen", side_effect=OSError("down")),
+        ):
+            assert "user search failed" in cjt._set_authorized_party_field("ABC-1", "Alice")["error"]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps([{"displayName": "Alice", "accountId": "a1"}]).encode()
+        with (
+            patch.object(cjt.jira_ops, "search_user", return_value={"found": False}),
+            patch.dict("os.environ", {"JIRA_EMAIL": "e", "JIRA_API_TOKEN": "t"}),
+            patch("urllib.request.urlopen", return_value=response),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": True, "error": ""}),
+        ):
+            assert cjt._set_authorized_party_field("ABC-1", "Alice")["account_id"] == "a1"
+        with (
+            patch.object(cjt.jira_ops, "search_user", return_value={"found": False}),
+            patch.dict("os.environ", {"JIRA_EMAIL": "e", "JIRA_API_TOKEN": "t"}),
+        ):
+            response.read.return_value = b"[]"
+            with patch("urllib.request.urlopen", return_value=response):
+                assert "not found" in cjt._set_authorized_party_field("ABC-1", "Alice")["error"]
+        response.read.return_value = json.dumps([{"displayName": "Bob", "accountId": "b1"}]).encode()
+        with (
+            patch.object(cjt.jira_ops, "search_user", return_value={"found": False}),
+            patch.dict("os.environ", {"JIRA_EMAIL": "e", "JIRA_API_TOKEN": "t"}),
+            patch("urllib.request.urlopen", return_value=response),
+        ):
+            assert "not found" in cjt._set_authorized_party_field("ABC-1", "Alice")["error"]
+
+        with patch.object(cjt.jira_ops, "search_user", return_value={"found": False}):
+            assert cjt._set_assignee("ABC-1", "Nobody")["ok"] is False
+        with (
+            patch.object(
+                cjt.jira_ops, "search_user", return_value={"found": True, "account_id": "a1", "display_name": "Alice"}
+            ),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": True, "error": ""}),
+        ):
+            assert cjt._set_assignee("ABC-1", "Alice")["ok"] is True
+        with patch.object(cjt, "_jira_rest_put", return_value={"ok": False, "error": "bad"}):
+            assert cjt._set_jira_components("ABC-1", ["Comp"])["ok"] is False
+
+    def test_catalog_labels_links_and_extractors(self):
+        fake_catalog = MagicMock()
+        fake_catalog.load_catalog.return_value = object()
+        fake_catalog.resolve_jira_components.return_value = {"b": "Z", "a": None, "c": "Z"}
+        with patch.dict("sys.modules", {"component_catalog_ops": fake_catalog}):
+            assert cjt._resolve_jira_components_from_catalog(["a", "b"]) == (["Z"], ["a"])
+        assert cjt._extract_ticket_key("made RHOAIENG-123", "RHOAIENG") == "RHOAIENG-123"
+        assert cjt._extract_ticket_key("nothing", "RHOAIENG") is None
+        assert cjt._extract_key_from_url("https://x/browse/PSX-9") == "PSX-9"
+        assert cjt._extract_key_from_url("bad") is None
+        assert cjt._resolve_link_target("PSX", "https://x/RHOAIENG-1", None) == "RHOAIENG-1"
+        assert cjt._resolve_link_target("RHOAIENG", None, "https://x/PSX-1") == "PSX-1"
+        assert cjt._resolve_link_target("OCPEXCEPT", None, None) is None
+        with patch.object(cjt.jira_ops, "link_issues", return_value={"ok": True}):
+            assert cjt._link_tickets("A-1", "B-1") is True
+        with patch.object(cjt.jira_ops, "link_issues", return_value={"ok": False, "error": "already exists"}):
+            assert cjt._link_tickets("A-1", "B-1") is True
+        with patch.object(cjt.jira_ops, "link_issues", return_value={"ok": False, "error": "bad"}):
+            assert cjt._link_tickets("A-1", "B-1") is False
+
+    def test_catalog_resolution_and_link_deletion_branches(self):
+        fake_catalog = MagicMock()
+        fake_catalog.load_catalog.return_value = object()
+        fake_catalog.resolve_jira_components.return_value = {"a": None, "b": "B"}
+        with patch.dict("sys.modules", {"component_catalog_ops": fake_catalog}):
+            assert cjt._resolve_jira_components_from_catalog(["a", "b"]) == (["B"], ["a"])
+
+        links = [
+            SimpleNamespace(inwardIssue=None, outwardIssue=SimpleNamespace(key="OTHER-1"), type=None, id=1),
+            SimpleNamespace(
+                inwardIssue=None, outwardIssue=SimpleNamespace(key="B-1"), type=SimpleNamespace(name="Blocks"), id=2
+            ),
+        ]
+        client = MagicMock()
+        client.issue.return_value = SimpleNamespace(fields=SimpleNamespace(issuelinks=links))
+        with (
+            patch.object(cjt.jira_ops, "get_issue", return_value={}),
+            patch.object(cjt.jira_ops, "get_client", return_value=client),
+            patch.object(cjt.jira_ops, "delete_issue_link", return_value={"ok": True}),
+        ):
+            assert cjt._delete_link("A-1", "B-1", link_type="Related") is False
+            assert cjt._delete_link("A-1", "B-1", link_type="Blocks") is True
+            assert cjt._delete_link("A-1", "MISSING") is False
+
+    def test_label_and_link_mutations(self):
+        with patch.object(cjt, "_jira_rest_get", return_value=None):
+            assert cjt._set_labels_rest("A-1", ["x"])["ok"] is False
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": {"labels": ["x"]}}),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": True, "error": ""}),
+        ):
+            assert cjt._set_labels_rest("A-1", ["y"])["labels_set"]
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"labels": ["x"]}}):
+            assert cjt._enforce_labels("A-1", ["x"])["already_present"] is True
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value=None),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": True}),
+        ):
+            assert cjt._enforce_labels("A-1", ["x"])["method"] == "rest_api"
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": {"labels": []}}),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": False}),
+            patch.object(cjt.jira_ops, "update_issue", return_value={"error": "fallback"}),
+        ):
+            assert cjt._enforce_labels("A-1", ["x"])["ok"] is False
+        with patch.object(cjt, "_jira_rest_get", return_value=None):
+            assert cjt._verify_link_exists("A-1", "B-1") is True
+        with patch.object(
+            cjt, "_jira_rest_get", return_value={"fields": {"issuelinks": [{"inwardIssue": {"key": "B-1"}}]}}
+        ):
+            assert cjt._verify_link_exists("A-1", "B-1") is True
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"issuelinks": []}}):
+            assert cjt._verify_link_exists("A-1", "B-1") is False
+        with patch.object(
+            cjt, "_jira_rest_get", return_value={"fields": {"issuelinks": [{"inwardIssue": {"key": "OTHER-1"}}]}}
+        ):
+            assert cjt._verify_link_exists("A-1", "B-1") is False
+
+        with patch.object(cjt.jira_ops, "get_issue", return_value={"error": "bad"}):
+            assert cjt._delete_link("A-1", "B-1") is False
+        link = SimpleNamespace(
+            inwardIssue=SimpleNamespace(key="B-1"), outwardIssue=None, type=SimpleNamespace(name="Related"), id=4
+        )
+        client = MagicMock()
+        client.issue.return_value = SimpleNamespace(fields=SimpleNamespace(issuelinks=[link]))
+        with (
+            patch.object(cjt.jira_ops, "get_issue", return_value={}),
+            patch.object(cjt.jira_ops, "get_client", return_value=client),
+            patch.object(cjt.jira_ops, "delete_issue_link", return_value={"ok": True}),
+        ):
+            assert cjt._delete_link("A-1", "B-1") is True
+        with (
+            patch.object(cjt.jira_ops, "get_issue", return_value={}),
+            patch.object(cjt.jira_ops, "get_client", side_effect=RuntimeError()),
+        ):
+            assert cjt._delete_link("A-1", "B-1") is False
+
+
+class TestTicketWorkflows:
+    def test_create_ticket_builds_all_rhoaieng_purposes(self):
+        builders = {
+            "_build_rhoaieng_violation_report_description": {"version": 1},
+            "_build_rhoaieng_remediation_description": {"version": 1},
+            "_build_rhoaieng_description": {"version": 1},
+        }
+        for purpose, builder_name in (
+            ("violation_report", "_build_rhoaieng_violation_report_description"),
+            ("remediation", "_build_rhoaieng_remediation_description"),
+            ("approval", "_build_rhoaieng_description"),
+        ):
+            with (
+                patch.object(cjt, "fetch_template_description", return_value="template"),
+                patch.object(cjt, builder_name, return_value=builders[builder_name]),
+            ):
+                result = cjt.create_ticket(
+                    **_ticket_kwargs(
+                        "RHOAIENG",
+                        purpose=purpose,
+                        dry_run=True,
+                        jira_components=["Comp"],
+                        fix_target_version="rhoai-3.4",
+                        violation_jira_url="https://x/RHOAIENG-1",
+                    )
+                )
+            assert result["status"] == "dry_run"
+            assert result["issue_json"]["type"] in ("Bug", "Task")
+
+    def test_create_ticket_covers_long_summaries_and_fix_versions(self):
+        with patch.object(cjt, "fetch_template_description", return_value="template"):
+            for purpose in ("violation_report", "remediation"):
+                result = cjt.create_ticket(
+                    **_ticket_kwargs(
+                        "RHOAIENG",
+                        components=["a", "b", "c", "d"],
+                        purpose=purpose,
+                        dry_run=True,
+                        jira_components=["Comp"],
+                        fix_target_version="rhoai-3.4",
+                    )
+                )
+                assert result["issue_json"]["additionalAttributes"]["fixVersions"] == ["rhoai-3.4"]
+            for purpose in ("violation_report", "remediation"):
+                result = cjt.create_ticket(
+                    **_ticket_kwargs(
+                        "RHOAIENG",
+                        purpose=purpose,
+                        dry_run=True,
+                        jira_components=["Comp"],
+                    )
+                )
+                assert "fixVersions" not in result["issue_json"]["additionalAttributes"]
+
+    def test_create_ticket_keeps_watcher_boundary_mocked_for_empty_and_missing_results(self):
+        apply = {
+            "operations": [],
+            "verification": None,
+            "linked_to": [],
+            "description_filled": False,
+            "authorized_party_set": False,
+        }
+        with (
+            patch.object(cjt, "fetch_template_description", return_value="template"),
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": "RHOAIENG-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [None]}) as watchers,
+        ):
+            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG", jira_components=["Comp"]))
+        assert result["watchers"] is None
+        watchers.assert_not_called()
+
+        with (
+            patch.object(cjt, "fetch_template_description", return_value="template"),
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": "PSX-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [None]}) as watchers,
+        ):
+            result = cjt.create_ticket(**_ticket_kwargs("PSX"))
+        assert result["watchers"] is None
+        watchers.assert_called_once()
+
+    def test_create_ticket_handles_catalog_unmapped_and_post_creation_options(self):
+        with patch.object(cjt, "_resolve_jira_components_from_catalog", return_value=([], ["missing"])):
+            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG"))
+        assert result["status"] == "failed"
+        assert result["jira_components_unmapped"] == ["missing"]
+
+        apply = {
+            "operations": [],
+            "verification": None,
+            "linked_to": [],
+            "description_filled": False,
+            "authorized_party_set": False,
+        }
+        with (
+            patch.object(cjt, "fetch_template_description", return_value="template"),
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": "RHOAIENG-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_set_assignee", return_value={"action": "assignee"}),
+            patch.object(cjt, "_set_jira_components", return_value={"action": "components"}),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [{"ok": True}]}),
+        ):
+            result = cjt.create_ticket(
+                **_ticket_kwargs(
+                    "RHOAIENG",
+                    assignee="Alice",
+                    watcher_names=["Alice", "Alice"],
+                    jira_components=["Comp"],
+                )
+            )
+        assert result["status"] == "created"
+        assert result["watchers"] == {"ok": True}
+
+    def test_apply_and_verify_retries_without_sleep(self):
+        unmet = {"verified": False, "unmet": ["labels missing: ['x']", "links missing: ['A-1']"]}
+        with (
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", side_effect=[unmet, unmet, {"verified": True, "unmet": []}]),
+            patch.object(cjt, "_verify_link_exists", return_value=False),
+            patch.object(cjt, "_link_tickets", return_value=False),
+            patch("time.sleep"),
+        ):
+            result = cjt._apply_and_verify(
+                "PSX-1", "PSX", "summary", ["label"], "https://x/RHOAIENG-1", None, None, "rule", ["comp"], "v", "until"
+            )
+        assert result["verification"]["verified"] is True
+        assert any(op.get("action") == "link_retry" for op in result["operations"])
+
+    def test_create_ticket_dry_run_paths_and_failures(self):
+        assert cjt.create_ticket(**_ticket_kwargs("INVALID"))["status"] == "failed"
+        with patch.object(cjt, "_resolve_jira_components_from_catalog", side_effect=RuntimeError("missing")):
+            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG"))
+        assert result["status"] == "failed"
+        with patch.object(cjt, "_resolve_jira_components_from_catalog", return_value=([], ["component"])):
+            assert cjt.create_ticket(**_ticket_kwargs("RHOAIENG"))["status"] == "failed"
+        with patch.object(cjt, "fetch_template_description", return_value="template"):
+            for project in ("RHOAIENG", "PSX", "OCPEXCEPT"):
+                result = cjt.create_ticket(
+                    **_ticket_kwargs(project, dry_run=True, jira_components=["Comp"], summary_context="ctx")
+                )
+                assert result["status"] == "dry_run"
+        result = cjt.create_ticket(
+            **_ticket_kwargs(
+                "RHOAIENG",
+                purpose="remediation",
+                dry_run=True,
+                jira_components=["Comp"],
+                fix_target_version="rhoai-3.4",
+                violation_jira_url="https://x/RHOAIENG-1",
+            )
+        )
+        assert result["issue_json"]["type"] == "Bug"
+        with patch.object(cjt, "fetch_template_description", return_value="template"):
+            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG", jira_components=["Comp"], dry_run=True))
+        assert result["issue_json"]["type"] == "Task"
+
+    def test_create_ticket_creation_and_post_actions(self):
+        with patch.object(cjt.jira_ops, "create_issue", return_value={"error": "no"}):
+            assert cjt.create_ticket(**_ticket_kwargs("PSX"))["status"] == "failed"
+        apply = {
+            "operations": [],
+            "verification": {"verified": True},
+            "linked_to": [],
+            "description_filled": True,
+            "authorized_party_set": True,
+        }
+        with (
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": "PSX-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_set_assignee", return_value={"ok": True}),
+            patch.object(cjt, "_set_jira_components", return_value={"ok": True}),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [{"ok": True}]}),
+        ):
+            result = cjt.create_ticket(
+                **_ticket_kwargs("PSX", assignee="Alice", watcher_names=["Alice"], jira_components=["Comp"])
+            )
+        assert result["status"] == "created"
+        with (
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": None, "url": None}),
+            patch.object(cjt, "_apply_and_verify") as apply_mock,
+        ):
+            result = cjt.create_ticket(**_ticket_kwargs("PSX"))
+        assert result["status"] == "created"
+        apply_mock.assert_not_called()
+
+    def test_apply_verify_and_reconcile_paths(self):
+        with (
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True}),
+            patch.object(cjt, "_link_tickets"),
+            patch.object(cjt, "_fill_psx_template", return_value={"ok": True}),
+        ):
+            result = cjt._apply_and_verify("PSX-1", "PSX", "s", ["l"], None, None, None, "rule", ["comp"], "v", "until")
+        assert result["verification"]["verified"] is True
+        verification = {
+            "verified": False,
+            "unmet": [
+                "labels missing: ['x']",
+                "links missing: ['A-1']",
+                "authorized_party (customfield_10938) not set",
+                "description has 0 nodes, expected >= 15",
+            ],
+        }
+        with (
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", side_effect=[verification, {"verified": True}]),
+            patch.object(cjt, "_verify_link_exists", return_value=False),
+            patch.object(cjt, "_link_tickets", return_value=True),
+            patch.object(cjt, "_set_authorized_party_field", return_value={"ok": True}),
+            patch.object(cjt, "_fill_psx_template", return_value={"ok": True}),
+            patch("time.sleep"),
+        ):
+            result = cjt._apply_and_verify(
+                "PSX-1",
+                "PSX",
+                "s",
+                ["l"],
+                "https://x/RHOAIENG-1",
+                None,
+                "ABC-1",
+                "rule",
+                ["comp"],
+                "v",
+                "until",
+                authorized_party="Alice",
+            )
+        assert result["verification"]["verified"] is True
+
+        with patch.object(cjt, "_jira_rest_get", return_value=None):
+            assert cjt.reconcile_ticket(**_ticket_kwargs("PSX", ticket_key="PSX-1"))["status"] == "failed"
+        fields = {
+            "labels": [cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL],
+            "issuelinks": [],
+            "description": {
+                "content": list(range(15)),
+            },
+            "components": [],
+            "customfield_10938": {"displayName": "Alice"},
+        }
+        data = {"fields": fields}
+        with (
+            patch.object(cjt, "_jira_rest_get", side_effect=[data, data]),
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("PSX", ticket_key="PSX-1", authorized_party="Alice"))
+        assert result["status"] == "reconciled"
+        fields = {"labels": [], "issuelinks": [], "description": {}, "components": [], "customfield_10938": None}
+        with (
+            patch.object(cjt, "_jira_rest_get", side_effect=[{"fields": fields}, {"fields": fields}]),
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_link_tickets", return_value=True),
+            patch.object(cjt, "_fill_psx_template", return_value={"ok": True}),
+            patch.object(cjt, "_set_authorized_party_field", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": False, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(
+                **_ticket_kwargs(
+                    "PSX",
+                    ticket_key="PSX-1",
+                    rhoaieng_url="https://x/RHOAIENG-1",
+                    link_to="ABC-1",
+                    authorized_party="Alice",
+                )
+            )
+        assert result["status"] == "partial"
+
+    def test_apply_verify_and_reconcile_non_psx_and_catalog_paths(self):
+        verification = {"verified": False, "unmet": ["description has 0 nodes, expected >= 15"]}
+        with (
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_link_tickets", return_value=False),
+            patch.object(
+                cjt,
+                "_verify_ticket_state",
+                side_effect=[verification, {"verified": False, "unmet": []}, {"verified": False, "unmet": []}],
+            ),
+            patch.object(cjt, "_fill_psx_template"),
+            patch("time.sleep") as sleep,
+        ):
+            result = cjt._apply_and_verify(
+                "RHOAIENG-1",
+                "RHOAIENG",
+                "summary",
+                ["label"],
+                "https://x/PSX-1",
+                None,
+                "ABC-1",
+                "rule",
+                ["comp"],
+                "v",
+                "until",
+            )
+        assert result["verification"]["verified"] is False
+        assert sleep.call_count == cjt.MAX_VERIFY_RETRIES
+
+        fields = {
+            "labels": [],
+            "issuelinks": [{"inwardIssue": {"key": "RHOAIENG-1"}, "outwardIssue": {"key": "OTHER-1"}}],
+            "description": "not-adf",
+            "components": [{"name": "Existing"}],
+            "customfield_10938": None,
+        }
+        catalog = MagicMock()
+        catalog.extract_components_from_ticket.return_value = ["component"]
+        catalog.load_catalog.return_value = object()
+        catalog.resolve_jira_components.return_value = {"component": "Resolved"}
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_link_tickets", return_value=True),
+            patch.object(cjt, "_resolve_jira_components_from_catalog", return_value=([], [])),
+            patch.object(cjt, "_set_jira_components", return_value={"ok": True}) as set_components,
+            patch.object(cjt, "_set_authorized_party_field", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+            patch.dict("sys.modules", {"component_catalog_ops": catalog}),
+        ):
+            result = cjt.reconcile_ticket(
+                **_ticket_kwargs(
+                    "RHOAIENG",
+                    ticket_key="RHOAIENG-1",
+                    rhoaieng_url="https://x/RHOAIENG-2",
+                    link_to="ABC-1",
+                    authorized_party="Alice",
+                )
+            )
+        assert result["status"] == "reconciled"
+        set_components.assert_called_once_with("RHOAIENG-1", ["Existing", "Resolved"])
+
+    def test_reconcile_catalog_exception_and_idempotent_branches(self):
+        complete_fields = {
+            "labels": [cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL],
+            "issuelinks": [
+                {"inwardIssue": {"key": "PSX-1"}},
+                {"outwardIssue": {"key": "ABC-1"}},
+            ],
+            "description": {},
+            "components": [{"name": "Resolved"}],
+            "customfield_10938": None,
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": complete_fields}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(
+                **_ticket_kwargs(
+                    "RHOAIENG",
+                    ticket_key="RHOAIENG-1",
+                    rule="",
+                    psx_url="https://x/PSX-1",
+                    link_to="ABC-1",
+                    jira_components=["Resolved"],
+                )
+            )
+        assert result["status"] == "reconciled"
+
+        extracted_empty = MagicMock()
+        extracted_empty.extract_components_from_ticket.return_value = []
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": complete_fields}),
+            patch.object(cjt, "_resolve_jira_components_from_catalog", return_value=([], [])),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+            patch.dict("sys.modules", {"component_catalog_ops": extracted_empty}),
+        ):
+            result = cjt.reconcile_ticket(
+                **_ticket_kwargs("RHOAIENG", ticket_key="RHOAIENG-1", rule="", jira_components=None)
+            )
+        assert result["status"] == "reconciled"
+
+        catalog_failure = MagicMock()
+        catalog_failure.extract_components_from_ticket.return_value = ["component"]
+        catalog_failure.load_catalog.side_effect = RuntimeError("catalog unavailable")
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": complete_fields}),
+            patch.object(
+                cjt, "_resolve_jira_components_from_catalog", side_effect=RuntimeError("resolver unavailable")
+            ),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+            patch.dict("sys.modules", {"component_catalog_ops": catalog_failure}),
+        ):
+            result = cjt.reconcile_ticket(
+                **_ticket_kwargs("RHOAIENG", ticket_key="RHOAIENG-1", rule="", jira_components=None)
+            )
+        assert result["status"] == "reconciled"
+
+    def test_apply_verify_skips_already_present_link(self):
+        verification = {"verified": False, "unmet": ["links missing: ['PSX-1', 'ABC-1']"]}
+        with (
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_link_tickets", return_value=True),
+            patch.object(cjt, "_verify_ticket_state", side_effect=[verification, {"verified": True, "unmet": []}]),
+            patch.object(cjt, "_verify_link_exists", side_effect=[True, False]),
+            patch("time.sleep"),
+        ):
+            result = cjt._apply_and_verify(
+                "PSX-1",
+                "PSX",
+                "summary",
+                ["label"],
+                "https://x/RHOAIENG-1",
+                None,
+                "ABC-1",
+                "rule",
+                ["comp"],
+                "v",
+                "until",
+            )
+        assert result["verification"]["verified"] is True
+
+    def test_parse_args_and_main(self, monkeypatch, capsys):
+        argv = [
+            "prog",
+            "--project",
+            "PSX",
+            "--rule",
+            "rule",
+            "--components",
+            "a,b",
+            "--rhoai-version",
+            "v",
+            "--effective-until",
+            "until",
+            "--dry-run",
+        ]
+        monkeypatch.setattr("sys.argv", argv)
+        assert cjt.parse_args().dry_run is True
+        args = SimpleNamespace(
+            project="PSX",
+            rule="rule",
+            components="a,b",
+            justification=None,
+            rhoai_version="v",
+            effective_until="until",
+            rhoaieng_url=None,
+            violation_jira_url=None,
+            remediation_jira_url=None,
+            remediation_plan_url=None,
+            approval_jira_url=None,
+            psx_url=None,
+            link_to=None,
+            summary_context=None,
+            vendor_tag=None,
+            exception_scope=None,
+            exception_risk=None,
+            exception_remediation=None,
+            exception_impact=None,
+            template=None,
+            authorized_party=None,
+            watchers=None,
+            purpose="approval",
+            fix_target_version=None,
+            assignee=None,
+            jira_components=None,
+            reconcile=None,
+            dry_run=True,
+        )
+        with (
+            patch.object(cjt, "parse_args", return_value=args),
+            patch.object(cjt, "create_ticket", return_value={"status": "dry_run"}),
+        ):
+            assert cjt.main() == 0
+        args.reconcile = "PSX-1"
+        with (
+            patch.object(cjt, "parse_args", return_value=args),
+            patch.object(cjt, "reconcile_ticket", return_value={"status": "failed"}),
+        ):
+            assert cjt.main() == 1
+        output = capsys.readouterr().out
+        assert "status" in output
+
+    def test_main_preserves_explicit_template_values_and_reconcile_components(self, capsys):
+        args = SimpleNamespace(
+            project="PSX",
+            rule="hermetic_task.hermetic",
+            components="a,b",
+            justification="dev_preview",
+            rhoai_version="v1,v2",
+            effective_until="until",
+            rhoaieng_url=None,
+            violation_jira_url=None,
+            remediation_jira_url=None,
+            remediation_plan_url=None,
+            approval_jira_url=None,
+            psx_url=None,
+            link_to=None,
+            summary_context="summary",
+            vendor_tag="vendor",
+            exception_scope="scope",
+            exception_risk="risk",
+            exception_remediation="remediation",
+            exception_impact="impact",
+            template="hermetic_build",
+            authorized_party=None,
+            watchers=None,
+            purpose="approval",
+            fix_target_version=None,
+            assignee=None,
+            jira_components="Comp",
+            reconcile=None,
+            dry_run=True,
+        )
+        with (
+            patch.object(cjt, "parse_args", return_value=args),
+            patch.object(cjt, "create_ticket", return_value={"status": "dry_run"}),
+        ):
+            assert cjt.main() == 0
+
+        args.reconcile = "PSX-1"
+        with (
+            patch.object(cjt, "parse_args", return_value=args),
+            patch.object(cjt, "reconcile_ticket", return_value={"status": "reconciled"}),
+        ):
+            assert cjt.main() == 0
+        assert "dry_run" in capsys.readouterr().out
+
+    def test_script_entry_guard_exits_with_main_status(self, monkeypatch):
+        import runpy
+
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "create_jira_ticket.py",
+                "--project",
+                "PSX",
+                "--rule",
+                "rule",
+                "--components",
+                "component",
+                "--rhoai-version",
+                "v",
+                "--effective-until",
+                "until",
+                "--dry-run",
+            ],
+        )
+        with pytest.raises(SystemExit) as exit_info:
+            runpy.run_path(str(cjt.__file__), run_name="__main__")
+        assert exit_info.value.code == 0
+
+    def test_main_template_watchers_components_and_verification_failure(self, capsys):
+        args = SimpleNamespace(
+            project="PSX",
+            rule="rule:key",
+            components="a, b",
+            justification=None,
+            rhoai_version="v1, v2",
+            effective_until="until",
+            rhoaieng_url=None,
+            violation_jira_url="https://x/RHOAIENG-1",
+            remediation_jira_url="https://x/RHOAIENG-2",
+            remediation_plan_url=None,
+            approval_jira_url="https://x/RHOAIENG-3",
+            psx_url=None,
+            link_to=None,
+            summary_context=None,
+            vendor_tag=None,
+            exception_scope=None,
+            exception_risk=None,
+            exception_remediation=None,
+            exception_impact=None,
+            template="hermetic_build",
+            authorized_party=None,
+            watchers="Alice, Bob",
+            purpose="approval",
+            fix_target_version=None,
+            assignee=None,
+            jira_components="Comp",
+            reconcile=None,
+            dry_run=False,
+        )
+        result = {"status": "created", "verification": {"verified": False, "unmet": ["bad"]}}
+        with (
+            patch.object(cjt, "parse_args", return_value=args),
+            patch.object(cjt, "create_ticket", return_value=result),
+        ):
+            assert cjt.main() == 1
+        captured = capsys.readouterr()
+        assert "WARNING: Verification failed" in captured.err
+
+    def test_main_returns_failure_for_failed_create(self, capsys):
+        args = SimpleNamespace(
+            project="PSX",
+            rule="rule",
+            components="a",
+            justification=None,
+            rhoai_version="v",
+            effective_until="until",
+            rhoaieng_url=None,
+            violation_jira_url=None,
+            remediation_jira_url=None,
+            remediation_plan_url=None,
+            approval_jira_url=None,
+            psx_url=None,
+            link_to=None,
+            summary_context=None,
+            vendor_tag=None,
+            exception_scope=None,
+            exception_risk=None,
+            exception_remediation=None,
+            exception_impact=None,
+            template=None,
+            authorized_party=None,
+            watchers=None,
+            purpose="approval",
+            fix_target_version=None,
+            assignee=None,
+            jira_components=None,
+            reconcile=None,
+            dry_run=False,
+        )
+        with (
+            patch.object(cjt, "parse_args", return_value=args),
+            patch.object(cjt, "create_ticket", return_value={"status": "failed"}),
+        ):
+            assert cjt.main() == 1
+        assert "failed" in capsys.readouterr().out
