@@ -526,7 +526,7 @@ scope.
   validation, renderer fallback-table output, deterministic discovery failures,
   callable-ratio validation, pytest owner collection checks, continuous-
   integration gate commands, and coverage documentation.
-- Focused evidence: `3246 passed, 5 skipped`; owner collection and discovery
+- Focused evidence: `3800 passed, 5 skipped`; owner collection and discovery
   checks pass. The twelve `skills/conforma-analyze/scripts/` targets plus
   `scripts/conforma_constants.py`, `scripts/conforma_context_ops.py`,
   `scripts/conforma_counting.py`, `scripts/conforma_jira_ticket_ops.py`,
@@ -560,6 +560,7 @@ scope.
   plus `scripts/konflux_environment.py`,
   `scripts/konflux_tenant_env_discovery.py`,
   `scripts/run_long_task.py`, and `scripts/yaml_ops.py`
+  plus `skills/conforma-exception/scripts/add_jira_watchers.py`
   pass at 99% or higher for line, branch, and callable coverage.
 - Current global dynamic gate: not complete. The gate still reports numerous
   root shared scripts and other Conforma skill scripts below 99%, including

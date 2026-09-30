@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 import stat
 import subprocess
 import sys
@@ -895,3 +896,38 @@ class TestMain:
         ):
             assert conforma_ec_validate.main() == 0
         assert json.loads(capsys.readouterr().out) == {"covered_count": 0}
+
+    def test_unknown_command_prints_help_and_returns_failure(self):
+        with patch(
+            "conforma_ec_validate.argparse.ArgumentParser.parse_args",
+            return_value=type("Args", (), {"command": "unknown"})(),
+        ), patch("conforma_ec_validate.argparse.ArgumentParser.print_help") as print_help:
+            assert conforma_ec_validate.main() == 1
+        print_help.assert_called_once_with()
+
+    def test_module_entry_point_runs_main(self, tmp_path):
+        csv_path = tmp_path / "report.csv"
+        csv_path.write_text("component_name,image\ncomponent,quay.io/example/image@sha256:abc\n")
+        output_path = tmp_path / "spec.json"
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "conforma_ec_validate.py",
+                "build-snapshot",
+                "--csv",
+                str(csv_path),
+                "--output",
+                str(output_path),
+            ],
+        ):
+            with pytest.raises(SystemExit, match="0"):
+                runpy.run_path(
+                    str(Path(conforma_ec_validate.__file__)),
+                    run_name="__main__",
+                )
+        assert json.loads(output_path.read_text()) == {
+            "components": [
+                {"name": "component", "containerImage": "quay.io/example/image@sha256:abc"},
+            ]
+        }

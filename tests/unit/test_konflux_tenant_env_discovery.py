@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 import sys
 import types
 from datetime import datetime, timezone, timedelta
@@ -549,3 +550,16 @@ class TestMain:
                 with patch.object(sys, "argv", ["script", "--tenant", "rhoai-tenant"]):
                     assert konflux_tenant_env_discovery.main() == 0
         environment.load.assert_called_once_with()
+
+    def test_module_entry_point_exits_with_main_result(self, monkeypatch):
+        gitlab_module = types.ModuleType("gitlab")
+        gitlab_module.Gitlab = MagicMock()
+        gitlab_ops = types.ModuleType("gitlab_ops")
+        gitlab_ops.discover_token = MagicMock(return_value=None)
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+        monkeypatch.setattr(sys, "argv", ["konflux_tenant_env_discovery.py", "--tenant", "rhoai-tenant"])
+        with patch.dict(sys.modules, {"gitlab": gitlab_module, "gitlab_ops": gitlab_ops}):
+            with pytest.raises(SystemExit) as exc_info:
+                runpy.run_path(konflux_tenant_env_discovery.__file__, run_name="__main__")
+        assert exc_info.value.code == 9
