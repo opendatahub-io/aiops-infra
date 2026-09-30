@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
+import runpy
+import sys
 import subprocess
 from unittest.mock import MagicMock, patch
 
+import pytest
 import git_ops
 
 
@@ -190,6 +194,26 @@ class TestDetectRemote:
 
         assert result == {"error": "git command timed out"}
 
+    def test_empty_remote_url(self):
+        with patch.object(
+            git_ops.subprocess,
+            "run",
+            return_value=_completed(stdout="\n"),
+        ):
+            result = git_ops.detect_remote(remote="upstream")
+
+        assert result == {"error": "Remote 'upstream' returned an empty URL"}
+
+    def test_malformed_remote_url(self):
+        with patch.object(
+            git_ops.subprocess,
+            "run",
+            return_value=_completed(stdout="not-a-remote-url\n"),
+        ):
+            result = git_ops.detect_remote()
+
+        assert result == {"error": "Unrecognised git URL format: not-a-remote-url"}
+
     def test_custom_cwd_and_remote(self, monkeypatch):
         monkeypatch.delenv("GITLAB_HOST", raising=False)
         monkeypatch.delenv("GL_HOST", raising=False)
@@ -204,3 +228,54 @@ class TestDetectRemote:
         call_args = mock_run.call_args
         assert call_args[0][0] == ["git", "remote", "get-url", "upstream"]
         assert call_args[1]["cwd"] == "/some/path"
+
+
+class TestMain:
+    def test_parse_url_command(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["git_ops.py", "parse-url", "--url", "https://github.com/org/repo.git"],
+        )
+
+        git_ops.main()
+
+        assert capsys.readouterr().out == (
+            '{\n  "host": "github.com",\n  "repo_path": "org/repo",\n  "scheme": "https"\n}\n'
+        )
+
+    def test_detect_remote_command(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["git_ops.py", "detect-remote", "--remote", "upstream", "--cwd", "/repo"],
+        )
+        with patch.object(
+            git_ops,
+            "detect_remote",
+            return_value={"platform": "github", "repo_path": "org/repo"},
+        ) as detect_remote:
+            git_ops.main()
+
+        detect_remote.assert_called_once_with(cwd="/repo", remote="upstream")
+        assert capsys.readouterr().out == '{\n  "platform": "github",\n  "repo_path": "org/repo"\n}\n'
+
+    def test_invalid_command_prints_help_and_exits(self):
+        parser = MagicMock()
+        parser.parse_args.return_value = argparse.Namespace(command="unsupported")
+        with patch.object(git_ops.argparse, "ArgumentParser", return_value=parser):
+            with pytest.raises(SystemExit, match="1"):
+                git_ops.main()
+
+        parser.print_help.assert_called_once_with()
+
+    def test_module_entry_point(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["scripts/git_ops.py", "parse-url", "--url", "https://github.com/org/repo"],
+        )
+
+        runpy.run_path("scripts/git_ops.py", run_name="__main__")
+
+        assert '"repo_path": "org/repo"' in capsys.readouterr().out

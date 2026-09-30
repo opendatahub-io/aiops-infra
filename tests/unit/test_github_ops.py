@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sys
+import runpy
 from unittest.mock import MagicMock, patch
 
+import pytest
 import github_ops
 
 _MOCK_GH_PATH = "/usr/bin/gh"
@@ -52,6 +55,18 @@ class TestVerifyAuth:
         assert result["ok"] is False
         assert "token" in result["error"].lower()
 
+    def test_other_api_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=_mock_response(500)):
+                result = github_ops.verify_auth()
+        assert result == {"ok": False, "user": None, "error": "GitHub API error 500"}
+
+    def test_request_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", side_effect=github_ops.requests.Timeout("down")):
+                result = github_ops.verify_auth()
+        assert "request failed" in result["error"]
+
 
 def _patch_no_env_token():
     """Clear GITHUB_TOKEN/GH_TOKEN so get_token() falls through to the gh CLI path."""
@@ -91,6 +106,46 @@ class TestGetToken:
         with patch.dict("os.environ", {"GH_TOKEN": "ghp_alt"}, clear=True):
             assert github_ops.get_token() == "ghp_alt"
 
+    def test_gh_missing_from_path(self):
+        with _patch_no_env_token(), patch.object(github_ops.shutil, "which", return_value=None):
+            assert github_ops.get_token() == ""
+
+    def test_gh_timeout(self):
+        import subprocess as _subprocess
+
+        with (
+            _patch_no_env_token(),
+            patch.object(github_ops, "_run_gh", side_effect=_subprocess.TimeoutExpired("gh", 10)),
+        ):
+            assert github_ops.get_token() == ""
+
+    def test_whitespace_token_is_ignored(self):
+        with patch.dict("os.environ", {"GITHUB_TOKEN": "  ", "GH_TOKEN": "  "}, clear=True):
+            with patch.object(github_ops, "_run_gh", return_value=_completed(stdout="cli-token")):
+                assert github_ops.get_token() == "cli-token"
+
+
+class TestRunGh:
+    def test_missing_cli_raises(self):
+        with patch.object(github_ops.shutil, "which", return_value=None):
+            with pytest.raises(FileNotFoundError, match="gh.*not found"):
+                github_ops._run_gh(["auth", "token"])
+
+    def test_invokes_cli_with_timeout(self):
+        completed = _completed(stdout="token")
+        with (
+            _patch_which(),
+            patch.object(github_ops.subprocess, "run", return_value=completed) as run,
+        ):
+            assert github_ops._run_gh(["auth", "token"], timeout=7) is completed
+        run.assert_called_once_with(
+            [_MOCK_GH_PATH, "auth", "token"],
+            capture_output=True,
+            text=True,
+            timeout=7,
+            close_fds=True,
+        )
+
 
 class TestCreatePr:
     def test_success(self):
@@ -125,6 +180,36 @@ class TestCreatePr:
         assert "error" in result
         assert "422" in result["error"]
 
+    @pytest.mark.parametrize("status", [200, 201])
+    def test_success_statuses(self, status):
+        response = _mock_response(status, json_data={"html_url": "url", "number": 3})
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "post", return_value=response):
+                assert github_ops.create_pr("o/r", "t", "b", "head") == {
+                    "pr_url": "url",
+                    "pr_number": 3,
+                }
+
+    def test_no_token(self):
+        with patch.object(github_ops, "get_token", return_value=""):
+            assert "token" in github_ops.create_pr("o/r", "t", "b", "head")["error"]
+
+    def test_api_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "post", return_value=_mock_response(500, text="bad")):
+                assert "500" in github_ops.create_pr("o/r", "t", "b", "head")["error"]
+
+    @pytest.mark.parametrize("data", [{}, {"html_url": "url"}, {"number": 1}])
+    def test_missing_pr_identifiers(self, data):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "post", return_value=_mock_response(201, json_data=data)):
+                assert "could not determine" in github_ops.create_pr("o/r", "t", "b", "head")["error"]
+
+    def test_request_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "post", side_effect=github_ops.requests.Timeout("down")):
+                assert "request failed" in github_ops.create_pr("o/r", "t", "b", "head")["error"]
+
 
 class TestGetFile:
     def test_success(self):
@@ -158,6 +243,54 @@ class TestGetFile:
         assert "error" in result
         assert "not found" in result["error"].lower()
 
+    def test_no_token(self):
+        with patch.object(github_ops, "get_token", return_value=""):
+            assert "token" in github_ops.get_file("o/r", "f")["error"]
+
+    def test_raw_content(self):
+        response = _mock_response(200, json_data={"content": "plain", "sha": "s"})
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=response):
+                assert github_ops.get_file("o/r", "/f", "dev") == {"content": "plain", "sha": "s"}
+
+    def test_api_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=_mock_response(500, text="bad")):
+                assert "500" in github_ops.get_file("o/r", "f")["error"]
+
+    def test_missing_sha(self):
+        response = _mock_response(200, json_data={"content": "plain"})
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=response):
+                assert "missing file sha" in github_ops.get_file("o/r", "f")["error"]
+
+    def test_request_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", side_effect=github_ops.requests.Timeout("down")):
+                assert "request failed" in github_ops.get_file("o/r", "f")["error"]
+
+    def test_decode_error(self):
+        response = _mock_response(200, json_data={"encoding": "base64", "content": "%%%", "sha": "s"})
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with (
+                patch.object(github_ops.requests, "get", return_value=response),
+                patch.object(github_ops.base64, "b64decode", side_effect=ValueError("bad base64")),
+            ):
+                assert "decode file content" in github_ops.get_file("o/r", "f")["error"]
+
+    def test_unicode_error(self):
+        response = _mock_response(200, json_data={"encoding": "base64", "content": "//4=", "sha": "s"})
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=response):
+                assert "decode file content" in github_ops.get_file("o/r", "f")["error"]
+
+    def test_unexpected_error(self):
+        response = _mock_response(200, json_data={"encoding": "base64", "content": "aA==", "sha": "s"})
+        response.json.side_effect = RuntimeError("broken")
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=response):
+                assert github_ops.get_file("o/r", "f") == {"error": "broken"}
+
 
 class TestGetRepo:
     def test_success(self):
@@ -188,6 +321,29 @@ class TestGetRepo:
         assert "error" in result
         assert "not found" in result["error"].lower()
 
+    def test_no_token(self):
+        with patch.object(github_ops, "get_token", return_value=""):
+            assert "token" in github_ops.get_repo("o/r")["error"]
+
+    def test_api_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=_mock_response(500, text="bad")):
+                assert "500" in github_ops.get_repo("o/r")["error"]
+
+    @pytest.mark.parametrize("data", [{"default_branch": "main"}, {"full_name": "o/r"}, None])
+    def test_invalid_response(self, data):
+        response = _mock_response(200, json_data=data)
+        if data is None:
+            response.json.return_value = None
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=response):
+                assert "parse repo response" in github_ops.get_repo("o/r")["error"]
+
+    def test_request_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", side_effect=github_ops.requests.Timeout("down")):
+                assert "request failed" in github_ops.get_repo("o/r")["error"]
+
 
 class TestCheckIssuesEnabled:
     def test_enabled(self):
@@ -214,6 +370,20 @@ class TestCheckIssuesEnabled:
 
         assert "error" in result
         assert "not found" in result["error"].lower()
+
+    def test_no_token(self):
+        with patch.object(github_ops, "get_token", return_value=""):
+            assert "token" in github_ops.check_issues_enabled("o/r")["error"]
+
+    def test_api_error_other_than_not_found(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=_mock_response(500)):
+                assert "500" in github_ops.check_issues_enabled("o/r")["error"]
+
+    def test_request_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", side_effect=github_ops.requests.Timeout("down")):
+                assert "request failed" in github_ops.check_issues_enabled("o/r")["error"]
 
 
 class TestCreateIssue:
@@ -284,6 +454,10 @@ class TestCreateIssue:
                 result = github_ops.create_issue("org/repo", "Title", "Body")
 
         assert "error" in result
+
+    def test_no_token(self):
+        with patch.object(github_ops, "get_token", return_value=""):
+            assert "token" in github_ops.create_issue("o/r", "t", "b")["error"]
 
 
 class TestSearchIssues:
@@ -421,3 +595,97 @@ class TestCheckWorkflowRun:
                 result = github_ops.check_workflow_run("org/repo", 99)
 
         assert "error" in result
+
+    def test_no_token(self):
+        with patch.object(github_ops, "get_token", return_value=""):
+            assert "token" in github_ops.check_workflow_run("o/r", 99)["error"]
+
+    def test_api_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=_mock_response(500, text="bad")):
+                assert "500" in github_ops.check_workflow_run("o/r", 99)["error"]
+
+    def test_request_error(self):
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", side_effect=github_ops.requests.Timeout("down")):
+                assert "request failed" in github_ops.check_workflow_run("o/r", 99)["error"]
+
+    @pytest.mark.parametrize("data", [{"status": "queued"}, {"conclusion": "failure"}, None])
+    def test_response_fallbacks_and_parse_error(self, data):
+        response = _mock_response(200, json_data=data)
+        if data is None:
+            response.json.return_value = MagicMock(get=MagicMock(side_effect=TypeError("bad response")))
+        with patch.object(github_ops, "get_token", return_value="token"):
+            with patch.object(github_ops.requests, "get", return_value=response):
+                result = github_ops.check_workflow_run("o/r", 99)
+        if data is None:
+            assert "parse workflow" in result["error"]
+        else:
+            assert result["status"] == data.get("status", "")
+
+
+class TestMain:
+    @pytest.mark.parametrize(
+        ("argv", "function", "result"),
+        [
+            (["verify-auth"], "verify_auth", {"ok": True}),
+            (["get-file", "--repo", "o/r", "--path", "f"], "get_file", {"sha": "s"}),
+            (["get-repo", "--repo", "o/r"], "get_repo", {"full_name": "o/r"}),
+            (
+                ["create-pr", "--repo", "o/r", "--title", "t", "--body", "b", "--head", "h"],
+                "create_pr",
+                {"pr_number": 1},
+            ),
+            (["check-issues-enabled", "--repo", "o/r"], "check_issues_enabled", {"enabled": True}),
+            (
+                ["create-issue", "--repo", "o/r", "--title", "t", "--body", "b", "--label", "bug"],
+                "create_issue",
+                {"issue_number": 1},
+            ),
+            (
+                ["search-issues", "--repo", "o/r", "--label", "bug", "--title-keywords", "test"],
+                "search_issues",
+                {"issues": [], "total": 0},
+            ),
+            (["check-workflow-run", "--repo", "o/r", "--run-id", "1"], "check_workflow_run", {"status": "done"}),
+        ],
+    )
+    def test_dispatches_each_command(self, argv, function, result, monkeypatch, capsys):
+        import konflux_environment
+
+        monkeypatch.setattr(konflux_environment, "load", lambda: None)
+        called = {}
+
+        def fake(*args, **kwargs):
+            called["args"] = args
+            called["kwargs"] = kwargs
+            return result
+
+        monkeypatch.setattr(github_ops, function, fake)
+        monkeypatch.setattr(sys, "argv", ["github_ops.py", *argv])
+        github_ops.main()
+
+        assert result == __import__("json").loads(capsys.readouterr().out)
+        assert "args" in called
+
+    def test_unknown_command_prints_help_and_exits(self, monkeypatch):
+        import konflux_environment
+        from types import SimpleNamespace
+
+        parser = MagicMock()
+        parser.parse_args.return_value = SimpleNamespace(command="unknown")
+        monkeypatch.setattr(konflux_environment, "load", lambda: None)
+        monkeypatch.setattr(github_ops.argparse, "ArgumentParser", lambda **_: parser)
+
+        with pytest.raises(SystemExit, match="1"):
+            github_ops.main()
+        parser.print_help.assert_called_once_with()
+
+    def test_script_entrypoint(self, monkeypatch, capsys):
+        import konflux_environment
+
+        monkeypatch.setattr(konflux_environment, "load", lambda: None)
+        monkeypatch.setattr(sys, "argv", ["github_ops.py", "verify-auth"])
+        with patch.dict("os.environ", {}, clear=True):
+            runpy.run_path(github_ops.__file__, run_name="__main__")
+        assert "No GitHub token found" in capsys.readouterr().out

@@ -554,7 +554,9 @@ scope.
   `scripts/component_catalog_ops.py`,
   `scripts/conforma_jira_adjudication_ops.py`,
   `scripts/conforma_jira_mapping_ops.py`, and
-  `scripts/conforma_policy_ops.py`
+  `scripts/conforma_policy_ops.py`, plus
+  `scripts/git_ops.py`, `scripts/github_ops.py`,
+  `scripts/conforma_slack_ops.py`, and `scripts/slack_ops.py`
   pass at 99% or higher for line, branch, and callable coverage.
 - Current global dynamic gate: not complete. The gate still reports numerous
   root shared scripts and other Conforma skill scripts below 99%, including
