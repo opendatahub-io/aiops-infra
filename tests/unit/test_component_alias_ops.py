@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import component_alias_ops as mod
+import argparse
+import json
+import pytest
+import runpy
+import sys
 
 
 class TestLoadAliases:
@@ -35,6 +40,22 @@ class TestLoadAliases:
         assert aliases["a"] == {"a", "b"}
         assert aliases["x"] == {"x", "y", "z"}
         assert aliases["z"] == {"x", "y", "z"}
+
+    def test_invalid_top_level_shape_returns_empty_dict(self, tmp_path):
+        f = tmp_path / "aliases.yaml"
+        f.write_text("alias_groups: {}\n")
+        assert mod.load_aliases(f) == {}
+
+    def test_groups_without_names_or_with_one_name_are_ignored(self, tmp_path):
+        f = tmp_path / "aliases.yaml"
+        f.write_text(
+            "alias_groups:\n"
+            "  - {}\n"
+            "  - names: null\n"
+            "  - names: [only-one]\n"
+            "  - names: [a, b]\n"
+        )
+        assert mod.load_aliases(f) == {"a": {"a", "b"}, "b": {"a", "b"}}
 
 
 class TestExpandComponentSet:
@@ -79,3 +100,62 @@ class TestFindAliasMatch:
 
     def test_returns_none_with_empty_aliases(self):
         assert mod.find_alias_match({"a"}, "b", {}) is None
+
+    def test_returns_none_when_alias_group_has_no_requested_overlap(self):
+        aliases = {"a": {"a", "b"}, "b": {"a", "b"}}
+        assert mod.find_alias_match({"unrelated"}, "b", aliases) is None
+
+
+class TestMain:
+    def test_expand_command_prints_expanded_json(self, tmp_path, capsys, monkeypatch):
+        aliases_file = tmp_path / "aliases.yaml"
+        aliases_file.write_text("alias_groups:\n  - names: [old, new]\n")
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["component_alias_ops.py", "expand", "--components", " old,other ", "--aliases-file", str(aliases_file)],
+        )
+
+        assert mod.main() == 0
+        output = json.loads(capsys.readouterr().out)
+        assert output == {
+            "original": ["old", "other"],
+            "expanded": ["new", "old", "other"],
+            "added": ["new"],
+        }
+
+    def test_list_command_deduplicates_alias_groups(self, tmp_path, capsys, monkeypatch):
+        aliases_file = tmp_path / "aliases.yaml"
+        aliases_file.write_text("alias_groups:\n  - names: [old, new]\n")
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["component_alias_ops.py", "list", "--aliases-file", str(aliases_file)],
+        )
+
+        assert mod.main() == 0
+        assert json.loads(capsys.readouterr().out) == {"alias_groups": [["new", "old"]]}
+
+    def test_unrecognized_command_prints_help(self, capsys, monkeypatch):
+        monkeypatch.setattr(
+            mod.argparse.ArgumentParser,
+            "parse_args",
+            lambda _parser: argparse.Namespace(command="unknown"),
+        )
+
+        assert mod.main() == 1
+        assert "usage:" in capsys.readouterr().out
+
+    def test_module_entry_point_runs_main(self, tmp_path, capsys, monkeypatch):
+        aliases_file = tmp_path / "aliases.yaml"
+        aliases_file.write_text("alias_groups:\n  - names: [old, new]\n")
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["component_alias_ops.py", "list", "--aliases-file", str(aliases_file)],
+        )
+
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(mod.__file__, run_name="__main__")
+        assert exc_info.value.code == 0
+        assert json.loads(capsys.readouterr().out) == {"alias_groups": [["new", "old"]]}

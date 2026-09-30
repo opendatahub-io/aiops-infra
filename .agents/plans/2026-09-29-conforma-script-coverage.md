@@ -546,7 +546,11 @@ scope.
   `scripts/conforma_ec_validate.py`,
   `scripts/conforma_release_component_ops.py`,
   `scripts/conforma_runtime_failure.py`, and
-  `scripts/verify_conforma_prerequisites.py`
+  `scripts/verify_conforma_prerequisites.py`, plus
+  `scripts/bootstrap_conforma_runtime.py`,
+  `scripts/component_alias_ops.py`,
+  `scripts/jira_ops.py`, and
+  `scripts/release_dates.py`
   pass at 99% or higher for line, branch, and callable coverage.
 - Current global dynamic gate: not complete. The gate still reports numerous
   root shared scripts and other Conforma skill scripts below 99%, including

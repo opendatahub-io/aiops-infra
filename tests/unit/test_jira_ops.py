@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import importlib
+import runpy
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -36,6 +40,20 @@ class TestVerifyAuth:
 
 
 class TestGetClient:
+    def test_import_adds_scripts_directory_to_sys_path(self, monkeypatch):
+        scripts_dir = str(Path(jira_ops.__file__).resolve().parent)
+        class PathList(list):
+            def __contains__(self, item):
+                if item == scripts_dir:
+                    return False
+                return super().__contains__(item)
+
+        monkeypatch.setattr(sys, "path", PathList(sys.path))
+
+        importlib.reload(jira_ops)
+
+        assert sys.path[0] == scripts_dir
+
     def test_requires_email_and_token(self, monkeypatch):
         monkeypatch.delenv("JIRA_EMAIL", raising=False)
         monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
@@ -63,6 +81,22 @@ class TestGetClient:
 
 
 class TestGetIssue:
+    def test_unknown_extra_field_exercises_unselected_fields(self):
+        client = _mock_client()
+        issue = MagicMock()
+        issue.key = "ABC-0"
+        issue.fields.summary = "Minimal"
+        issue.fields.status.name = "Open"
+        issue.fields.issuetype.name = "Task"
+        issue.fields.assignee = None
+        client.issue.return_value = issue
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.get_issue("ABC-0", fields=["not-a-supported-field"])
+
+        assert result["key"] == "ABC-0"
+        assert set(result) == {"key", "summary", "status", "issue_type", "assignee"}
+
     def test_success_base_fields(self):
         client = _mock_client()
         issue = MagicMock()
@@ -398,10 +432,36 @@ class TestIssueHistory:
         assert result["issues"][0]["affected_versions"] == ["RHOAI 3.6"]
         assert result["issues"][0]["links"][0]["key"] == "A-3"
 
+    def test_unavailable_affected_versions_are_explicit(self):
+        client = _mock_client()
+        issue = MagicMock()
+        issue.key = "A-3"
+        del issue.fields.versions
+        result_set = MagicMock()
+        result_set.__iter__ = lambda self: iter([issue])
+        result_set.total = 1
+        client.search_issues.return_value = result_set
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.search_issues("project = A", fields=["key", "affected_versions"])
+
+        entry = result["issues"][0]
+        assert entry["affected_versions"] == []
+        assert entry["field_errors"] == ["versions unavailable"]
+
     def test_history_and_comments_report_unexpected_failures(self, monkeypatch):
         monkeypatch.setattr(jira_ops, "get_client", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
         assert jira_ops.get_comments("A-1")["ok"] is False
         assert jira_ops.get_issue_history("A-1")["ok"] is False
+
+    def test_history_reports_jira_errors(self):
+        client = _mock_client()
+        client.issue.side_effect = JIRAError("forbidden")
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.get_issue_history("A-1")
+        assert result["ok"] is False
+        assert result["history"] == []
+        assert "forbidden" in result["error"]
 
     def test_pagination_rejects_non_positive_page_size(self):
         with pytest.raises(ValueError, match="positive"):
@@ -417,6 +477,22 @@ class TestIssueHistory:
         assert [issue["key"] for issue in result["issues"]] == ["A-1", "A-2"]
         assert result["complete"] is True
         assert len(result["pages"]) == 2
+
+    def test_search_issues_paginated_stops_on_short_page(self, monkeypatch):
+        monkeypatch.setattr(
+            jira_ops,
+            "search_issues",
+            lambda *args, **kwargs: {"issues": [{"key": "A-1"}], "total": 3},
+        )
+
+        result = jira_ops.search_issues_paginated("project = A", max_results=2)
+
+        assert result == {
+            "issues": [{"key": "A-1"}],
+            "total": 3,
+            "complete": False,
+            "pages": [{"start_at": 0, "count": 1, "total": 3}],
+        }
 
     def test_custom_fields(self):
         client = _mock_client()
@@ -588,6 +664,15 @@ class TestSearchUser:
             "display_name": "Nobody Here",
             "found": False,
         }
+
+    def test_mismatched_user_is_not_found(self):
+        client = _mock_client()
+        client.search_users.return_value = [MagicMock(accountId="acc-1", displayName="Alice")]
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.search_user("Bob")
+
+        assert result == {"account_id": None, "display_name": "Bob", "found": False}
 
 
 class TestLinkIssues:
@@ -1011,3 +1096,18 @@ class TestMainCLI:
             jira_ops.main()
         assert exc_info.value.code == 1
         assert "usage" in capsys.readouterr().out.lower()
+
+    def test_module_entrypoint_invokes_main(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", ["jira_ops.py"])
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(str(Path(jira_ops.__file__).resolve()), run_name="__main__")
+
+        assert exc_info.value.code == 1
+        assert "usage" in capsys.readouterr().out.lower()
+
+
+class TestJiraSearchError:
+    def test_to_dict_without_status(self):
+        error = jira_ops.JiraSearchError("bad query", "project = NOPE")
+
+        assert error.to_dict() == {"error": "bad query", "jql": "project = NOPE"}

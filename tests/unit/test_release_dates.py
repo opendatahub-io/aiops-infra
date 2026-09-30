@@ -807,6 +807,49 @@ class TestFetchReleaseData:
             result = mod._fetch_release_data()
             assert result is None or not isinstance(result, dict) or result == {}
 
+    def test_import_without_yaml_dependency_sets_yaml_to_none(self):
+        import builtins
+        import importlib
+
+        original_import = builtins.__import__
+
+        def reject_yaml(name, *args, **kwargs):
+            if name == "yaml":
+                raise ImportError("yaml unavailable")
+            return original_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=reject_yaml):
+            importlib.reload(mod)
+        try:
+            assert mod._yaml is None
+        finally:
+            importlib.reload(mod)
+
+    def test_yaml_unavailable_returns_none(self, capsys):
+        with patch.object(mod, "_yaml", None):
+            assert mod._fetch_release_data() is None
+        assert "PyYAML not available" in capsys.readouterr().err
+
+    def test_yaml_mapping_is_not_a_dict_returns_none(self):
+        fake_yaml = type("FakeYaml", (), {"safe_load": staticmethod(lambda content: [content])})
+        with (
+            patch.object(mod, "_yaml", fake_yaml),
+            patch("github_ops.get_file", return_value={"content": "items", "sha": "abc"}),
+        ):
+            assert mod._fetch_release_data() is None
+
+    def test_yaml_parser_exception_returns_none(self, capsys):
+        def fail(_content):
+            raise ValueError("invalid")
+
+        fake_yaml = type("FakeYaml", (), {"safe_load": staticmethod(fail)})
+        with (
+            patch.object(mod, "_yaml", fake_yaml),
+            patch("github_ops.get_file", return_value={"content": "invalid", "sha": "abc"}),
+        ):
+            assert mod._fetch_release_data() is None
+        assert "Failed to parse rhai-release-data.yaml" in capsys.readouterr().err
+
 
 # ---------------------------------------------------------------------------
 # list_all includes upcoming_release_date
@@ -827,6 +870,117 @@ class TestListAllUpcomingReleaseDate:
         ):
             for row in mod.list_all():
                 assert "upcoming_release_date" in row
+
+
+class TestMalformedReleaseDataEntries:
+    def test_upcoming_release_skips_non_mapping_and_missing_product(self):
+        fixture = {
+            "supported": [
+                None,
+                {"version": "3.5"},
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            assert mod.get_upcoming_release_date("rhoai-3.5") is None
+
+    def test_upcoming_release_skips_non_mapping_milestone_and_missing_date(self):
+        fixture = {
+            "supported": [
+                {
+                    "version": "3.5",
+                    "products": {
+                        "rhoai": {
+                            "milestones": [None, {"type": "ga"}, {"type": "ga", "date": "2026-08-20"}],
+                        }
+                    },
+                }
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            assert mod.get_upcoming_release_date("rhoai-3.5") == "2026-08-20"
+
+    def test_eos_skips_non_mapping_entry(self):
+        fixture = {"supported": [None, {"version": "3.5", "support": {"end_of_support": "2027-01-05"}}]}
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            assert mod._get_eos_from_remote("rhoai-3.5") == "2027-01-05"
+
+    def test_code_freeze_skips_non_mapping_milestone_and_missing_date(self):
+        fixture = {
+            "supported": [
+                {
+                    "version": "3.5",
+                    "products": {
+                        "rhoai": {
+                            "milestones": [None, {"type": "ga_code_freeze"}, {"type": "ga_code_freeze", "date": "2026-07-24"}],
+                        }
+                    },
+                }
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            assert mod.get_code_freeze_date("rhoai-3.5") == "2026-07-24"
+
+    def test_ga_generic_code_freeze_without_date_is_not_selected(self):
+        fixture = {
+            "supported": [
+                {
+                    "version": "3.5",
+                    "products": {"rhoai": {"milestones": [{"type": "code_freeze"}]}},
+                }
+            ]
+        }
+        with patch.object(mod, "_fetch_release_data", return_value=fixture):
+            assert mod.get_code_freeze_date("rhoai-3.5") is None
+
+    def test_list_all_skips_non_mapping_and_versionless_entries(self):
+        with patch.object(
+            mod,
+            "_fetch_release_data",
+            return_value={"supported": [None, {}, {"version": ""}]},
+        ):
+            assert mod.list_all() == []
+
+
+class TestMain:
+    def test_list_mode_prints_json_and_returns_zero(self, monkeypatch, capsys):
+        monkeypatch.setattr(mod.sys, "argv", ["release_dates.py", "--list"])
+        with patch.object(mod, "list_all", return_value=[{"release": "rhoai-3.5"}]):
+            assert mod.main() == 0
+        assert '"release": "rhoai-3.5"' in capsys.readouterr().out
+
+    def test_unknown_release_prints_json_and_returns_one(self, monkeypatch, capsys):
+        monkeypatch.setattr(mod.sys, "argv", ["release_dates.py", "--release", "rhoai-9.9"])
+        with patch.object(mod, "get_eos_date", return_value=None):
+            assert mod.main() == 1
+        assert '"end_of_support": null' in capsys.readouterr().out
+
+    def test_known_release_prints_json_and_returns_zero(self, monkeypatch, capsys):
+        monkeypatch.setattr(mod.sys, "argv", ["release_dates.py", "--release", "rhoai-3.5"])
+        with (
+            patch.object(mod, "get_eos_date", return_value="2027-01-05"),
+            patch.object(mod, "get_effective_until", return_value="2027-01-12T00:00:00Z"),
+            patch.object(mod, "get_upcoming_release_date", return_value="2026-11-14"),
+        ):
+            assert mod.main() == 0
+        output = capsys.readouterr().out
+        assert '"end_of_support": "2027-01-05"' in output
+        assert '"upcoming_release_date": "2026-11-14"' in output
+
+    def test_module_entrypoint_executes_main(self, monkeypatch, capsys):
+        import runpy
+
+        monkeypatch.setattr(mod.sys, "argv", ["release_dates.py", "--release", "rhoai-3.5"])
+        with patch(
+            "github_ops.get_file",
+            return_value={
+                "content": "supported:\n  - version: '3.5'\n    support:\n      end_of_support: '2027-01-05'\n",
+                "sha": "abc",
+            },
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                runpy.run_path("scripts/release_dates.py", run_name="__main__")
+        assert exc_info.value.code == 0
+        assert '"release": "rhoai-3.5"' in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
