@@ -27,10 +27,12 @@ from violation_section_ledger import (  # noqa: E402
 from conforma_constants import (  # noqa: E402
     CONFORMA_REPORTER_ACTIONS_URL,
     CONFORMA_REPORTER_URL,
+    CSV_FILENAME,
     NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE,
     NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE,
     NOT_YET_AVAILABLE_TOTAL_VIOLATIONS_NOTE,
     ROW_LABEL_GENERATED,
+    ROW_LABEL_SOURCE_CSV,
     ROW_LABEL_SOURCE_CSV_GENERATED,
     ROW_LABEL_SOURCE_CSV_ROWS,
     ROW_LABEL_TOTAL_VIOLATIONS,
@@ -163,6 +165,8 @@ def render_metadata_header(
         # CSV row; the raw per-image row count and deduplicated total follow it.
         if source_created_at:
             _ensure_row(ROW_LABEL_SOURCE_CSV_GENERATED, source_created_at, stat_insert_at)
+        if source_path:
+            _ensure_row(ROW_LABEL_SOURCE_CSV, f"[{CSV_FILENAME}]({source_url})", stat_insert_at)
         if source_csv_rows is not None:
             _ensure_row(ROW_LABEL_SOURCE_CSV_ROWS, f"{source_csv_rows:,}", stat_insert_at + 1)
         if total_violations is not None:
@@ -760,13 +764,15 @@ def render_key_takeaways(
     # TODO: Tooling health — always pinned first
     tooling_tools = (tooling_health_data or {}).get("tools", [])
     problem_tools = [
-        t
-        for t in tooling_tools
-        if t.get("health", {}).get("status") in ("unhealthy", "error", "in_progress")
+        t for t in tooling_tools if t.get("health", {}).get("status") in ("unhealthy", "error", "in_progress")
     ]
-    tooling_unknown = not tooling_health_data or not tooling_tools or any(
-        t.get("health", {}).get("status") not in ("healthy", "unhealthy", "error", "in_progress")
-        for t in tooling_tools
+    tooling_unknown = (
+        not tooling_health_data
+        or not tooling_tools
+        or any(
+            t.get("health", {}).get("status") not in ("healthy", "unhealthy", "error", "in_progress")
+            for t in tooling_tools
+        )
     )
     tooling_body = []
     if problem_tools:
@@ -858,8 +864,7 @@ def render_key_takeaways(
         ]
         for row_num, identity in enumerate(missing_latest, 1):
             comparison_body.append(
-                f"| {row_num} | `{identity.full_code}` | `{identity.component}` | "
-                f"{identity.semantic_detail or '—'} |"
+                f"| {row_num} | `{identity.full_code}` | `{identity.component}` | {identity.semantic_detail or '—'} |"
             )
         comparison_body.extend(["", "---"])
         todo_sections.append(
@@ -926,8 +931,16 @@ def render_key_takeaways(
         ]
         for section_id, title_text, priority in (
             ("expiring-exceptions-without-merge-request", "expiring exceptions, no open Merge Request", 3),
-            ("expiring-exceptions-merge-request-before-release", "expiring exceptions, Merge Request also expires before release", 4),
-            ("expiring-exceptions-merge-request-after-release", "expiring exceptions, Merge Request extends past release", 5),
+            (
+                "expiring-exceptions-merge-request-before-release",
+                "expiring exceptions, Merge Request also expires before release",
+                4,
+            ),
+            (
+                "expiring-exceptions-merge-request-after-release",
+                "expiring exceptions, Merge Request extends past release",
+                5,
+            ),
             ("merge-request-expiring-before-release", "violations with open Merge Request expiring before release", 6),
         ):
             todo_sections.append(
@@ -1162,8 +1175,8 @@ def render_key_takeaways(
                 "count": has_mr_expires_count,
                 "body": has_mr_exp_body,
                 "pinned": False,
-            "section_id": "merge-request-expiring-before-release",
-            "priority": 6,
+                "section_id": "merge-request-expiring-before-release",
+                "priority": 6,
             }
         )
 
@@ -1202,8 +1215,8 @@ def render_key_takeaways(
             "count": has_mr_ok_count,
             "body": has_mr_ok_body,
             "pinned": False,
-        "section_id": "open-merge-requests-not-merged",
-        "priority": 7,
+            "section_id": "open-merge-requests-not-merged",
+            "priority": 7,
         }
     )
 
@@ -1426,8 +1439,7 @@ def render_key_takeaways(
         policy_link = _policy_file_link(policy_name, policy_files)
         policy_changed_body.extend(
             [
-                f"**Violation:** `{rule}` — component `{component}`"
-                + (f" — {detail}" if detail else ""),
+                f"**Violation:** `{rule}` — component `{component}`" + (f" — {detail}" if detail else ""),
                 f"The policy {policy_link} has changed recently.",
                 "A Conforma report run just now confirms that this violation is gone and solved.",
                 "",
@@ -1457,15 +1469,24 @@ def render_key_takeaways(
         return (priority, section["title"])
 
     actionable = [
-        section for section in todo_sections
+        section
+        for section in todo_sections
         if section.get("status") != "DONE" and (section.get("count", 0) > 0 or section.get("force_todo"))
     ]
     done = [
-        section for section in todo_sections
+        section
+        for section in todo_sections
         if section.get("status") == "DONE" or (section.get("count", 0) == 0 and not section.get("force_todo"))
     ]
     actionable = sorted(actionable, key=_sort_key)
-    done = sorted(done, key=lambda section: (0 if section.get("section_id") == SECTION_TOOLING else 1, section.get("priority", 999), section["title"]))
+    done = sorted(
+        done,
+        key=lambda section: (
+            0 if section.get("section_id") == SECTION_TOOLING else 1,
+            section.get("priority", 999),
+            section["title"],
+        ),
+    )
 
     def _render_group(group_name: str, sections: list[dict]) -> None:
         lines.append(f"## {group_name}")
@@ -1610,6 +1631,33 @@ def _jira_sync_entry(jira_sync: dict | None, rule: str) -> dict | None:
         groups = entry.get("groups") or []
         if entry.get("uncovered_components") or any(g.get("existing") or g.get("created") for g in groups):
             return entry
+    if jira_sync.get("status") == "jira_creation_pending_confirmation":
+        proposed = [item for item in jira_sync.get("proposed_creations") or [] if item.get("rule") == rule]
+        if proposed:
+            return {
+                "rule": rule,
+                "uncovered_components": [
+                    component for item in proposed for component in item.get("konflux_components") or []
+                ],
+                "groups": [
+                    {
+                        **item,
+                        "status": "proposed",
+                        "summary": item.get("summary"),
+                        "create_url": item.get("create_url"),
+                    }
+                    for item in proposed
+                ],
+            }
+    proposed_groups = {item.get("group_id"): item for item in jira_sync.get("proposed_creations") or []}
+    outcome_groups = {}
+    for field in ("created", "skipped", "failed", "uncertain"):
+        for item in jira_sync.get(field) or []:
+            outcome_groups[item.get("group_id")] = {"status": field, field: item, **item}
+    for entry in candidates:
+        groups = entry.get("groups") or []
+        if any(group.get("group_id") in proposed_groups or group.get("group_id") in outcome_groups for group in groups):
+            return entry
     return None
 
 
@@ -1721,8 +1769,20 @@ def render_jira_tickets(lines: list[str], violation: dict, jira_sync: dict | Non
     open_tickets: list[dict] = []
     prior_issues: list[dict] = []
     created_tickets: list[dict] = []
+    failed_groups: list[dict] = []
+    uncertain_groups: list[dict] = []
+    skipped_groups: list[dict] = []
+    pending_groups: list[dict] = []
     create_links: list[tuple[str, str]] = []  # (label, url)
+    outcome_groups: dict[str, dict] = {}
+    for field in ("created", "skipped", "failed", "uncertain"):
+        for item in jira_sync.get(field) or []:
+            if item.get("group_id"):
+                outcome_groups[item["group_id"]] = {"status": field, field: item, **item}
     for group in sync_entry.get("groups") or []:
+        outcome = outcome_groups.get(group.get("group_id"), {})
+        if outcome:
+            group = {**group, **outcome}
         existing = group.get("existing")
         if existing and existing.get("key") and not any(t["key"] == existing["key"] for t in open_tickets):
             open_tickets.append(existing)
@@ -1732,13 +1792,30 @@ def render_jira_tickets(lines: list[str], violation: dict, jira_sync: dict | Non
         created = group.get("created")
         if created and created.get("key") and not any(t["key"] == created["key"] for t in created_tickets):
             created_tickets.append(created)
+        if group.get("status") == "failed" or group.get("failed"):
+            failed_groups.append(group.get("failed") or group)
+        if group.get("status") == "uncertain" or group.get("uncertain"):
+            uncertain_groups.append(group.get("uncertain") or group)
+        if group.get("status") == "skipped":
+            skipped_groups.append(group.get("skipped") or group)
+        if jira_sync.get("status") == "jira_creation_pending_confirmation" and group.get("status") == "proposed":
+            pending_groups.append(group)
         if not (existing or created):
             create_url = group.get("create_url")
             if create_url and create_url not in [u for _, u in create_links]:
                 comps = ", ".join(f"`{kc}`" for kc in group.get("konflux_components") or [])
                 create_links.append((comps or group.get("jira_component") or "violation", create_url))
 
-    if not (open_tickets or prior_issues or created_tickets or create_links):
+    if not (
+        open_tickets
+        or prior_issues
+        or created_tickets
+        or create_links
+        or failed_groups
+        or uncertain_groups
+        or skipped_groups
+        or pending_groups
+    ):
         return
 
     lines.append("")
@@ -1760,6 +1837,30 @@ def render_jira_tickets(lines: list[str], violation: dict, jira_sync: dict | Non
         lines.append("- **Created this run:**")
         for c in created_tickets:
             lines.append(f"  - [{c['key']}]({c.get('url') or ''})")
+    if skipped_groups:
+        lines.append("- **Skipped:**")
+        for skipped in skipped_groups:
+            ticket = skipped.get("ticket") or {}
+            key = ticket.get("key")
+            reason = skipped.get("reason") or "existing open ticket"
+            lines.append(f"  - {key}: {reason}" if key else f"  - {reason}")
+    if pending_groups:
+        lines.append("- **Pending confirmation for Jira creation:**")
+        for group in pending_groups:
+            summary = group.get("summary") or (group.get("creation") or {}).get("summary") or "Jira ticket"
+            url = group.get("create_url") or (group.get("creation") or {}).get("create_url")
+            lines.append(f"  - {summary}: [create pre-filled]({url})" if url else f"  - {summary}")
+    if failed_groups:
+        lines.append("- **Failed Jira creation:**")
+        for failure in failed_groups:
+            lines.append(f"  - {failure.get('error') or failure.get('reason') or 'unknown failure'}")
+    if uncertain_groups:
+        lines.append("- **Uncertain Jira creation:**")
+        for failure in uncertain_groups:
+            ticket = failure.get("ticket") or {}
+            key = ticket.get("key")
+            detail = failure.get("error") or failure.get("reason") or "verification uncertain"
+            lines.append(f"  - [{key}] {detail}" if key else f"  - {detail}")
     if create_links:
         for comps, url in create_links:
             lines.append(f"- **Create Jira ticket** ({comps}): [create pre-filled]({url})")
@@ -1836,6 +1937,23 @@ def render_resolution_guide(
     violations = coverage_data.get("violations", [])
     component_owners = coverage_data.get("component_owners", {})
     lines = ["## Resolution Guide", ""]
+    if jira_sync and jira_sync.get("status") == "jira_creation_pending_confirmation":
+        proposed = jira_sync.get("proposed_creations") or []
+        if proposed:
+            lines.extend(
+                [
+                    "### Pending confirmation for Jira creation",
+                    "",
+                    "The following Jira tickets will be created if the user confirms:",
+                    "",
+                ]
+            )
+            for item in proposed:
+                components = ", ".join(item.get("konflux_components") or [])
+                create_url = item.get("create_url")
+                target = f" ([create pre-filled]({create_url}))" if create_url else ""
+                lines.append(f"- {item.get('summary') or 'Jira ticket'} ({components}){target}")
+            lines.append("")
 
     for i, v in enumerate(violations, 1):
         rule = v["rule"]

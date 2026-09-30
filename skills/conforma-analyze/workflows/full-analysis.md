@@ -300,13 +300,23 @@ python3 scripts/bootstrap_conforma_runtime.py
 
    If the user declines, continue with the remaining analysis. Label planning and application errors must be reported independently and must not prevent the Jira ticket step from running.
 
-9. **Create or update Jira tickets for Conforma violations**: Use Bash description: `"Create or update Jira tickets for Conforma violations"`. After the independent labelling action, run the Jira ticket step. This performs label-first discovery of existing Jira tickets across the discovery projects, self-heals missing labels, and matches tickets to uncovered violations by violation code + component. For each uncovered violation with no open ticket it either **creates** a pre-filled Jira ticket (TargetVersion, Jira component, team) or records a **Create** pre-fill URL. The result is written to `jira_sync.json` in the run directory, which the resolution-guide step (step 11) reads to surface Jira tickets in the TODO tables, the components table, and the per-violation Jira blocks.
+9. **Preview and, after confirmation, create Jira tickets for Conforma violations**: Use Bash description: `"Preview or create Jira tickets for Conforma violations"`. After the independent labelling action, run the Jira ticket step with `--dry-run`. This performs read-only discovery and matches tickets independently for every Jira-component group. The dry-run output must list the complete list of Jira tickets that would be created, including each deterministic summary, Jira component, Konflux components, and pre-filled Create URL. Relay that complete list before asking the user to confirm Jira creation, then relay the generated confirmation question from `user_question.question_text` and `user_question.question_options` verbatim.
+
+```bash
+~/.conforma/bin/conforma_run.sh scripts/conforma_jira_ticket_ops.py create-jiras-for-conforma-violations --dry-run
+```
+
+   The script reads release, environment, coverage violations, and output path from `context.yaml` automatically. The dry-run output contains the complete list of Jira tickets that would be created and the generated confirmation question. The dry-run preview is persisted in `context.yaml` with status `jira_creation_pending_confirmation`; `jira_sync.json` is not written. The standard sync step creates new tickets only after confirmation. It does not update labels on existing tickets, extend existing tickets, or create related-ticket links. Initial labels on a newly created ticket are part of that ticket creation.
+
+   After the user confirms, run the same command without `--dry-run` in a separate turn. It consumes the exact persisted preview and rejects a missing, stale, or changed preview rather than silently rediscovering work. Creation retries each independent group up to three total attempts, reconciles an ambiguous response before retrying, and continues independent groups after retryable or terminal per-group failures. Authentication and permission failures remain hard stops.
+
+   Only a positive response permits the second invocation:
 
 ```bash
 ~/.conforma/bin/conforma_run.sh scripts/conforma_jira_ticket_ops.py create-jiras-for-conforma-violations
 ```
 
-   The script reads release, environment, coverage violations, and output path from `context.yaml` automatically. To run discovery without any Jira writes (creates are planned but not written and `jira_sync.json` is not written, so the guide falls back to the pre-sync rendering), add `--dry-run`.
+   the standard sync performs ticket creation only. label updates, extensions, and links are separate operations, and initial labels on new tickets are part of ticket creation. The confirmed result writes `jira_sync.json`; the dry-run does not. `jira_sync.json` is authoritative only after the confirmed write run.
 
 10. **Resolution Guide**: The resolution guide is generated deterministically by script and saved to a file. The complete **TODO and DONE preview** is presented in the chat — the full guide is submitted to GitHub. See step 11 for the generation command and presentation rules.
 

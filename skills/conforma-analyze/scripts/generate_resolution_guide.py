@@ -200,6 +200,7 @@ def generate_resolution_guide(
     policy_files: list[dict[str, str]] | None = None,
     tooling_health_path: str | None = None,
     jira_sync_path: str | None = None,
+    jira_sync_preview: dict | None = None,
     todo_file: str | None = None,
     analysis_output_file: str | None = None,
     end_of_support: str = "",
@@ -269,6 +270,16 @@ def generate_resolution_guide(
                     jira_sync = loaded
             except (json.JSONDecodeError, OSError):
                 pass
+    if jira_sync_preview:
+        preview_id = jira_sync_preview.get("preview_id")
+        preview_status = jira_sync_preview.get("status")
+        if preview_status in {"jira_creation_in_progress", "jira_creation_failed", "jira_creation_partial_failure"}:
+            jira_sync = jira_sync_preview
+        elif preview_status == "jira_creation_pending_confirmation":
+            if jira_sync is None or jira_sync.get("preview_id") != preview_id:
+                jira_sync = jira_sync_preview
+        elif jira_sync is None or jira_sync.get("preview_id") != preview_id:
+            jira_sync = jira_sync_preview
 
     # Run statistical analysis from the primary report only.  A gated nightly
     # run also has a stage latest-build CSV in the same directory, which must
@@ -303,9 +314,7 @@ def generate_resolution_guide(
 
     counts = conforma_counting.count_from_records(records, code_field="code")
     source_violation_records = [
-        record
-        for record in records
-        if str(getattr(record, "type", "")).strip().lower() == "violation"
+        record for record in records if str(getattr(record, "type", "")).strip().lower() == "violation"
     ]
     if analysis_result.total_violations and not source_violation_records:
         raise ValueError(
@@ -647,8 +656,7 @@ def main() -> int:
             environment = conforma_context_ops.get(run_dir, "environment", "")
             if environment != "prod":
                 raise ValueError(
-                    "Nightly comparison requires environment=prod; "
-                    f"context contains environment={environment!r}"
+                    f"Nightly comparison requires environment=prod; context contains environment={environment!r}"
                 )
             primary_report = conforma_context_ops.get(run_dir, "steps.fetch.primary_report", None)
             latest_report = conforma_context_ops.get(run_dir, "steps.fetch.latest_comparison_report", None)
@@ -717,10 +725,20 @@ def main() -> int:
     # Jira sync data (from the jira_sync step, if it ran). Absent file => the
     # guide renders without Jira columns/ticket blocks (graceful fallback).
     jira_sync_path = None
+    jira_sync_preview = None
     if run_dir:
         js_candidate = Path(run_dir) / "jira_sync.json"
         if js_candidate.exists():
             jira_sync_path = str(js_candidate)
+        jira_step = (context or {}).get("steps", {}).get("jira_sync", {})
+        preview = jira_step.get("result") or jira_step.get("preview")
+        if isinstance(preview, dict):
+            jira_sync_preview = dict(preview)
+            if jira_step.get("status") == "jira_creation_pending_confirmation":
+                jira_sync_preview.setdefault("status", "jira_creation_pending_confirmation")
+            metadata = jira_sync_preview.get("preview_metadata")
+            if isinstance(metadata, dict):
+                jira_sync_preview.setdefault("preview_id", metadata.get("preview_id"))
 
     try:
         content = generate_resolution_guide(
@@ -736,6 +754,7 @@ def main() -> int:
             policy_files=policy_files,
             tooling_health_path=tooling_health_json,
             jira_sync_path=jira_sync_path,
+            jira_sync_preview=jira_sync_preview,
             todo_file=todo_file,
             analysis_output_file=analysis_output_file,
             end_of_support=end_of_support,

@@ -1,14 +1,15 @@
-"""conforma_jira_ticket_ops.py -- Create and update Jira tickets for Conforma violations.
+"""conforma_jira_ticket_ops.py -- Preview and create Jira tickets for Conforma violations.
 
 Discovers conforma-related Jira tickets label-first (all statuses, 7 projects),
-self-heals the conforma label index, matches violations to tickets, and creates
-conforma-violation tickets (project RHOAIENG, type Task, TargetVersion set,
-priority Blocker) for violations that have no open ticket. Every Jira write is
-set-then-verified and recorded in jira_sync.json.
+matches violations to tickets, and prepares conforma-violation tickets (project
+RHOAIENG, type Task, TargetVersion set, priority Blocker) for violations that
+have no open ticket. The standard workflow persists a read-only preview in
+context.yaml, then performs only confirmed ticket creation; independent label,
+extension, and link operations use their own subcommands.
 
 Subcommands:
   create-jiras-for-conforma-violations
-               Workflow mode: discover -> self-heal -> match -> group -> create/extend -> link -> write jira_sync.json
+               Workflow mode: discover -> match -> group -> preview/create
   find         Discovery only (read-only), prints the ticket table
   label-conforma-tickets
                Independently plan or apply Conforma labels to discovered tickets
@@ -24,9 +25,11 @@ component_catalog_ops (konflux -> jira component mapping).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -59,6 +62,13 @@ TICKET_LABELS = [conforma_constants.CONFORMA_LABEL, conforma_constants.VIOLATION
 LEGACY_EXCEPTION_LABEL = conforma_constants.LEGACY_EXCEPTION_LABEL
 CONFORMA_LABEL = conforma_constants.CONFORMA_LABEL
 VIOLATION_LABEL = conforma_constants.VIOLATION_LABEL
+
+DRY_RUN_STATUS = "jira_creation_pending_confirmation"
+IN_PROGRESS_STATUS = "jira_creation_in_progress"
+COMPLETED_STATUS = "jira_creation_completed"
+PARTIAL_FAILURE_STATUS = "jira_creation_partial_failure"
+FAILED_STATUS = "jira_creation_failed"
+MAX_CREATE_ATTEMPTS = 3
 
 # Terminal/closed status names (case-insensitive). Anything else counts as open.
 CLOSED_STATUS_NAMES = conforma_constants.CLOSED_STATUS_NAMES
@@ -1029,10 +1039,17 @@ def create_violation_ticket(
         extra_fields={TARGET_VERSION_FIELD: fields[TARGET_VERSION_FIELD]} if target_version else None,
     )
     if "error" in result:
-        return {"created": None, "error": result["error"], "fields": fields}
+        return {
+            "created": None,
+            "error": result["error"],
+            "retryable": bool(result.get("retryable")),
+            "ambiguous": bool(result.get("ambiguous")),
+            "fields": fields,
+        }
     key = result["key"]
     # set-then-verify
     verified = jira_ops.get_issue(key, fields=["labels", "priority", "components"])
+    verification_error = verified.get("error")
     verify: dict = {
         "key": key,
         "url": result["url"],
@@ -1040,7 +1057,121 @@ def create_violation_ticket(
         "priority_ok": (verified.get("priority") or "") == CREATE_PRIORITY,
         "components": verified.get("components") or [],
     }
+    if verification_error:
+        return {
+            "created": verify,
+            "verification_error": verification_error,
+            "fields": fields,
+        }
+    if not verify["labels_ok"] or not verify["priority_ok"]:
+        return {
+            "created": verify,
+            "verification_error": "Jira create verification did not confirm labels and priority",
+            "fields": fields,
+        }
     return {"created": verify, "fields": fields}
+
+
+def reconcile_created_ticket(group: dict) -> dict:
+    """Find a possibly-created ticket by its exact deterministic identity."""
+    labels = [str(label) for label in group.get("unique_labels") or [] if label]
+    summary = str(group.get("summary") or "")
+    clauses = []
+    if labels:
+        escaped = [label.replace("\\", "\\\\").replace('"', '\\"') for label in labels]
+        clauses.append(f"labels in ({', '.join(json.dumps(label) for label in escaped)})")
+    if summary:
+        escaped_summary = _jql_text(summary)
+        clauses.append(f'summary ~ "{escaped_summary}"')
+    if not clauses:
+        return {"status": "uncertain", "error": "No deterministic Jira identity available for reconciliation"}
+    try:
+        result = jira_ops.search_issues_paginated(
+            f"project = {CREATE_PROJECT} AND ({' OR '.join(clauses)})",
+            max_results=100,
+            fields=["key", "summary", "status", "labels", "components", "priority"],
+        )
+    except Exception as exc:  # noqa: BLE001 -- reconciliation failure is explicit uncertainty
+        error = str(exc)
+        return {"status": "authentication_failed" if _is_authentication_failure(error) else "uncertain", "error": error}
+    if result.get("error"):
+        error = str(result["error"])
+        return {"status": "authentication_failed" if _is_authentication_failure(error) else "uncertain", "error": error}
+    expected = set(labels)
+    for ticket in result.get("issues") or []:
+        ticket_labels = set(ticket.get("labels") or [])
+        if expected and not expected.issubset(ticket_labels):
+            continue
+        if summary and ticket.get("summary") != summary:
+            continue
+        return {"status": "found", "ticket": ticket}
+    return {"status": "absent"}
+
+
+def create_violation_ticket_with_retries(
+    rule: str,
+    konflux_components: list[str],
+    jira_components: list[str],
+    target_version: str | None,
+    description: str,
+    release: str = "",
+    *,
+    max_attempts: int = MAX_CREATE_ATTEMPTS,
+    sleep_fn=time.sleep,
+) -> dict:
+    """Create one ticket with reconciliation and a bounded three-attempt policy."""
+    summary = build_ticket_summary(rule, konflux_components)
+    group = {
+        "summary": summary,
+        "unique_labels": [build_violation_label(release, component, rule) for component in konflux_components],
+    }
+    attempts = 0
+    while attempts < max_attempts:
+        reconciliation = reconcile_created_ticket(group)
+        if reconciliation["status"] == "found":
+            ticket = reconciliation["ticket"]
+            return {"status": "created", "attempts": attempts, "created": _ticket_ref(ticket)}
+        if reconciliation["status"] in ("uncertain", "authentication_failed"):
+            if reconciliation["status"] == "authentication_failed":
+                return {
+                    "status": "terminal",
+                    "attempts": attempts,
+                    "error": reconciliation["error"],
+                    "retryable": False,
+                }
+            return {"status": "uncertain", "attempts": attempts, "error": reconciliation["error"]}
+        attempts += 1
+        result = create_violation_ticket(
+            rule,
+            konflux_components,
+            jira_components,
+            target_version,
+            description,
+            release,
+        )
+        if result.get("created"):
+            created = result["created"]
+            output = {"status": "created", "attempts": attempts, "created": created}
+            if result.get("verification_error"):
+                output["status"] = "uncertain"
+                output["created"] = created
+                output["error"] = result["verification_error"]
+            return output
+        if not result.get("retryable"):
+            return {
+                "status": "terminal",
+                "attempts": attempts,
+                "error": result.get("error", "Jira ticket creation failed"),
+                "retryable": False,
+            }
+        if attempts < max_attempts:
+            sleep_fn(min(2 ** (attempts - 1), 4))
+    return {
+        "status": "failed",
+        "attempts": attempts,
+        "error": result.get("error", "Jira ticket creation failed"),
+        "retryable": True,
+    }
 
 
 def extend_partial_match(ticket_key: str, missing_components: list[str]) -> dict:
@@ -1179,6 +1310,146 @@ def _load_catalog() -> list[dict]:
         return []
 
 
+def _json_digest(value: object) -> str:
+    """Return a stable digest for JSON-serializable workflow identity data."""
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _file_digest(path: Path) -> str:
+    """Return a stable digest for a runtime input file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _group_id(rule: str, jira_component: str | None, konflux_components: list[str]) -> str:
+    """Identify one violation/Jira-component group independent of ordering."""
+    return _json_digest(
+        {
+            "rule": rule,
+            "jira_component": jira_component or "Unmapped",
+            "konflux_components": sorted(konflux_components),
+        }
+    )
+
+
+def _preview_metadata(
+    run_dir: Path,
+    context: dict,
+    release: str,
+    environment: str,
+    violations: list[dict],
+    tickets: list[dict],
+    groups: list[dict],
+) -> dict:
+    """Build the identity fields that bind confirmation to one dry-run."""
+    coverage_path = run_dir / "coverage.json"
+    discovery_identity = [
+        {
+            "key": ticket.get("key"),
+            "status": ticket.get("status"),
+            "match_sources": ticket.get("match_sources") or [],
+            "c14_evidence": ticket.get("c14_evidence") or [],
+        }
+        for ticket in tickets
+    ]
+    identity = {
+        "run_id": run_dir.name,
+        "release": release,
+        "environment": environment,
+        "coverage_sha256": _file_digest(coverage_path),
+        "discovery": discovery_identity,
+        "violations": [
+            {
+                "rule": violation.get("rule"),
+                "coverage": violation.get("coverage"),
+                "uncovered_components": sorted(violation.get("uncovered_components") or []),
+            }
+            for violation in violations
+        ],
+        "groups": [
+            {
+                "group_id": group["group_id"],
+                "rule": group["rule"],
+                "jira_component": group.get("jira_component"),
+                "konflux_components": sorted(group.get("konflux_components") or []),
+            }
+            for group in groups
+        ],
+    }
+    return {**identity, "preview_id": _json_digest(identity)}
+
+
+def _pending_preview(run_dir: Path, context: dict) -> dict:
+    """Load and validate the exact dry-run preview required before writes."""
+    step = (context.get("steps") or {}).get("jira_sync") or {}
+    if step.get("status") not in (DRY_RUN_STATUS, IN_PROGRESS_STATUS):
+        raise RuntimeError(
+            "Jira creation requires a current dry-run preview. "
+            "Run create-jiras-for-conforma-violations --dry-run first, then confirm it."
+        )
+    preview = step.get("preview")
+    metadata = (preview or {}).get("preview_metadata") if isinstance(preview, dict) else None
+    if not isinstance(preview, dict) or not isinstance(metadata, dict):
+        raise RuntimeError("Jira creation preview is missing or malformed; rerun the Jira dry-run")
+    if metadata.get("run_id") != run_dir.name:
+        raise RuntimeError("Jira creation preview belongs to a different Conforma run")
+    metadata_identity = {key: value for key, value in metadata.items() if key != "preview_id"}
+    if metadata.get("preview_id") != _json_digest(metadata_identity) or preview.get("preview_id") != metadata.get(
+        "preview_id"
+    ):
+        raise RuntimeError("Jira creation preview fingerprint is invalid; rerun the Jira dry-run")
+    if preview.get("preview_fingerprint") != _preview_fingerprint(preview):
+        raise RuntimeError("Jira creation preview payload fingerprint is invalid; rerun the Jira dry-run")
+    release = _release_from_context(context)
+    environment = context.get("environment", "prod")
+    if metadata.get("release") != release or metadata.get("environment") != environment:
+        raise RuntimeError("Jira creation preview does not match the current release or environment")
+    coverage_path = run_dir / "coverage.json"
+    if not coverage_path.is_file() or metadata.get("coverage_sha256") != _file_digest(coverage_path):
+        raise RuntimeError("Jira creation preview is stale; rerun the Jira dry-run")
+    return preview
+
+
+def _persist_preview(run_dir: Path, preview: dict) -> None:
+    """Persist a read-only Jira creation preview in the active context."""
+    metadata = preview["preview_metadata"]
+    conforma_context_ops.update_step(
+        run_dir,
+        "jira_sync",
+        DRY_RUN_STATUS,
+        dry_run=True,
+        preview_id=metadata["preview_id"],
+        preview=preview,
+        proposed=len(preview.get("proposed_creations") or []),
+        skipped=len(preview.get("skipped") or []),
+        created=0,
+        failed=0,
+    )
+
+
+def _persist_progress(run_dir: Path, output: dict, status: str) -> None:
+    """Persist in-progress/final outcomes so interruption cannot lose group state."""
+    fields = dict(
+        dry_run=False,
+        preview_id=output.get("preview_id"),
+        created=output.get("created") or [],
+        skipped=output.get("skipped") or [],
+        failed=output.get("failed") or [],
+        uncertain=output.get("uncertain") or [],
+        attempts=output.get("attempts") or {},
+        progress=output.get("progress") or [],
+        result=output,
+    )
+    if status != IN_PROGRESS_STATUS:
+        fields["jira_sync_json"] = "jira_sync.json"
+    conforma_context_ops.update_step(
+        run_dir,
+        "jira_sync",
+        status,
+        **fields,
+    )
+
+
 def prepare_violation_groups(violation: dict, tickets: list[dict], catalog: list[dict], release: str = "") -> dict:
     """Pure: match a violation to tickets and split its uncovered components into Jira groups.
 
@@ -1187,21 +1458,26 @@ def prepare_violation_groups(violation: dict, tickets: list[dict], catalog: list
     jira_sync.json-shaped "violations" entry (without created/extended).
     """
     all_components = violation.get("all_components") or []
-    uncovered = violation.get("uncovered_components") or all_components
+    uncovered = violation["uncovered_components"] if "uncovered_components" in violation else all_components
     rule = violation["rule"]
-    match = match_violation_to_tickets(violation, tickets, analyzed_release=release)
-    existing_ref = _ticket_ref(match["existing"]) if match["existing"] else None
-    prior_refs = [_ticket_ref(p) for p in match["prior_issues"]]
     groups = []
     for group in group_components_by_jira(uncovered, catalog):
         jc = group["jira_component"]
+        group_violation = {
+            **violation,
+            "all_components": group["konflux_components"],
+            "uncovered_components": group["konflux_components"],
+            "jira_components": [jc] if jc else [],
+        }
+        match = match_violation_to_tickets(group_violation, tickets, analyzed_release=release)
         groups.append(
             {
+                "group_id": _group_id(rule, jc, group["konflux_components"]),
                 "jira_component": jc or "Unmapped",
                 "team": group["team"],
                 "konflux_components": group["konflux_components"],
-                "existing": existing_ref,
-                "prior_issues": prior_refs,
+                "existing": _ticket_ref(match["existing"]) if match["existing"] else None,
+                "prior_issues": [_ticket_ref(p) for p in match["prior_issues"]],
                 "unique_labels": [
                     build_violation_label(release, component, rule) for component in group["konflux_components"]
                 ],
@@ -1229,162 +1505,306 @@ def _ticket_ref(ticket: dict) -> dict:
     }
 
 
-def sync(dry_run: bool = False) -> dict:
-    """Full workflow sync: discover -> self-heal -> match -> group -> create/extend -> link.
+def _prepare_creation_group(
+    prepared: dict,
+    group: dict,
+    violation: dict,
+    release: str,
+    environment: str,
+    target_version: str | None,
+) -> dict:
+    """Attach deterministic create fields and URLs to one proposed group."""
+    jc = _jira_component_for_group(group)
+    description = build_ticket_description(
+        rule=prepared["rule"],
+        release=release,
+        environment=environment,
+        konflux_components=group["konflux_components"],
+        jira_component=jc,
+        team=group.get("team"),
+        violation_details=violation.get("detail", ""),
+        source_csv_url=conforma_constants.build_report_url(release, environment),
+        prior_issues=group.get("prior_issues") or [],
+    )
+    group["summary"] = build_ticket_summary(prepared["rule"], group["konflux_components"])
+    group["description"] = description
+    group["target_version"] = target_version
+    group["jira_components"] = [jc] if jc else []
+    group["create_url"] = build_prefill_url(
+        CREATE_PROJECT_ID,
+        prepared["rule"],
+        group["konflux_components"],
+        [jc] if jc else [],
+        target_version,
+        description,
+        release,
+    )
+    group["related_search_url"] = build_related_search_url(group["unique_labels"][0])
+    group["creation"] = {
+        "group_id": group["group_id"],
+        "rule": prepared["rule"],
+        "jira_component": jc,
+        "konflux_components": list(group["konflux_components"]),
+        "summary": group["summary"],
+        "description": description,
+        "jira_components": list(group["jira_components"]),
+        "target_version": target_version,
+        "create_url": group["create_url"],
+        "unique_labels": list(group["unique_labels"]),
+    }
+    return group
 
-    Writes jira_sync.json to the run dir and persists steps.jira_sync to context.yaml.
-    dry_run=True: no Jira writes (discovery is read-only; create/extend/label recorded as planned).
-    """
+
+def _build_preview() -> dict:
+    """Discover and build a complete, read-only Jira creation preview."""
     run_dir, context = _load_context()
     release = _release_from_context(context)
     environment = context.get("environment", "prod")
     violations = _load_coverage_violations(run_dir)
     catalog = _load_catalog()
 
-    # discovery
     tickets = discover_conforma_tickets(violations=violations, release=release, independent=True)
     for ticket in tickets:
         ticket["c14_evidence"] = [classify_ticket_evidence(ticket, violation, release) for violation in violations]
     for t in tickets:
         t["_analyzed_release"] = release
-    if dry_run:
-        self_heal_actions: list[str] = [
-            f"[dry-run] plan: {p['add']} -> {p['key']}" for p in plan_self_heal_labels(tickets, confirmed_only=True)
-        ]
-    else:
-        self_heal_actions = self_heal_labels(tickets, confirmed_only=True)
 
     target_version = resolve_target_version(release)
     violations_out: list[dict] = []
-    actions: list[str] = list(self_heal_actions)
-    created_keys: list[str] = []
-    link_plans: list[tuple[str, str]] = []
+    proposed: list[dict] = []
+    skipped: list[dict] = []
+    group_records: list[dict] = []
 
     for violation in violations:
         prepared = prepare_violation_groups(violation, tickets, catalog, release)
-        # skip fully covered violations (no uncovered components)
         if not prepared["uncovered_components"]:
+            prepared["status"] = "fully_covered"
+            prepared["groups"] = []
+            violations_out.append(prepared)
             continue
         groups = prepared["groups"]
         if not groups:
+            prepared["status"] = "unmapped_uncovered"
             violations_out.append(prepared)
             continue
-        # All groups share the same match result; an existing open ticket, if any,
-        # blocks creation and only triggers extension for genuinely-missing components.
-        existing = groups[0].get("existing")
-        prior_issues = groups[0].get("prior_issues") or []
         for group in groups:
-            if group.get("unique_labels"):
-                group["related_search_url"] = build_related_search_url(group["unique_labels"][0])
-        mapped_components = _map_jira_components(groups)
-        if existing and not dry_run:
-            existing_key = existing.get("key")
-            # Discovery already requests Jira components.  Reuse them and only
-            # fetch the issue when an older discovery result omitted the field.
-            current_components = existing.get("components") or _existing_component_names(existing_key)
-            missing = [jc for jc in mapped_components if jc not in current_components]
-            if missing:
-                ext = extend_partial_match(existing_key, missing)
-                if ext.get("extended"):
-                    for group in groups:
-                        group["extended"] = ext["extended"]
-                    actions.append(f"extended {existing_key} +{', '.join(missing)}")
-                elif ext.get("error"):
-                    actions.append(f"extend-failed {existing_key}: {ext['error']}")
-        else:
-            for group in groups:
-                if existing:
-                    # dry_run with an existing open ticket: an open ticket already
-                    # covers this violation, so creation is blocked -- do not emit
-                    # a misleading create_url / created marker for the group.
-                    continue
-                jc = _jira_component_for_group(group)
-                description = build_ticket_description(
-                    rule=prepared["rule"],
-                    release=release,
-                    environment=environment,
-                    konflux_components=group["konflux_components"],
-                    jira_component=jc,
-                    team=group["team"],
-                    violation_details=violation.get("detail", ""),
-                    source_csv_url=conforma_constants.build_report_url(release, environment),
-                    prior_issues=prior_issues,
-                )
-                group["create_url"] = build_prefill_url(
-                    CREATE_PROJECT_ID,
-                    prepared["rule"],
-                    group["konflux_components"],
-                    [jc] if jc else [],
-                    target_version,
-                    description,
-                    release,
-                )
-                group["unique_labels"] = [
-                    build_violation_label(release, component, prepared["rule"])
-                    for component in group["konflux_components"]
-                ]
-                group["related_search_url"] = build_related_search_url(group["unique_labels"][0])
-                if dry_run:
-                    group["created"] = {
-                        "dry_run": True,
-                        "summary": build_ticket_summary(prepared["rule"], group["konflux_components"]),
+            group_records.append({"rule": prepared["rule"], "group": group})
+            if group.get("existing"):
+                group["status"] = "skipped"
+                skipped.append(
+                    {
+                        "group_id": group["group_id"],
+                        "reason": "existing_open_ticket",
+                        "ticket": group["existing"],
                     }
-                    actions.append(
-                        f"[dry-run] would create {build_ticket_summary(prepared['rule'], group['konflux_components'])}"
-                    )
-                else:
-                    result = create_violation_ticket(
-                        prepared["rule"],
-                        group["konflux_components"],
-                        [jc] if jc else [],
-                        target_version,
-                        description,
-                        release,
-                    )
-                    if result.get("created"):
-                        new_key = result["created"]["key"]
-                        group["created"] = {
-                            "key": new_key,
-                            "url": result["created"]["url"],
-                            "target_version": target_version,
-                        }
-                        created_keys.append(new_key)
-                        actions.append(f"created {new_key} ({prepared['rule']} {group['jira_component']})")
-                        for p in prior_issues:
-                            if p.get("key"):
-                                link_plans.append((new_key, p["key"]))
-                    else:
-                        group["create_error"] = result.get("error")
-                        actions.append(f"create-failed {prepared['rule']}: {result.get('error')}")
+                )
+                continue
+            _prepare_creation_group(prepared, group, violation, release, environment, target_version)
+            group["status"] = "proposed"
+            proposed.append(dict(group["creation"]))
+        prepared["status"] = "covered_or_pending"
         violations_out.append(prepared)
 
-    if not dry_run:
-        for a, b in link_plans:
-            ok = link_ticket(a, b)
-            actions.append(f"linked {a} -> {b} (relates)" if ok else f"link-failed {a} -> {b}")
-
+    metadata = _preview_metadata(
+        run_dir,
+        context,
+        release,
+        environment,
+        violations,
+        tickets,
+        [{**record["group"], "rule": record["rule"]} for record in group_records],
+    )
     sync_output = {
+        "status": DRY_RUN_STATUS,
         "release": release,
         "environment": environment,
         "generated_at": _now_iso(),
         "projects_searched": conforma_constants.CONFORMA_DISCOVERY_PROJECTS,
         "discovered": [_ticket_ref(t) for t in tickets],
         "violations": violations_out,
-        "actions": actions,
-        "dry_run": dry_run,
+        "actions": [f"[dry-run] would create {item['summary']}" for item in proposed],
+        "dry_run": True,
+        "preview_metadata": metadata,
+        "preview_id": metadata["preview_id"],
+        "proposed_creations": proposed,
+        "created": [],
+        "skipped": skipped,
+        "failed": [],
+        "uncertain": [],
+        "attempts": {},
+        "progress": [],
     }
-    if not dry_run:
-        out_path = run_dir / "jira_sync.json"
-        out_path.write_text(json.dumps(sync_output, indent=2))
-        conforma_context_ops.update_step(
-            run_dir,
-            "jira_sync",
-            "completed",
-            jira_sync_json="jira_sync.json",
-            created=len(created_keys),
-            actions=len(actions),
+    if proposed:
+        listing = "\n".join(
+            f"- {item['summary']} ({item.get('jira_component') or 'Unmapped'}; "
+            f"{', '.join(item['konflux_components'])}) {item.get('create_url', '')}".rstrip()
+            for item in proposed
         )
+        sync_output["user_question"] = {
+            "question_text": f"Create these {len(proposed)} Jira ticket(s)?\n{listing}",
+            "question_options": ["Yes, create Jira tickets", "No, do not create Jira tickets"],
+        }
+    sync_output["preview_fingerprint"] = _preview_fingerprint(sync_output)
     return sync_output
+
+
+def _preview_fingerprint(preview: dict) -> str:
+    """Fingerprint the complete persisted payload that the confirmed run consumes."""
+    payload = {
+        key: preview.get(key)
+        for key in ("preview_id", "preview_metadata", "discovered", "violations", "proposed_creations", "user_question")
+        if key in preview
+    }
+    return _json_digest(payload)
+
+
+def _is_authentication_failure(error: str) -> bool:
+    """Identify errors that must abort rather than continue with later groups."""
+    text = (error or "").lower()
+    return any(
+        marker in text
+        for marker in (
+            "401",
+            "403",
+            "authentication",
+            "permission",
+            "credential",
+            "api token",
+            "jira_email",
+            "jira_api_token",
+            "not set",
+        )
+    )
+
+
+def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
+    """Create tickets from the exact persisted preview and persist each outcome."""
+    output = json.loads(json.dumps(preview))
+    output.update(
+        {
+            "status": IN_PROGRESS_STATUS,
+            "dry_run": False,
+            "created": [],
+            "failed": [],
+            "uncertain": [],
+            "attempts": {},
+            "progress": [],
+        }
+    )
+    _persist_progress(run_dir, output, IN_PROGRESS_STATUS)
+    prior_progress = ((context.get("steps") or {}).get("jira_sync") or {}).get("progress") or []
+    for progress in prior_progress:
+        if progress.get("status") == "created":
+            output["created"].append(progress["result"])
+        elif progress.get("status") == "failed":
+            output["failed"].append(progress["result"])
+        elif progress.get("status") == "uncertain":
+            output["uncertain"].append(progress["result"])
+        output["attempts"][progress["group_id"]] = progress.get("attempts", 0)
+        output["progress"].append(progress)
+
+    completed = {item.get("group_id") for item in output["progress"]}
+    for item in output.get("proposed_creations") or []:
+        group_id = item["group_id"]
+        if group_id in completed:
+            continue
+        result = create_violation_ticket_with_retries(
+            item["rule"],
+            item["konflux_components"],
+            item["jira_components"],
+            item.get("target_version"),
+            item["description"],
+            output["release"],
+        )
+        output["attempts"][group_id] = result.get("attempts", 0)
+        if result["status"] == "created":
+            created = dict(result["created"])
+            created.update(
+                {
+                    "group_id": group_id,
+                    "target_version": item.get("target_version"),
+                    "attempts": result.get("attempts", 0),
+                }
+            )
+            output["created"].append(created)
+            progress = {
+                "group_id": group_id,
+                "status": "created",
+                "attempts": result.get("attempts", 0),
+                "result": created,
+            }
+            _mark_preview_group(output, group_id, "created", created)
+        elif result["status"] == "uncertain":
+            uncertain = {"group_id": group_id, "reason": "creation_uncertain", "error": result.get("error", "")}
+            if result.get("created"):
+                uncertain["ticket"] = result["created"]
+            output["uncertain"].append(uncertain)
+            progress = {
+                "group_id": group_id,
+                "status": "uncertain",
+                "attempts": result.get("attempts", 0),
+                "result": uncertain,
+            }
+            _mark_preview_group(output, group_id, "uncertain", uncertain)
+        else:
+            failed = {
+                "group_id": group_id,
+                "reason": result["status"],
+                "attempts": result.get("attempts", 0),
+                "retryable": bool(result.get("retryable")),
+                "error": result.get("error", "Jira ticket creation failed"),
+            }
+            if result["status"] == "terminal" and _is_authentication_failure(failed["error"]):
+                output["failed"].append(failed)
+                progress = {"group_id": group_id, "status": "failed", "attempts": failed["attempts"], "result": failed}
+                output["progress"].append(progress)
+                output["status"] = FAILED_STATUS
+                _persist_progress(run_dir, output, FAILED_STATUS)
+                raise RuntimeError(f"Jira authentication or permission failure: {failed['error']}")
+            output["failed"].append(failed)
+            progress = {"group_id": group_id, "status": "failed", "attempts": failed["attempts"], "result": failed}
+            _mark_preview_group(output, group_id, "failed", failed)
+        output["progress"].append(progress)
+        _persist_progress(run_dir, output, IN_PROGRESS_STATUS)
+
+    if output["failed"] or output["uncertain"]:
+        output["status"] = PARTIAL_FAILURE_STATUS if output["created"] or output["skipped"] else FAILED_STATUS
+    else:
+        output["status"] = COMPLETED_STATUS
+    output["actions"] = [f"created {item['key']}" for item in output["created"]]
+    output["actions"].extend(
+        f"skipped {item['ticket'].get('key')} ({item['reason']})" for item in output["skipped"] if item.get("ticket")
+    )
+    output["actions"].extend(f"failed {item['group_id']}: {item['error']}" for item in output["failed"])
+    output["actions"].extend(f"uncertain {item['group_id']}: {item['error']}" for item in output["uncertain"])
+    run_dir.joinpath("jira_sync.json").write_text(json.dumps(output, indent=2))
+    _persist_progress(run_dir, output, output["status"])
+    return output
+
+
+def _mark_preview_group(output: dict, group_id: str, status: str, result: dict) -> None:
+    """Attach one final outcome to its violation group in the guide-shaped result."""
+    for violation in output.get("violations") or []:
+        for group in violation.get("groups") or []:
+            if group.get("group_id") != group_id:
+                continue
+            group["status"] = status
+            if status == "created":
+                group["created"] = result
+            else:
+                group[status] = result
+            return
+
+
+def sync(dry_run: bool = False) -> dict:
+    """Preview or create Jira tickets for the active Conforma run."""
+    run_dir, context = _load_context()
+    if dry_run:
+        preview = _build_preview()
+        _persist_preview(run_dir, preview)
+        return preview
+    preview = _pending_preview(run_dir, context)
+    return _apply_preview(run_dir, context, preview)
 
 
 def _jira_component_for_group(group: dict) -> str | None:
@@ -1419,25 +1839,23 @@ def _now_iso() -> str:
 
 def compact_summary(sync_output: dict) -> str:
     """Compact chat summary of the sync run (over-communication encouraged)."""
-    actions = sync_output.get("actions", [])
-    created = [a for a in actions if a.startswith("created ")]
-    extended = [a for a in actions if a.startswith("extended ")]
-    labeled = [a for a in actions if a.startswith("labeled ")]
-    linked = [a for a in actions if a.startswith("linked ")]
-    prior = 0
-    for violation in sync_output.get("violations", []):
-        groups = violation.get("groups") or []
-        if groups:
-            prior += len(groups[0].get("prior_issues", []))
+    created = sync_output.get("created") or []
+    skipped = sync_output.get("skipped") or []
+    failed = sync_output.get("failed") or []
+    uncertain = sync_output.get("uncertain") or []
+    proposed = sync_output.get("proposed_creations") or []
     lines = [
         "## Jira sync summary",
+        f"- Status: {sync_output.get('status', 'unknown')}",
         f"- Discovered: {len(sync_output.get('discovered', []))} tickets",
-        f"- Created: {len(created)}" + (f" ({', '.join(a.split()[1] for a in created)})" if created else ""),
-        f"- Extended: {len(extended)}" + (f" ({', '.join(a.split()[1] for a in extended)})" if extended else ""),
-        f"- Self-healed labels: {len(labeled)}" + (f" ({', '.join(a.split()[1] for a in labeled)})" if labeled else ""),
-        f"- Linked: {len(linked)}",
-        f"- Prior issues (closed, context only): {prior}",
+        f"- Proposed: {len(proposed)}",
+        f"- Created: {len(created)}" + (f" ({', '.join(item.get('key', '?') for item in created)})" if created else ""),
+        f"- Skipped: {len(skipped)}",
+        f"- Failed: {len(failed)}",
+        f"- Uncertain: {len(uncertain)}",
     ]
+    if sync_output.get("status") == DRY_RUN_STATUS:
+        lines.extend(f"- Would create: {item.get('summary', 'Jira ticket')}" for item in proposed)
     return "\n".join(lines)
 
 
@@ -1536,14 +1954,16 @@ def cmd_prefill_url(rule: str, components_csv: str, project_id: str) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Create and update Jira tickets for Conforma violations (dual-mode)")
+    parser = argparse.ArgumentParser(description="Preview or create Jira tickets for Conforma violations (dual-mode)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sync_p = sub.add_parser(
         "create-jiras-for-conforma-violations",
-        help="Create or update Jira tickets for the analyzed Conforma violations",
+        help="Preview or create Jira tickets for the analyzed Conforma violations",
     )
-    sync_p.add_argument("--dry-run", action="store_true", help="No Jira writes (discovery read-only, create planned)")
+    sync_p.add_argument(
+        "--dry-run", action="store_true", help="Read-only preview; persist proposed tickets for confirmation"
+    )
 
     sub.add_parser("find", help="Discovery only (read-only, no label self-heal)")
 
@@ -1576,6 +1996,10 @@ def main() -> int:
             out = sync(dry_run=args.dry_run)
             print(json.dumps(out, indent=2))
             print(compact_summary(out))
+            question = out.get("user_question")
+            if question:
+                print(question.get("question_text", ""))
+                print("Options: " + ", ".join(question.get("question_options") or []))
         elif args.command == "find":
             return cmd_find()
         elif args.command == "audit-ticket":

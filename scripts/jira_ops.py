@@ -221,7 +221,7 @@ def create_issue(
     priority: str | None = None,
     extra_fields: dict | None = None,
 ) -> dict:
-    """Create issue. Returns {"key": str, "url": str}.
+    """Create issue. Returns a key/url or structured failure metadata.
 
     Args:
         description: Plain text string or ADF dict (Atlassian Document Format).
@@ -247,7 +247,51 @@ def create_issue(
         issue = client.create_issue(fields=fields)
         return {"key": issue.key, "url": _issue_url(client, issue.key)}
     except Exception as exc:
-        return {"key": None, "url": None, "error": str(exc)}
+        retryable, ambiguous = _classify_create_failure(exc)
+        return {
+            "key": None,
+            "url": None,
+            "error": _sanitize_error(str(exc)),
+            "retryable": retryable,
+            "ambiguous": ambiguous,
+        }
+
+
+def _sanitize_error(message: str) -> str:
+    """Remove configured Jira credentials from user-facing error text."""
+    sanitized = message
+    for secret_name in ("JIRA_API_TOKEN", "JIRA_EMAIL"):
+        secret = os.environ.get(secret_name)
+        if secret:
+            sanitized = sanitized.replace(secret, "[redacted]")
+    return sanitized
+
+
+def _exception_status(exc: Exception) -> int | None:
+    """Extract an HTTP status from Jira errors and compatible response objects."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+    try:
+        return int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _classify_create_failure(exc: Exception) -> tuple[bool, bool]:
+    """Return ``(retryable, ambiguous)`` for a Jira create failure."""
+    status = _exception_status(exc)
+    if status in (400, 401, 403) or isinstance(exc, (ValueError, KeyError)):
+        return False, False
+    if status in (408, 429) or (status is not None and status >= 500):
+        return True, True
+    name = type(exc).__name__.lower()
+    module = type(exc).__module__.lower()
+    transport = isinstance(exc, (TimeoutError, ConnectionError)) or any(
+        marker in name or marker in module for marker in ("timeout", "connection", "transport", "request")
+    )
+    return transport, transport
 
 
 def update_issue(

@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from jira.exceptions import JIRAError
+from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import Timeout
 
 import jira_ops
 
@@ -42,6 +44,7 @@ class TestVerifyAuth:
 class TestGetClient:
     def test_import_adds_scripts_directory_to_sys_path(self, monkeypatch):
         scripts_dir = str(Path(jira_ops.__file__).resolve().parent)
+
         class PathList(list):
             def __contains__(self, item):
                 if item == scripts_dir:
@@ -272,6 +275,107 @@ class TestCreateIssue:
                 "issuetype": {"name": "Task"},
             }
         )
+        assert "retryable" not in result
+        assert "ambiguous" not in result
+
+    @pytest.mark.parametrize(
+        "exception",
+        [
+            Timeout("Jira request timed out"),
+            RequestsConnectionError("Jira connection reset"),
+        ],
+        ids=["timeout", "connection"],
+    )
+    def test_transport_failure_is_retryable_and_ambiguous(self, exception):
+        client = _mock_client()
+        client.create_issue.side_effect = exception
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.create_issue("XYZ", "s", "d")
+
+        assert result["key"] is None
+        assert result["url"] is None
+        assert result["retryable"] is True
+        assert result["ambiguous"] is True
+        assert "Jira" in result["error"]
+
+    @pytest.mark.parametrize("status_code", [408, 429, 500, 599])
+    def test_retryable_http_failure_is_ambiguous(self, status_code):
+        client = _mock_client()
+        client.create_issue.side_effect = JIRAError(
+            status_code=status_code,
+            text=f"HTTP {status_code}: temporary Jira failure",
+        )
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.create_issue("XYZ", "s", "d")
+
+        assert result["key"] is None
+        assert result["url"] is None
+        assert result["retryable"] is True
+        assert result["ambiguous"] is True
+        assert str(status_code) in result["error"]
+
+    def test_missing_credentials_is_terminal(self):
+        with patch.object(
+            jira_ops,
+            "get_client",
+            side_effect=ValueError("JIRA_API_TOKEN is not set"),
+        ):
+            result = jira_ops.create_issue("XYZ", "s", "d")
+
+        assert result["key"] is None
+        assert result["url"] is None
+        assert result["retryable"] is False
+        assert result["ambiguous"] is False
+        assert "JIRA_API_TOKEN" in result["error"]
+
+    @pytest.mark.parametrize("status_code", [400, 401, 403])
+    def test_terminal_http_failure_is_not_retryable_or_ambiguous(self, status_code):
+        client = _mock_client()
+        client.create_issue.side_effect = JIRAError(
+            status_code=status_code,
+            text=f"HTTP {status_code}: terminal Jira failure",
+        )
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.create_issue("XYZ", "s", "d")
+
+        assert result["key"] is None
+        assert result["url"] is None
+        assert result["retryable"] is False
+        assert result["ambiguous"] is False
+        assert str(status_code) in result["error"]
+
+    def test_validation_failure_is_terminal(self):
+        client = _mock_client()
+        client.create_issue.side_effect = ValueError("Invalid Jira field: summary")
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.create_issue("XYZ", "s", "d")
+
+        assert result["key"] is None
+        assert result["url"] is None
+        assert result["retryable"] is False
+        assert result["ambiguous"] is False
+        assert result["error"] == "Invalid Jira field: summary"
+
+    def test_failure_error_is_sanitized(self, monkeypatch):
+        client = _mock_client()
+        secret = "super-secret-token"
+        monkeypatch.setenv("JIRA_API_TOKEN", secret)
+        client.create_issue.side_effect = JIRAError(
+            status_code=500,
+            text=f"request failed with JIRA_API_TOKEN={secret}",
+        )
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.create_issue("XYZ", "s", "d")
+
+        assert result["retryable"] is True
+        assert result["ambiguous"] is True
+        assert secret not in result["error"]
+        assert "request failed" in result["error"].lower()
 
 
 class TestUpdateIssue:

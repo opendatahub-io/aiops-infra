@@ -6,6 +6,7 @@ All Jira and catalog I/O is mocked -- no live calls.
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 import runpy
 import sys
@@ -174,6 +175,11 @@ class TestMatchViolationToTickets:
         result = mod.match_violation_to_tickets(_violation(), tickets)
         assert result["existing"]["key"] == "RHOAIENG-80001"
         assert [p["key"] for p in result["prior_issues"]] == ["RHOAIENG-70681"]
+
+    def test_multiple_open_matches_keep_the_first_existing_ticket(self):
+        second_open_ticket = {**OPEN_TICKET, "key": "RHOAIENG-80002"}
+        result = mod.match_violation_to_tickets(_violation(), [OPEN_TICKET, second_open_ticket])
+        assert result["existing"]["key"] == OPEN_TICKET["key"]
 
     def test_no_match(self):
         tickets = [{"summary": "unrelated", "description": None, "status": "Open"}]
@@ -705,6 +711,18 @@ class TestPlanSelfHealLabels:
         ]
         assert mod.plan_self_heal_labels(tickets, confirmed_only=True) == []
 
+    def test_confirmed_only_plans_confirmed_violation_labels(self):
+        tickets = [
+            {
+                "key": "K-1",
+                "labels": [],
+                "summary": "Conforma violation: r in a",
+                "c14_evidence": [{"classification": "confirmed_conforma_violation"}],
+            }
+        ]
+        plan = mod.plan_self_heal_labels(tickets, confirmed_only=True)
+        assert plan[0]["add"] == ["conforma", "conforma-violation"]
+
 
 # ---------------------------------------------------------------------------
 # I/O operations (Jira + catalog mocked)
@@ -751,6 +769,18 @@ class TestDiscoverConformaTickets:
         assert 'summary ~ "odh-ogx-core"' in captured["jql"]
         assert "conforma-rhoai-3-6-odh-ogx-core-rpm-signature-allowed" in captured["jql"]
 
+    def test_ignores_related_clause_when_rule_or_component_is_empty(self, monkeypatch):
+        captured = {}
+
+        def fake_search(jql, **kwargs):
+            captured["jql"] = jql
+            return {"issues": []}
+
+        monkeypatch.setattr(mod.jira_ops, "search_issues", fake_search)
+        monkeypatch.setattr(mod.conforma_mr_ops, "discover_jira_references", lambda: [])
+        mod.discover_conforma_tickets(violations=[{"rule": "", "uncovered_components": [""]}])
+        assert "summary ~" not in captured["jql"]
+
     def test_merges_tickets_referenced_by_merge_requests(self, monkeypatch):
         monkeypatch.setattr(
             mod.jira_ops,
@@ -795,6 +825,24 @@ class TestDiscoverConformaTickets:
             "rule_text",
         ]
         assert all(entry["complete"] is True for entry in result["audit"])
+
+    def test_independent_candidates_do_not_duplicate_direct_reference_source(self, monkeypatch):
+        def fake_search(jql, **kwargs):
+            return {
+                "issues": [dict(OPEN_TICKET), dict(OPEN_TICKET)],
+                "total": 1,
+                "complete": True,
+                "pages": [{"start_at": 0, "count": 1, "total": 1}],
+            }
+
+        monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", fake_search)
+        monkeypatch.setattr(
+            mod.conforma_mr_ops,
+            "discover_jira_references",
+            lambda: [{"key": OPEN_TICKET["key"], "source": "merge_request"}],
+        )
+        result = mod.discover_conforma_candidates([_violation()], "rhoai-3.6")
+        assert result["tickets"][0]["match_sources"].count("direct_reference") == 1
 
 
 class TestSelfHealLabels:
@@ -1043,6 +1091,136 @@ class TestCreateViolationTicket:
         result = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
         assert result["created"] is None
         assert result["error"] == "no"
+
+    def test_create_verification_error_is_returned(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **kwargs: {"key": "K-3", "url": f"{JIRA_BASE}/browse/K-3"},
+        )
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: {"error": "Jira read failed"})
+        result = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+        assert result["created"]["key"] == "K-3"
+        assert result["verification_error"] == "Jira read failed"
+
+    def test_create_priority_verification_failure_is_returned(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **kwargs: {"key": "K-4", "url": f"{JIRA_BASE}/browse/K-4"},
+        )
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "labels": ["conforma", "conforma-violation"],
+                "priority": "Major",
+                "components": [],
+            },
+        )
+        result = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+        assert result["created"]["labels_ok"] is True
+        assert result["created"]["priority_ok"] is False
+        assert result["verification_error"] == "Jira create verification did not confirm labels and priority"
+
+
+class TestReconcileCreatedTicket:
+    def test_empty_identity_is_uncertain(self):
+        assert mod.reconcile_created_ticket({}) == {
+            "status": "uncertain",
+            "error": "No deterministic Jira identity available for reconciliation",
+        }
+
+    def test_search_exception_is_uncertain(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "search_issues_paginated",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("Jira unavailable")),
+        )
+        result = mod.reconcile_created_ticket({"summary": "summary"})
+        assert result == {"status": "uncertain", "error": "Jira unavailable"}
+
+    def test_search_error_is_uncertain(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "search_issues_paginated",
+            lambda *args, **kwargs: {"error": "Jira search failed"},
+        )
+        result = mod.reconcile_created_ticket({"unique_labels": ["label"]})
+        assert result == {"status": "uncertain", "error": "Jira search failed"}
+
+    def test_matching_ticket_is_found(self, monkeypatch):
+        captured = {}
+        ticket = {
+            "key": "K-5",
+            "summary": "exact summary",
+            "labels": ["label", "other"],
+        }
+
+        def search(jql, **kwargs):
+            captured["jql"] = jql
+            return {"issues": [ticket]}
+
+        monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", search)
+        result = mod.reconcile_created_ticket({"unique_labels": ["label"], "summary": "exact summary"})
+        assert result == {"status": "found", "ticket": ticket}
+        assert 'labels in ("label")' in captured["jql"]
+        assert 'summary ~ "exact summary"' in captured["jql"]
+
+    def test_mismatched_labels_and_summary_are_absent(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "search_issues_paginated",
+            lambda *args, **kwargs: {
+                "issues": [
+                    {"key": "K-6", "summary": "exact summary", "labels": ["other"]},
+                    {"key": "K-7", "summary": "different summary", "labels": ["label"]},
+                ]
+            },
+        )
+        result = mod.reconcile_created_ticket({"unique_labels": ["label"], "summary": "exact summary"})
+        assert result == {"status": "absent"}
+
+    def test_missing_jira_email_is_terminal_authentication_failure(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "search_issues_paginated",
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                ValueError("JIRA_EMAIL is not set. Add to ~/.conforma/.env: JIRA_EMAIL=you@redhat.com")
+            ),
+        )
+        result = mod.create_violation_ticket_with_retries("r.x", ["a"], [], None, "desc", sleep_fn=lambda seconds: None)
+        assert result["status"] == "terminal"
+        assert result["attempts"] == 0
+        assert result["retryable"] is False
+        assert "JIRA_EMAIL is not set" in result["error"]
+
+    def test_non_authentication_reconciliation_failure_is_uncertain(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "search_issues_paginated",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("network failure")),
+        )
+        result = mod.create_violation_ticket_with_retries("r.x", ["a"], [], None, "desc", sleep_fn=lambda seconds: None)
+        assert result == {"status": "uncertain", "attempts": 0, "error": "network failure"}
+
+    def test_retry_wrapper_converts_verification_failure_to_uncertain(self, monkeypatch):
+        monkeypatch.setattr(mod, "reconcile_created_ticket", lambda group: {"status": "absent"})
+        monkeypatch.setattr(
+            mod,
+            "create_violation_ticket",
+            lambda *args, **kwargs: {
+                "created": {"key": "K-8"},
+                "verification_error": "priority was not persisted",
+            },
+        )
+        result = mod.create_violation_ticket_with_retries("r.x", ["a"], [], None, "desc", sleep_fn=lambda seconds: None)
+        assert result == {
+            "status": "uncertain",
+            "attempts": 1,
+            "created": {"key": "K-8"},
+            "error": "priority was not persisted",
+        }
 
 
 class TestExtendPartialMatch:
@@ -1316,15 +1494,116 @@ def _mock_create_success(monkeypatch, key="RHOAIENG-90000"):
     )
 
 
+DEFAULT_RESULT_FIELDS = {
+    "status",
+    "dry_run",
+    "preview_id",
+    "release",
+    "environment",
+    "discovered",
+    "violations",
+    "proposed_creations",
+    "created",
+    "skipped",
+    "failed",
+    "uncertain",
+    "attempts",
+}
+
+
+def _two_group_violation(**overrides):
+    violation = _violation(
+        uncovered_components=["odh-ogx-core-v3-6", "odh-vllm-v3-6"],
+        all_components=["odh-ogx-core-v3-6", "odh-vllm-v3-6"],
+        jira_components=["AI-Guardrails", "AI Serving"],
+    )
+    violation.update(overrides)
+    return violation
+
+
+def _creation_labels(components, rule="rpm_signature.allowed:1234567890abcdef"):
+    return [
+        "conforma",
+        "conforma-violation",
+        *(mod.build_violation_label("rhoai-3.6", component, rule) for component in components),
+    ]
+
+
+def _patch_two_group_catalog(monkeypatch):
+    mapping = {
+        "odh-ogx-core": "AI-Guardrails",
+        "odh-vllm": "AI Serving",
+    }
+
+    def resolve(names, catalog):
+        return {name: mapping.get(mod.strip_version_suffix(name)) for name in names}
+
+    monkeypatch.setattr(mod.component_catalog_ops, "resolve_jira_components", resolve)
+
+
+def _creation_context():
+    return {
+        "run": {"id": "run-default-jira-creation"},
+        "environment": "prod",
+        "application": {"release": "rhoai-3.6"},
+    }
+
+
+def _run_preview(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CATALOG):
+    _patch_two_group_catalog(monkeypatch)
+    context = _creation_context()
+    run_dir = _patch_sync_env(
+        monkeypatch,
+        tmp_path,
+        tickets=tickets,
+        violations=violations,
+        catalog=catalog,
+        context=context,
+    )
+    updates = []
+
+    def record_update(run_dir, step, status, **outputs):
+        updates.append({"run_dir": run_dir, "step": step, "status": status, "outputs": outputs})
+        return {}
+
+    monkeypatch.setattr(mod.conforma_context_ops, "update_step", record_update)
+    preview = mod.sync(dry_run=True)
+    pending_update = next(item for item in updates if item["status"] == "jira_creation_pending_confirmation")
+    pending_context = deepcopy(context)
+    pending_context.setdefault("steps", {})["jira_sync"] = {
+        "status": pending_update["status"],
+        **pending_update["outputs"],
+    }
+    pending_context["steps"]["jira_sync"].setdefault("preview", preview)
+    pending_context["steps"]["jira_sync"].setdefault("preview_id", preview.get("preview_id"))
+    monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _run_dir: deepcopy(pending_context))
+    return run_dir, preview, pending_context, updates
+
+
+def _patch_empty_reconciliation(monkeypatch):
+    def empty(*args, **kwargs):
+        return {"issues": [], "total": 0}
+
+    monkeypatch.setattr(mod.jira_ops, "search_issues", empty)
+    monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", empty)
+
+
 class TestSync:
     def test_creates_and_writes_jira_sync_json(self, monkeypatch, tmp_path):
-        _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
+        _run_dir, _preview, _context, updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[], violations=[_violation()]
+        )
+        _patch_empty_reconciliation(monkeypatch)
         _mock_create_success(monkeypatch)
-        steps = {}
         monkeypatch.setattr(
-            mod.conforma_context_ops,
-            "update_step",
-            lambda run_dir, step, status, **outputs: steps.update(step=step, status=status, **outputs) or {},
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "key": key,
+                "labels": _creation_labels(["odh-ogx-core-v3-6"]),
+                "priority": "Blocker",
+                "components": [],
+            },
         )
         out = mod.sync()
         assert out["dry_run"] is False
@@ -1337,7 +1616,7 @@ class TestSync:
         assert sync_file.is_file()
         written = json.loads(sync_file.read_text())
         assert written["violations"][0]["groups"][0]["created"]["key"] == "RHOAIENG-90000"
-        assert steps["step"] == "jira_sync" and steps["created"] == 1
+        assert any(item["status"] == "jira_creation_completed" for item in updates)
 
     def test_dry_run_plans_no_writes(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
@@ -1350,10 +1629,10 @@ class TestSync:
         out = mod.sync(dry_run=True)
         assert out["dry_run"] is True
         group = out["violations"][0]["groups"][0]
-        assert group["created"] == {
-            "dry_run": True,
-            "summary": "Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6",
-        }
+        assert group["status"] == "proposed"
+        assert group["creation"]["summary"] == (
+            "Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6"
+        )
         assert group["create_url"].startswith(f"{JIRA_BASE}/secure/CreateIssueDetails!init.jspa?")
         assert not (tmp_path / "run" / "jira_sync.json").exists()
         assert any(a.startswith("[dry-run] would create") for a in out["actions"])
@@ -1365,46 +1644,28 @@ class TestSync:
             raise AssertionError("existing ticket must block creation")
 
         monkeypatch.setattr(mod.jira_ops, "create_issue", no_write)
-        out = mod.sync()
+        out = mod.sync(dry_run=True)
         group = out["violations"][0]["groups"][0]
         assert group["existing"]["key"] == "RHOAIENG-80001"
-        assert "created" not in group
+        assert group["status"] == "skipped"
         assert "create_url" not in group
 
-    def test_existing_partial_match_extends(self, monkeypatch, tmp_path):
+    def test_existing_ticket_is_not_extended_by_standard_sync(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
         monkeypatch.setattr(
-            mod.component_catalog_ops,
-            "resolve_jira_components",
-            lambda names, catalog: {n: "New Comp" for n in names},
+            mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("existing ticket updated")
         )
-        updates = {}
-        monkeypatch.setattr(
-            mod.jira_ops,
-            "update_issue",
-            lambda key, components=None: (
-                updates.update(key=key, components=components) or {"key": key, "updated": ["components"]}
-            ),
-        )
-        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: {"key": key, "components": ["Old"]})
-        monkeypatch.setattr(mod.jira_ops, "add_comment", lambda key, body: {"ok": True})
-        out = mod.sync()
+        out = mod.sync(dry_run=True)
         group = out["violations"][0]["groups"][0]
-        assert group["extended"]["key"] == "RHOAIENG-80001"
-        assert updates["components"] == ["Old", "New Comp"]
-        assert any(a.startswith("extended RHOAIENG-80001") for a in out["actions"])
+        assert group["status"] == "skipped"
 
-    def test_existing_partial_match_extension_failure_is_recorded(self, monkeypatch, tmp_path):
+    def test_existing_ticket_extension_failure_is_out_of_scope(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
         monkeypatch.setattr(
-            mod.component_catalog_ops,
-            "resolve_jira_components",
-            lambda names, catalog: {n: "New Comp" for n in names},
+            mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("existing ticket updated")
         )
-        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: {"key": key, "components": ["Old"]})
-        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {"error": "denied"})
-        out = mod.sync()
-        assert any(a.startswith("extend-failed RHOAIENG-80001") for a in out["actions"])
+        out = mod.sync(dry_run=True)
+        assert out["skipped"][0]["reason"] == "existing_open_ticket"
 
     def test_dry_run_with_existing_ticket_emits_no_create(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
@@ -1415,15 +1676,19 @@ class TestSync:
         assert not any(a.startswith("created ") for a in out["actions"])
 
     def test_create_failure_recorded(self, monkeypatch, tmp_path):
-        _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[], violations=[_violation()]
+        )
+        _patch_empty_reconciliation(monkeypatch)
         monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kw: {"key": None, "url": None, "error": "denied"})
         out = mod.sync()
-        group = out["violations"][0]["groups"][0]
-        assert group["create_error"] == "denied"
-        assert any(a.startswith("create-failed") for a in out["actions"])
+        assert out["failed"][0]["error"] == "denied"
 
     def test_prior_issue_linked_after_create(self, monkeypatch, tmp_path):
-        _patch_sync_env(monkeypatch, tmp_path, tickets=[CLOSED_TICKET], violations=[_violation()])
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[CLOSED_TICKET], violations=[_violation()]
+        )
+        _patch_empty_reconciliation(monkeypatch)
         _mock_create_success(monkeypatch)
         links = []
         monkeypatch.setattr(
@@ -1434,16 +1699,14 @@ class TestSync:
             "get_issue",
             lambda key, fields=None: {
                 "key": key,
-                "labels": ["conforma", "conforma-exception-ai-skill"],
+                "labels": _creation_labels(["odh-ogx-core-v3-6"]),
                 "priority": "Blocker",
                 "components": [],
             },
         )
-        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda key, labels=None: {"key": key, "updated": ["labels"]})
         out = mod.sync()
         assert any(a.startswith("created RHOAIENG-90000") for a in out["actions"])
-        assert links == [("RHOAIENG-90000", "RHOAIENG-70681")]
-        assert any(a.startswith("linked RHOAIENG-90000 -> RHOAIENG-70681 (relates)") for a in out["actions"])
+        assert links == []
         assert out["violations"][0]["groups"][0]["prior_issues"][0]["key"] == "RHOAIENG-70681"
 
     def test_fully_covered_violation_skipped(self, monkeypatch, tmp_path):
@@ -1454,7 +1717,7 @@ class TestSync:
             violations=[_violation(uncovered_components=[], all_components=[])],
         )
         out = mod.sync(dry_run=True)
-        assert out["violations"] == []
+        assert out["violations"][0]["status"] == "fully_covered"
 
     def test_empty_groups_appended(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
@@ -1470,13 +1733,514 @@ class TestSync:
             lambda **k: (_ for _ in ()).throw(mod.jira_ops.JiraSearchError("bad", "jql")),
         )
         try:
-            mod.sync()
+            mod.sync(dry_run=True)
             raise AssertionError("expected JiraSearchError")
         except mod.jira_ops.JiraSearchError:
             pass
 
 
+class TestDefaultJiraCreationContract:
+    def test_dry_run_has_stable_pending_result_and_all_violation_accounting(self, monkeypatch, tmp_path):
+        fully_covered = _violation(
+            rule="hermetic_task.hermetic",
+            uncovered_components=[],
+            all_components=["odh-ogx-core-v3-6"],
+        )
+        _patch_two_group_catalog(monkeypatch)
+        _patch_sync_env(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_two_group_violation(), fully_covered],
+        )
+        updates = []
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "update_step",
+            lambda run_dir, step, status, **outputs: (
+                updates.append({"run_dir": run_dir, "step": step, "status": status, "outputs": outputs}) or {}
+            ),
+        )
+
+        result = mod.sync(dry_run=True)
+
+        assert result["status"] == "jira_creation_pending_confirmation"
+        assert DEFAULT_RESULT_FIELDS <= result.keys()
+        assert result["dry_run"] is True
+        assert result["created"] == []
+        assert result["failed"] == []
+        assert result["uncertain"] == []
+        assert result["attempts"] == {}
+        assert {item["rule"] for item in result["violations"]} == {
+            "rpm_signature.allowed:1234567890abcdef",
+            "hermetic_task.hermetic",
+        }
+        fully_covered_result = next(item for item in result["violations"] if item["rule"] == "hermetic_task.hermetic")
+        assert fully_covered_result["status"] == "fully_covered"
+        assert len(result["proposed_creations"]) == 2
+        assert len({item["group_id"] for item in result["proposed_creations"]}) == 2
+        pending = next(item for item in updates if item["status"] == "jira_creation_pending_confirmation")
+        assert pending["step"] == "jira_sync"
+        assert pending["outputs"]["preview"]["proposed_creations"] == result["proposed_creations"]
+        assert pending["outputs"]["preview_id"] == result["preview_id"]
+
+    def test_open_match_is_skipped_per_group_and_closed_prior_remains_context(self, monkeypatch, tmp_path):
+        _patch_two_group_catalog(monkeypatch)
+        _patch_sync_env(
+            monkeypatch,
+            tmp_path,
+            tickets=[OPEN_TICKET, CLOSED_TICKET],
+            violations=[_two_group_violation()],
+        )
+        result = mod.sync(dry_run=True)
+
+        skipped = [item for item in result["skipped"] if item["reason"] == "existing_open_ticket"]
+        assert len(skipped) == 1
+        assert skipped[0]["ticket"]["key"] == OPEN_TICKET["key"]
+        proposed = {item["jira_component"]: item for item in result["proposed_creations"]}
+        assert "AI-Guardrails" not in proposed
+        assert "AI Serving" in proposed
+        serving_group = next(
+            group for group in result["violations"][0]["groups"] if group["jira_component"] == "AI Serving"
+        )
+        assert any(
+            item["key"] == CLOSED_TICKET["key"]
+            for group in result["violations"][0]["groups"]
+            for item in group["prior_issues"]
+        )
+        assert "status" not in serving_group or serving_group["status"] == "proposed"
+
+    def test_confirmed_sync_only_creates_and_does_not_mutate_existing_tickets(self, monkeypatch, tmp_path):
+        _patch_two_group_catalog(monkeypatch)
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[OPEN_TICKET, CLOSED_TICKET],
+            violations=[_two_group_violation()],
+        )
+        _patch_empty_reconciliation(monkeypatch)
+        for helper in ("self_heal_labels", "extend_partial_match", "link_ticket"):
+            monkeypatch.setattr(
+                mod,
+                helper,
+                lambda *args, _helper=helper, **kwargs: pytest.fail(f"default sync called {_helper}"),
+            )
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "update_issue",
+            lambda *args, **kwargs: pytest.fail("default sync updated an existing ticket"),
+        )
+        create_calls = []
+
+        def create_issue(**fields):
+            create_calls.append(fields)
+            return {"key": "RHOAIENG-91001", "url": f"{JIRA_BASE}/browse/RHOAIENG-91001"}
+
+        monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "key": key,
+                "labels": _creation_labels(
+                    ["odh-ogx-core-v3-6", "odh-vllm-v3-6"],
+                ),
+                "priority": "Blocker",
+                "components": ["AI Serving"],
+            },
+        )
+
+        result = mod.sync()
+
+        assert len(create_calls) == 1
+        assert {"conforma", "conforma-violation"} <= set(create_calls[0]["labels"])
+        assert result["status"] == "jira_creation_completed"
+        assert result["skipped"][0]["reason"] == "existing_open_ticket"
+        assert result["created"][0]["key"] == "RHOAIENG-91001"
+
+    def test_confirmed_single_group_success_has_completed_status(self, monkeypatch, tmp_path):
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        _patch_empty_reconciliation(monkeypatch)
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **fields: {"key": "RHOAIENG-91004", "url": f"{JIRA_BASE}/browse/RHOAIENG-91004"},
+        )
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "key": key,
+                "labels": _creation_labels(["odh-ogx-core-v3-6"]),
+                "priority": "Blocker",
+                "components": [],
+            },
+        )
+
+        result = mod.sync()
+
+        assert result["status"] == "jira_creation_completed"
+        assert result["created"][0]["attempts"] == 1
+        assert result["failed"] == []
+        assert result["uncertain"] == []
+
+    def test_missing_or_stale_preview_is_a_write_gate(self, monkeypatch, tmp_path):
+        context = _creation_context()
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()], context=context)
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **kwargs: pytest.fail("creation attempted without a valid preview"),
+        )
+        with pytest.raises(RuntimeError, match="confirmation|preview"):
+            mod.sync()
+
+        stale_root = tmp_path / "stale"
+        stale_root.mkdir()
+        run_dir, _preview, _pending_context, _updates = _run_preview(
+            monkeypatch,
+            stale_root,
+            tickets=[],
+            violations=[_violation()],
+        )
+        (run_dir / "coverage.json").write_text(json.dumps({"violations": [_violation(rule="changed.rule")]}))
+        with pytest.raises(RuntimeError, match="stale|fingerprint|preview"):
+            mod.sync()
+
+    def test_partial_and_failed_statuses_preserve_group_attempt_accounting(self, monkeypatch, tmp_path):
+        _patch_two_group_catalog(monkeypatch)
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_two_group_violation()],
+        )
+        _patch_empty_reconciliation(monkeypatch)
+        calls = []
+
+        def create_issue(**fields):
+            calls.append(fields)
+            if len(calls) == 1:
+                return {"key": None, "url": None, "error": "invalid component", "retryable": False}
+            return {"key": "RHOAIENG-91002", "url": f"{JIRA_BASE}/browse/RHOAIENG-91002"}
+
+        monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "key": key,
+                "labels": _creation_labels(
+                    ["odh-ogx-core-v3-6", "odh-vllm-v3-6"],
+                ),
+                "priority": "Blocker",
+                "components": [],
+            },
+        )
+        result = mod.sync()
+
+        assert result["status"] == "jira_creation_partial_failure"
+        assert len(result["failed"]) == 1
+        assert result["failed"][0]["attempts"] == 1
+        assert result["created"][0]["key"] == "RHOAIENG-91002"
+        assert result["attempts"][result["failed"][0]["group_id"]] == 1
+
+
+class TestDefaultJiraCreationRetries:
+    def test_retryable_failure_reconciles_before_exactly_three_attempts(self, monkeypatch, tmp_path):
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        events = []
+
+        def create_issue(**fields):
+            events.append("create")
+            return {
+                "key": None,
+                "url": None,
+                "error": "gateway timeout",
+                "retryable": True,
+                "ambiguous": True,
+            }
+
+        def reconcile(*args, **kwargs):
+            events.append("reconcile")
+            return {"issues": [], "total": 0}
+
+        monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
+        monkeypatch.setattr(mod.jira_ops, "search_issues", reconcile)
+        monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", reconcile)
+        monkeypatch.setattr(mod, "sleep", lambda seconds: None, raising=False)
+
+        result = mod.sync()
+
+        assert events.count("create") == 3
+        assert events.count("reconcile") >= 2
+        assert all(
+            events.index("reconcile") < index for index, event in enumerate(events) if event == "create" and index > 0
+        )
+        assert result["status"] == "jira_creation_failed"
+        assert result["failed"][0]["attempts"] == 3
+        assert result["attempts"][result["failed"][0]["group_id"]] == 3
+
+    def test_reconciliation_adopts_ticket_without_duplicate_create(self, monkeypatch, tmp_path):
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        events = []
+
+        def create_issue(**fields):
+            events.append("create")
+            return {
+                "key": None,
+                "url": None,
+                "error": "request timed out after Jira accepted the request",
+                "retryable": True,
+                "ambiguous": True,
+            }
+
+        reconciliation_calls = []
+
+        def reconcile(*args, **kwargs):
+            events.append("reconcile")
+            reconciliation_calls.append(len(reconciliation_calls))
+            if len(reconciliation_calls) == 1:
+                return {"issues": [], "total": 0}
+            return {
+                "issues": [
+                    {
+                        "key": "RHOAIENG-91003",
+                        "summary": mod.build_ticket_summary(
+                            "rpm_signature.allowed:1234567890abcdef", ["odh-ogx-core-v3-6"]
+                        ),
+                        "labels": _creation_labels(["odh-ogx-core-v3-6"]),
+                        "url": f"{JIRA_BASE}/browse/RHOAIENG-91003",
+                    }
+                ],
+                "total": 1,
+            }
+
+        monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
+        monkeypatch.setattr(mod.jira_ops, "search_issues", reconcile)
+        monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", reconcile)
+
+        result = mod.sync()
+
+        assert events.count("create") == 1
+        create_index = events.index("create")
+        assert "reconcile" in events[create_index + 1 :]
+        assert result["created"][0]["key"] == "RHOAIENG-91003"
+
+    def test_authentication_or_permission_failure_stops_later_groups(self, monkeypatch, tmp_path):
+        _patch_two_group_catalog(monkeypatch)
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_two_group_violation()],
+        )
+        _patch_empty_reconciliation(monkeypatch)
+        calls = []
+
+        def create_issue(**fields):
+            calls.append(fields)
+            return {
+                "key": None,
+                "url": None,
+                "error": "403 Forbidden: permission denied",
+                "retryable": False,
+            }
+
+        monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
+
+        with pytest.raises(RuntimeError, match="authentication|permission|403"):
+            mod.sync()
+
+        assert len(calls) == 1
+
+    def test_missing_jira_email_stops_later_groups(self, monkeypatch, tmp_path):
+        _patch_two_group_catalog(monkeypatch)
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_two_group_violation()],
+        )
+        _patch_empty_reconciliation(monkeypatch)
+        calls = []
+
+        def create_issue(**fields):
+            calls.append(fields)
+            return {
+                "key": None,
+                "url": None,
+                "error": "JIRA_EMAIL is not set. Add to ~/.conforma/.env: JIRA_EMAIL=you@redhat.com",
+                "retryable": False,
+            }
+
+        monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
+        with pytest.raises(RuntimeError, match="JIRA_EMAIL"):
+            mod.sync()
+        assert len(calls) == 1
+
+
+class TestPreviewValidation:
+    def test_rejects_malformed_and_mismatched_preview_fingerprints(self, monkeypatch, tmp_path):
+        run_dir, preview, pending_context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+
+        malformed = deepcopy(pending_context)
+        malformed["steps"]["jira_sync"]["preview"] = None
+        with pytest.raises(RuntimeError, match="missing or malformed"):
+            mod._pending_preview(run_dir, malformed)
+
+        wrong_run = deepcopy(pending_context)
+        wrong_run["steps"]["jira_sync"]["preview"]["preview_metadata"]["run_id"] = "other-run"
+        with pytest.raises(RuntimeError, match="different Conforma run"):
+            mod._pending_preview(run_dir, wrong_run)
+
+        bad_id = deepcopy(pending_context)
+        bad_id["steps"]["jira_sync"]["preview"]["preview_id"] = "bad-preview-id"
+        with pytest.raises(RuntimeError, match="fingerprint is invalid"):
+            mod._pending_preview(run_dir, bad_id)
+
+        bad_payload = deepcopy(pending_context)
+        bad_payload["steps"]["jira_sync"]["preview"]["preview_fingerprint"] = "bad-payload-fingerprint"
+        with pytest.raises(RuntimeError, match="payload fingerprint is invalid"):
+            mod._pending_preview(run_dir, bad_payload)
+
+        bad_environment = deepcopy(pending_context)
+        bad_environment["environment"] = "stage"
+        with pytest.raises(RuntimeError, match="release or environment"):
+            mod._pending_preview(run_dir, bad_environment)
+
+        assert preview["preview_fingerprint"]
+
+
+class TestResumedProgress:
+    def test_resumes_prior_progress_and_skips_completed_group(self, monkeypatch, tmp_path):
+        _run_dir, preview, pending_context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_two_group_violation()],
+        )
+        proposed = preview["proposed_creations"]
+        pending_context["steps"]["jira_sync"]["status"] = mod.IN_PROGRESS_STATUS
+        pending_context["steps"]["jira_sync"]["progress"] = [
+            {
+                "group_id": proposed[0]["group_id"],
+                "status": "created",
+                "attempts": 1,
+                "result": {"key": "RESUMED-1", "group_id": proposed[0]["group_id"]},
+            },
+            {
+                "group_id": "old-failed",
+                "status": "failed",
+                "attempts": 2,
+                "result": {"group_id": "old-failed", "error": "old failure"},
+            },
+            {
+                "group_id": "old-uncertain",
+                "status": "uncertain",
+                "attempts": 1,
+                "result": {"group_id": "old-uncertain", "error": "old uncertainty"},
+            },
+            {
+                "group_id": "old-skipped",
+                "status": "skipped",
+                "attempts": 0,
+                "result": {"group_id": "old-skipped"},
+            },
+        ]
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _run_dir: deepcopy(pending_context))
+        calls = []
+
+        def create_remaining(*args, **kwargs):
+            calls.append(args[1])
+            return {"status": "created", "attempts": 1, "created": {"key": "NEW-1"}}
+
+        monkeypatch.setattr(mod, "create_violation_ticket_with_retries", create_remaining)
+        result = mod.sync()
+
+        assert calls == [proposed[1]["konflux_components"]]
+        assert {item["key"] for item in result["created"]} == {"RESUMED-1", "NEW-1"}
+        assert result["failed"][0]["group_id"] == "old-failed"
+        assert result["uncertain"][0]["group_id"] == "old-uncertain"
+        assert result["attempts"][proposed[0]["group_id"]] == 1
+
+    def test_records_uncertain_creation_with_created_reference(self, monkeypatch, tmp_path):
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        monkeypatch.setattr(
+            mod,
+            "create_violation_ticket_with_retries",
+            lambda *args, **kwargs: {
+                "status": "uncertain",
+                "attempts": 1,
+                "error": "verification failed",
+                "created": {"key": "UNCERTAIN-1"},
+            },
+        )
+        result = mod.sync()
+        assert result["uncertain"] == [
+            {
+                "group_id": result["uncertain"][0]["group_id"],
+                "reason": "creation_uncertain",
+                "error": "verification failed",
+                "ticket": {"key": "UNCERTAIN-1"},
+            }
+        ]
+        assert result["violations"][0]["groups"][0]["status"] == "uncertain"
+
+    def test_records_uncertain_creation_without_created_reference(self, monkeypatch, tmp_path):
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        monkeypatch.setattr(
+            mod,
+            "create_violation_ticket_with_retries",
+            lambda *args, **kwargs: {"status": "uncertain", "attempts": 1, "error": "ambiguous result"},
+        )
+        result = mod.sync()
+        assert result["uncertain"][0]["error"] == "ambiguous result"
+        assert "ticket" not in result["uncertain"][0]
+
+
 class TestPrivateHelpers:
+    def test_mark_preview_group_handles_empty_and_later_group(self):
+        assert mod._mark_preview_group({"violations": []}, "missing", "failed", {}) is None
+        output = {
+            "violations": [
+                {"groups": [{"group_id": "other"}]},
+                {"groups": [{"group_id": "target"}]},
+            ]
+        }
+        assert mod._mark_preview_group(output, "target", "failed", {"error": "denied"}) is None
+        assert output["violations"][1]["groups"][0]["status"] == "failed"
+
     def test_release_from_context_variants(self):
         assert mod._release_from_context({"application": {"release": "r1"}}) == "r1"
         assert mod._release_from_context({"application": {"version": "v1"}}) == "v1"
@@ -1539,31 +2303,25 @@ class TestPrivateHelpers:
     def test_compact_summary_with_values(self):
         out = {
             "discovered": [{"key": "A"}, {"key": "B"}],
-            "actions": [
-                "created RHOAIENG-1",
-                "created RHOAIENG-2",
-                "extended RHOAIENG-3 +X",
-                "labeled RHOAIENG-4 +conforma",
-                "linked RHOAIENG-1 -> RHOAIENG-4 (relates)",
-            ],
-            "violations": [
-                {"groups": [{"prior_issues": [{"key": "P1"}, {"key": "P2"}]}]},
-                {"groups": []},
-            ],
+            "status": "jira_creation_partial_failure",
+            "proposed_creations": [{"summary": "would create"}],
+            "created": [{"key": "RHOAIENG-1"}, {"key": "RHOAIENG-2"}],
+            "skipped": [{"reason": "existing_open_ticket"}],
+            "failed": [{"error": "denied"}],
+            "uncertain": [],
         }
         text = mod.compact_summary(out)
         assert "Discovered: 2 tickets" in text
         assert "Created: 2 (RHOAIENG-1, RHOAIENG-2)" in text
-        assert "Extended: 1 (RHOAIENG-3" in text
-        assert "Self-healed labels: 1 (RHOAIENG-4)" in text
-        assert "Linked: 1" in text
-        assert "Prior issues (closed, context only): 2" in text
+        assert "Proposed: 1" in text
+        assert "Skipped: 1" in text
+        assert "Failed: 1" in text
 
     def test_compact_summary_empty(self):
         text = mod.compact_summary({"actions": [], "violations": []})
         assert "Discovered: 0 tickets" in text
         assert "Created: 0" in text
-        assert "Linked: 0" in text
+        assert "Uncertain: 0" in text
 
 
 # ---------------------------------------------------------------------------
@@ -1714,6 +2472,50 @@ class TestMain:
         out = capsys.readouterr().out
         assert '"dry_run": true' in out
         assert "## Jira sync summary" in out
+
+    def test_sync_output_lists_all_proposed_tickets_before_confirmation(self, monkeypatch, capsys):
+        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations", "--dry-run")
+        proposals = [
+            {
+                "group_id": "g1",
+                "summary": "Conforma violation: rule-a in component-a",
+                "jira_component": "AI-Guardrails",
+                "konflux_components": ["component-a"],
+                "create_url": f"{JIRA_BASE}/secure/CreateIssueDetails!init.jspa?g=1",
+            },
+            {
+                "group_id": "g2",
+                "summary": "Conforma violation: rule-b in component-b",
+                "jira_component": "AI Serving",
+                "konflux_components": ["component-b"],
+                "create_url": f"{JIRA_BASE}/secure/CreateIssueDetails!init.jspa?g=2",
+            },
+        ]
+        question = (
+            "Create these 2 Jira ticket(s)? "
+            f"{proposals[0]['summary']} ({proposals[0]['jira_component']}) {proposals[0]['create_url']}; "
+            f"{proposals[1]['summary']} ({proposals[1]['jira_component']}) {proposals[1]['create_url']}"
+        )
+        monkeypatch.setattr(
+            mod,
+            "sync",
+            lambda dry_run=False: {
+                "status": "jira_creation_pending_confirmation",
+                "dry_run": dry_run,
+                "actions": [],
+                "violations": [],
+                "proposed_creations": proposals,
+                "user_question": {"question_text": question, "question_options": ["Yes", "No"]},
+            },
+        )
+
+        assert mod.main() == 0
+        output = capsys.readouterr().out
+        question_index = output.index(question)
+        for proposal in proposals:
+            assert output.index(proposal["summary"]) < question_index
+            assert output.index(proposal["jira_component"]) < question_index
+            assert output.index(proposal["create_url"]) < question_index
 
     def test_find_dispatch(self, monkeypatch, capsys):
         self._set_argv(monkeypatch, "find")
@@ -1889,9 +2691,7 @@ class TestRemainingCoveragePaths:
             lambda *args, **kwargs: {"issues": [], "total": 0, "pages": [], "complete": True},
         )
         monkeypatch.setattr(mod.conforma_mr_ops, "discover_jira_references", lambda: [])
-        result = mod.discover_conforma_candidates(
-            [{"rule": "", "uncovered_components": [""]}], ""
-        )
+        result = mod.discover_conforma_candidates([{"rule": "", "uncovered_components": [""]}], "")
         assert result["tickets"] == []
 
     def test_discover_candidates_marks_duplicate_direct_reference(self, monkeypatch):
@@ -1925,46 +2725,37 @@ class TestRemainingCoveragePaths:
         assert mod.discover_conforma_tickets(violations=[_violation()], release="rhoai-3.6")
         assert calls[-1] == "key in (RHOAIENG-999)"
 
-    def test_sync_records_create_failure_without_prior_link(self, monkeypatch, tmp_path):
+    def test_sync_requires_preview_before_any_creation(self, monkeypatch, tmp_path):
         monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {"application": {"release": "rhoai-3.6"}}))
-        monkeypatch.setattr(mod, "_load_coverage_violations", lambda run_dir: [_violation()])
-        monkeypatch.setattr(mod, "_load_catalog", lambda: CATALOG)
-        monkeypatch.setattr(mod, "discover_conforma_tickets", lambda **kwargs: [])
-        monkeypatch.setattr(mod, "create_violation_ticket", lambda *args, **kwargs: {"error": "denied"})
-        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
-        result = mod.sync()
-        assert any(action.startswith("create-failed") for action in result["actions"])
+        monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kwargs: pytest.fail("creation attempted"))
+        with pytest.raises(RuntimeError, match="dry-run preview"):
+            mod.sync()
 
-    def test_sync_records_extension_without_error_and_prior_without_key(self, monkeypatch, tmp_path):
+    def test_sync_does_not_extend_existing_ticket(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
-        monkeypatch.setattr(mod, "prepare_violation_groups", lambda *args: {
-            "rule": "r", "coverage": "not_covered", "uncovered_components": ["a"],
-            "groups": [{"jira_component": "J", "team": None, "konflux_components": ["a"],
-                        "existing": {"key": "K-1", "components": []}, "prior_issues": [{"status": "Closed"}],
-                        "unique_labels": ["label"]}],
-        })
-        monkeypatch.setattr(mod, "_map_jira_components", lambda groups: ["J"])
-        monkeypatch.setattr(mod, "_existing_component_names", lambda key: [])
-        monkeypatch.setattr(mod, "extend_partial_match", lambda *args: {"extended": None})
-        monkeypatch.setattr(mod, "self_heal_labels", lambda *args, **kwargs: [])
-        monkeypatch.setattr(mod, "discover_conforma_tickets", lambda **kwargs: [])
-        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
-        result = mod.sync()
-        assert result["violations"][0]["groups"][0]["unique_labels"] == ["label"]
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("ticket updated"))
+        result = mod.sync(dry_run=True)
+        assert result["skipped"][0]["reason"] == "existing_open_ticket"
 
     def test_sync_does_not_link_prior_issue_without_key(self, monkeypatch, tmp_path):
-        _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[], violations=[_violation()]
+        )
         _mock_create_success(monkeypatch)
-        monkeypatch.setattr(mod, "prepare_violation_groups", lambda *args: {
-            "rule": "r", "coverage": "not_covered", "uncovered_components": ["a"],
-            "groups": [{"jira_component": "J", "team": None, "konflux_components": ["a"],
-                        "existing": None, "prior_issues": [{"status": "Closed"}], "unique_labels": ["label"]}],
-        })
-        monkeypatch.setattr(mod, "_map_jira_components", lambda groups: ["J"])
-        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: None)
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "key": key,
+                "labels": _creation_labels(["odh-ogx-core-v3-6"]),
+                "priority": "Blocker",
+                "components": [],
+            },
+        )
         monkeypatch.setattr(mod.jira_ops, "link_issues", lambda *args, **kwargs: pytest.fail("no link expected"))
+        _patch_empty_reconciliation(monkeypatch)
         result = mod.sync()
-        assert any(action.startswith("created ") for action in result["actions"])
+        assert result["created"]
 
     def test_main_prefill_dispatch_returns_command_result(self, monkeypatch):
         self = TestMain()
@@ -1973,5 +2764,7 @@ class TestRemainingCoveragePaths:
         assert mod.main() == 7
 
     def test_main_returns_zero_for_unhandled_command(self, monkeypatch):
-        monkeypatch.setattr(mod.argparse.ArgumentParser, "parse_args", lambda self: type("Args", (), {"command": "other"})())
+        monkeypatch.setattr(
+            mod.argparse.ArgumentParser, "parse_args", lambda self: type("Args", (), {"command": "other"})()
+        )
         assert mod.main() == 0

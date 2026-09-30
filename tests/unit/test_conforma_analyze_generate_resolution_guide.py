@@ -45,9 +45,7 @@ def test_build_konflux_component_link_base():
 
 
 def test_build_konflux_component_link_base_does_not_duplicate_public_suffix():
-    base = build_konflux_component_link_base(
-        "cluster.example.p1.openshiftapps.com", "rhoai-tenant", "rhoai-v3-6-ea-2"
-    )
+    base = build_konflux_component_link_base("cluster.example.p1.openshiftapps.com", "rhoai-tenant", "rhoai-v3-6-ea-2")
 
     assert base == (
         "https://konflux-ui.apps.cluster.example.p1.openshiftapps.com/ns/rhoai-tenant/"
@@ -1446,7 +1444,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        row = next(l for l in lines if "odh-vllm-cpu-v3-5-ea-2" in l)
+        row = next(line for line in lines if "odh-vllm-cpu-v3-5-ea-2" in line)
         assert "[!777](https://gl/777)" in row
 
     def test_no_overlap_exception_mr_excluded_from_component_column(self):
@@ -1476,7 +1474,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        row = next(l for l in lines if "odh-vllm-cpu-v3-5-ea-2" in l)
+        row = next(line for line in lines if "odh-vllm-cpu-v3-5-ea-2" in line)
         assert "[!99]" not in row
         assert "| — |" in row
 
@@ -1493,7 +1491,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        rows = [l for l in lines if l.startswith("| `")]
+        rows = [line for line in lines if line.startswith("| `")]
         assert len(rows) == 2
         assert all("[PSX-1](https://jira/PSX-1) (possibly related)" in r for r in rows)
 
@@ -1595,8 +1593,8 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        feature_row = next(l for l in lines if "odh-feature-server-v3-5" in l)
-        other_row = next(l for l in lines if "odh-other-tool-v3-5" in l)
+        feature_row = next(line for line in lines if "odh-feature-server-v3-5" in line)
+        other_row = next(line for line in lines if "odh-other-tool-v3-5" in line)
         assert "[RHOAIENG-1]" in feature_row
         assert "[RHOAIENG-1]" not in other_row
 
@@ -1620,8 +1618,8 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        feature_row = next(l for l in lines if "odh-feature-server-v3-5" in l)
-        other_row = next(l for l in lines if "odh-other-tool-v3-5" in l)
+        feature_row = next(line for line in lines if "odh-feature-server-v3-5" in line)
+        other_row = next(line for line in lines if "odh-other-tool-v3-5" in line)
         assert "[RHOAIENG-1]" in feature_row
         assert "[RHOAIENG-1]" not in other_row
 
@@ -1647,7 +1645,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        row = next(l for l in lines if "odh-comp-v3-5" in l)
+        row = next(line for line in lines if "odh-comp-v3-5" in line)
         assert row.count("[!42]") == 1
 
     def test_empty_components_renders_nothing(self):
@@ -1666,7 +1664,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        rows = [l for l in lines if l.startswith("| `")]
+        rows = [line for line in lines if line.startswith("| `")]
         assert "odh-aaa" in rows[0]
         assert "odh-zzz" in rows[1]
 
@@ -1683,7 +1681,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {}, policy_files=policy_files)
-        row = next(l for l in lines if "comp-a-v3-5" in l)
+        row = next(line for line in lines if "comp-a-v3-5" in line)
         assert "[fbc-rhoai-prod.yaml](https://gl/fbc)" in row
         assert "[registry-rhoai-prod.yaml](https://gl/reg)" in row
         assert "not in " in row
@@ -1697,7 +1695,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {}, policy_files=None)
-        row = next(l for l in lines if "comp-a-v3-5" in l)
+        row = next(line for line in lines if "comp-a-v3-5" in line)
         assert "not in policy files" in row
 
     def test_slack_column_with_threads(self):
@@ -1712,9 +1710,9 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {}, slack_threads=slack_threads, slack_search_url="https://slack/search")
-        header = next(l for l in lines if l.startswith("| Component"))
+        header = next(line for line in lines if line.startswith("| Component"))
         assert "| Slack |" in header
-        row = next(l for l in lines if "comp-a-v3-5" in l)
+        row = next(line for line in lines if "comp-a-v3-5" in line)
         assert "[#conforma](https://slack/t1)" in row
         assert "5 replies" in row
 
@@ -1727,7 +1725,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {}, slack_threads=[], slack_search_url="https://slack/search")
-        row = next(l for l in lines if "comp-a-v3-5" in l)
+        row = next(line for line in lines if "comp-a-v3-5" in line)
         assert "[search Slack](https://slack/search)" in row
 
     def test_slack_column_omitted_when_not_required(self):
@@ -1739,7 +1737,7 @@ class TestRenderComponentsTable:
         )
         lines = []
         render_components_table(lines, v, {})
-        header = next(l for l in lines if l.startswith("| Component"))
+        header = next(line for line in lines if line.startswith("| Component"))
         assert "Slack" not in header
 
     def test_heading_contains_exception_coverage_fraction(self):
@@ -3133,6 +3131,227 @@ class TestContextIntegration:
         assert (run_dir / "conforma-resolution-guide.md").is_file()
         assert (run_dir / TODO_PREVIEW_FILENAME).is_file()
 
+    def test_renders_pending_jira_preview_from_context(self, tmp_path, monkeypatch, sample_catalog):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        preview = {
+            "preview_metadata": {
+                "preview_id": "preview-pending",
+                "run_id": run_dir.name,
+                "release": "rhoai-3.5-ea.2",
+                "environment": "prod",
+            },
+            "proposed_creations": [
+                {
+                    "group_id": "pending-group",
+                    "rule": "hermetic_task.hermetic",
+                    "jira_component": "AI Safety",
+                    "konflux_components": ["comp-a-v3-5-ea-2"],
+                    "summary": "Pending proposed Jira summary",
+                    "create_url": "https://jira/create-pending",
+                }
+            ],
+            "created": [],
+            "skipped": [],
+            "failed": [],
+            "uncertain": [],
+        }
+        conforma_context_ops.update_step(
+            run_dir,
+            "jira_sync",
+            "jira_creation_pending_confirmation",
+            dry_run=True,
+            preview_id="preview-pending",
+            preview=preview,
+        )
+
+        output_file = run_dir / "guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "generate_resolution_guide.py",
+                "--catalog",
+                str(sample_catalog),
+                "--output",
+                str(output_file),
+            ],
+        )
+
+        assert mod.main() == 0
+        content = output_file.read_text(encoding="utf-8")
+        assert "pending confirmation" in content.lower()
+        assert "Pending proposed Jira summary" in content
+        assert "https://jira/create-pending" in content
+        assert content.count("https://jira/create-pending") >= 2
+        assert "created this run" not in content.lower()
+
+    def test_authoritative_jira_sync_json_precedes_pending_context_preview(self, tmp_path, monkeypatch, sample_catalog):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        preview = {
+            "preview_metadata": {
+                "preview_id": "preview-authoritative",
+                "run_id": run_dir.name,
+                "release": "rhoai-3.5-ea.2",
+                "environment": "prod",
+            },
+            "proposed_creations": [
+                {
+                    "group_id": "created-group",
+                    "rule": "hermetic_task.hermetic",
+                    "konflux_components": ["comp-a-v3-5-ea-2"],
+                    "summary": "Stale pending Jira summary",
+                    "create_url": "https://jira/create-stale",
+                }
+            ],
+            "created": [],
+            "skipped": [],
+            "failed": [],
+            "uncertain": [],
+        }
+        conforma_context_ops.update_step(
+            run_dir,
+            "jira_sync",
+            "jira_creation_pending_confirmation",
+            dry_run=True,
+            preview_id="preview-authoritative",
+            preview=preview,
+        )
+        authoritative = {
+            "status": "jira_creation_completed",
+            "preview_id": "preview-authoritative",
+            "violations": [
+                {
+                    "rule": "hermetic_task.hermetic",
+                    "uncovered_components": ["comp-a-v3-5-ea-2"],
+                    "groups": [
+                        {
+                            "group_id": "created-group",
+                            "konflux_components": ["comp-a-v3-5-ea-2"],
+                            "created": {"key": "RHOAIENG-201", "url": "https://jira/201"},
+                        }
+                    ],
+                }
+            ],
+            "proposed_creations": [],
+            "created": [
+                {
+                    "group_id": "created-group",
+                    "rule": "hermetic_task.hermetic",
+                    "key": "RHOAIENG-201",
+                    "url": "https://jira/201",
+                }
+            ],
+            "skipped": [],
+            "failed": [],
+            "uncertain": [],
+        }
+        (run_dir / "jira_sync.json").write_text(json.dumps(authoritative), encoding="utf-8")
+
+        output_file = run_dir / "guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "generate_resolution_guide.py",
+                "--catalog",
+                str(sample_catalog),
+                "--output",
+                str(output_file),
+            ],
+        )
+
+        assert mod.main() == 0
+        content = output_file.read_text(encoding="utf-8")
+        assert "[RHOAIENG-201](https://jira/201)" in content
+        assert "Created this run" in content
+        assert "Stale pending Jira summary" not in content
+        assert "https://jira/create-stale" not in content
+
+    def test_failed_jira_context_result_replaces_pending_preview(self, tmp_path, monkeypatch, sample_catalog):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        failed = {
+            "status": "jira_creation_failed",
+            "preview_id": "failed-preview",
+            "violations": [
+                {
+                    "rule": "hermetic_task.hermetic",
+                    "uncovered_components": ["comp-a-v3-5-ea-2"],
+                    "groups": [
+                        {
+                            "group_id": "failed-group",
+                            "konflux_components": ["comp-a-v3-5-ea-2"],
+                            "status": "failed",
+                            "failed": {"error": "JIRA_EMAIL is not set"},
+                        }
+                    ],
+                }
+            ],
+            "created": [],
+            "skipped": [],
+            "failed": [{"group_id": "failed-group", "error": "JIRA_EMAIL is not set"}],
+            "uncertain": [],
+        }
+        conforma_context_ops.update_step(
+            run_dir,
+            "jira_sync",
+            "jira_creation_failed",
+            dry_run=False,
+            preview_id="failed-preview",
+            result=failed,
+        )
+        output_file = run_dir / "guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--catalog", str(sample_catalog), "--output", str(output_file)],
+        )
+
+        assert mod.main() == 0
+        content = output_file.read_text(encoding="utf-8")
+        assert "Failed Jira creation" in content
+        assert "JIRA_EMAIL is not set" in content
+
+    def test_completed_context_jira_result_is_used_without_sync_file(self, tmp_path, monkeypatch, sample_catalog):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        completed = {"status": "jira_creation_completed", "preview_id": "completed-preview", "violations": []}
+        conforma_context_ops.update_step(
+            run_dir,
+            "jira_sync",
+            "jira_creation_completed",
+            dry_run=False,
+            preview_id="completed-preview",
+            result=completed,
+        )
+        output_file = run_dir / "guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "generate_resolution_guide.py",
+                "--catalog",
+                str(sample_catalog),
+                "--output",
+                str(output_file),
+                "--source-sha",
+                "provided-sha",
+                "--todo-file",
+                "",
+            ],
+        )
+
+        assert mod.main() == 0
+        assert output_file.is_file()
+        (run_dir / "jira_sync.json").write_text(json.dumps(completed), encoding="utf-8")
+        assert mod.main() == 0
+
+    def test_context_source_sha_can_be_empty(self, tmp_path, monkeypatch, sample_catalog):
+        run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
+        conforma_context_ops.update_step(run_dir, "fetch", "completed", source_sha="")
+        output_file = run_dir / "guide.md"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["generate_resolution_guide.py", "--catalog", str(sample_catalog), "--output", str(output_file)],
+        )
+
+        assert mod.main() == 0
+        assert output_file.is_file()
+
     def test_nightly_context_renders_latest_build_comparison(self, tmp_path, monkeypatch, sample_catalog):
         run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
         release = "rhoai-3.5-ea.2"
@@ -3390,7 +3609,7 @@ class TestContextIntegration:
 # Helpers for TODO / violation-bucket tests
 # ---------------------------------------------------------------------------
 
-import analyze_csv_report as analysis
+import analyze_csv_report as analysis  # noqa: E402
 
 
 def _make_analysis_result(**kwargs):
@@ -3856,13 +4075,16 @@ class TestTodoPreamble:
         assert _policy_file_link("policy-a.yaml", []) == "`policy-a.yaml`"
 
     def test_policy_file_link_matches_by_stem(self):
-        assert _policy_file_link(
-            "dir/policy-a.yaml",
-            [
-                {"name": "other.yaml", "url": "https://gitlab/other.yaml"},
-                {"name": "policy-a.yaml", "url": "https://gitlab/policy-a.yaml"},
-            ],
-        ) == "[policy-a.yaml](https://gitlab/policy-a.yaml)"
+        assert (
+            _policy_file_link(
+                "dir/policy-a.yaml",
+                [
+                    {"name": "other.yaml", "url": "https://gitlab/other.yaml"},
+                    {"name": "policy-a.yaml", "url": "https://gitlab/policy-a.yaml"},
+                ],
+            )
+            == "[policy-a.yaml](https://gitlab/policy-a.yaml)"
+        )
 
     def test_resolution_guide_does_not_repeat_policy_change_as_todo(self):
         output = render_resolution_guide(
@@ -3872,9 +4094,7 @@ class TestTodoPreamble:
         assert "`rule-a`" not in output
 
     def test_latest_build_missing_violations_are_always_todo_one(self):
-        coverage = _make_coverage_data(
-            violations=[_uncovered_violation("rule-a", ["comp-a"])]
-        )
+        coverage = _make_coverage_data(violations=[_uncovered_violation("rule-a", ["comp-a"])])
         result = _make_analysis_result(total_violations=1)
         primary = [
             {
@@ -4368,8 +4588,6 @@ class TestKeyTakeawaysToolingTodo:
         healthy_tooling = {"tools": [{"name": "conforma-reporter", "health": {"status": "healthy"}}]}
         out_healthy = render_key_takeaways(coverage, result, by_cr, tooling_health_data=healthy_tooling)
         out_no_data = render_key_takeaways(coverage, result, by_cr)
-        import re
-
         assert "### DONE #0 — Tooling status: healthy" in out_healthy
         assert "### TODO #0 — Tooling status is unknown" in out_no_data
 
@@ -5579,7 +5797,10 @@ class TestAdditionalResolutionGuideCoverage:
                     },
                     {
                         "name": "two",
-                        "health": {"status": "error", "last_success": {"completed_at": "2026-01-01T01:02:03Z", "url": "https://success"}},
+                        "health": {
+                            "status": "error",
+                            "last_success": {"completed_at": "2026-01-01T01:02:03Z", "url": "https://success"},
+                        },
                         "latest_run": {"created_at": "2026-01-02T03:04:05Z", "url": "https://failure"},
                     },
                     {"name": "three", "health": {"status": "unhealthy"}},
@@ -5592,11 +5813,16 @@ class TestAdditionalResolutionGuideCoverage:
         assert "three workflow failing, last success: unknown" in output
 
     def test_known_false_alert_without_scope_does_not_match(self):
-        assert mod._match_known_false_alert(
-            "rule.a", "component", {"known_false_alerts": [{"conforma_rule_codes": ["rule.a"]}]}
-        ) is None
+        assert (
+            mod._match_known_false_alert(
+                "rule.a", "component", {"known_false_alerts": [{"conforma_rule_codes": ["rule.a"]}]}
+            )
+            is None
+        )
 
-    def test_generate_optional_file_fallbacks_and_missing_owner(self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog):
+    def test_generate_optional_file_fallbacks_and_missing_owner(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog
+    ):
         violations = yaml.safe_load(sample_violations_yaml.read_text())
         for info in violations.get("violation_data", {}).get("violations_by_component", {}).values():
             info.pop("jira_component", None)
@@ -5609,17 +5835,26 @@ class TestAdditionalResolutionGuideCoverage:
         jira_path = tmp_path / "jira.json"
         jira_path.write_text("[]")
         content = mod.generate_resolution_guide(
-            violations_yaml_path=str(violations_path), coverage_json_path=str(sample_coverage_json),
-            reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="rhoai-3.5-ea.2",
-            source_path="release.csv", source_created_at="2026-01-01T00:00:00Z",
-            tooling_health_path=str(tmp_path / "missing-health.json"), jira_sync_path=str(jira_path),
+            violations_yaml_path=str(violations_path),
+            coverage_json_path=str(sample_coverage_json),
+            reports_dir=str(tmp_path),
+            catalog_path=str(sample_catalog),
+            release="rhoai-3.5-ea.2",
+            source_path="release.csv",
+            source_created_at="2026-01-01T00:00:00Z",
+            tooling_health_path=str(tmp_path / "missing-health.json"),
+            jira_sync_path=str(jira_path),
             analysis_output_file=str(tmp_path / "missing-analysis.md"),
         )
         assert "Conforma Status and Resolution Guide" in content
         mod.generate_resolution_guide(
-            violations_yaml_path=str(violations_path), coverage_json_path=str(sample_coverage_json),
-            reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="rhoai-3.5-ea.2",
-            source_path="release.csv", source_created_at="2026-01-01T00:00:00Z",
+            violations_yaml_path=str(violations_path),
+            coverage_json_path=str(sample_coverage_json),
+            reports_dir=str(tmp_path),
+            catalog_path=str(sample_catalog),
+            release="rhoai-3.5-ea.2",
+            source_path="release.csv",
+            source_created_at="2026-01-01T00:00:00Z",
             jira_sync_path=str(tmp_path / "missing-jira.json"),
         )
 
@@ -5633,12 +5868,18 @@ class TestAdditionalResolutionGuideCoverage:
         )
         monkeypatch.setattr(mod.analysis, "load_reports_dir", lambda _path: [])
         monkeypatch.setattr(mod.analysis, "load_warnings_dir", lambda _path: [])
-        monkeypatch.setattr(mod.analysis, "analyze", lambda records, upcoming=None: mod.analysis.AnalysisResult(total_violations=1))
+        monkeypatch.setattr(
+            mod.analysis, "analyze", lambda records, upcoming=None: mod.analysis.AnalysisResult(total_violations=1)
+        )
         with pytest.raises(ValueError, match="source violation records"):
             mod.generate_resolution_guide(
-                violations_yaml_path=str(sample_violations_yaml), coverage_json_path=str(sample_coverage_json),
-                reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="release",
-                source_path="release.csv", source_created_at="2026-01-01T00:00:00Z",
+                violations_yaml_path=str(sample_violations_yaml),
+                coverage_json_path=str(sample_coverage_json),
+                reports_dir=str(tmp_path),
+                catalog_path=str(sample_catalog),
+                release="release",
+                source_path="release.csv",
+                source_created_at="2026-01-01T00:00:00Z",
             )
 
     @pytest.mark.parametrize("missing", ["primary", "latest"])
@@ -5651,10 +5892,15 @@ class TestAdditionalResolutionGuideCoverage:
         artifacts[missing] = tmp_path / f"missing-{missing}"
         with pytest.raises(FileNotFoundError):
             mod.generate_resolution_guide(
-                violations_yaml_path=str(sample_violations_yaml), coverage_json_path=str(sample_coverage_json),
-                reports_dir=str(tmp_path), catalog_path=str(sample_catalog), release="release",
-                source_path="report.csv", source_created_at="2026-01-01T00:00:00Z",
-                primary_csv_path=str(artifacts["primary"]), latest_build_csv_path=str(artifacts["latest"]),
+                violations_yaml_path=str(sample_violations_yaml),
+                coverage_json_path=str(sample_coverage_json),
+                reports_dir=str(tmp_path),
+                catalog_path=str(sample_catalog),
+                release="release",
+                source_path="report.csv",
+                source_created_at="2026-01-01T00:00:00Z",
+                primary_csv_path=str(artifacts["primary"]),
+                latest_build_csv_path=str(artifacts["latest"]),
             )
 
     def test_main_nightly_comparison_validation_and_success(
@@ -5669,9 +5915,31 @@ class TestAdditionalResolutionGuideCoverage:
             "application.release": "release",
             "steps.fetch.build_type": "nightly",
             "environment": "prod",
-            "steps.fetch.primary_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "2026-01-01", "source_path": "primary.csv"},
-            "steps.fetch.latest_comparison_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "2026-01-01", "source_path": "latest.csv", "environment": "stage", "build_type": "latest"},
-            "steps.fetch.production_resolution_guide": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "2026-01-01"},
+            "steps.fetch.primary_report": {
+                "status": "fetched",
+                "release": "release",
+                "path": str(artifact),
+                "source_sha": "sha",
+                "created_at": "2026-01-01",
+                "source_path": "primary.csv",
+            },
+            "steps.fetch.latest_comparison_report": {
+                "status": "fetched",
+                "release": "release",
+                "path": str(artifact),
+                "source_sha": "sha",
+                "created_at": "2026-01-01",
+                "source_path": "latest.csv",
+                "environment": "stage",
+                "build_type": "latest",
+            },
+            "steps.fetch.production_resolution_guide": {
+                "status": "fetched",
+                "release": "release",
+                "path": str(artifact),
+                "source_sha": "sha",
+                "created_at": "2026-01-01",
+            },
         }
         monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: run_dir)
         monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _: context)
@@ -5681,9 +5949,23 @@ class TestAdditionalResolutionGuideCoverage:
         output = tmp_path / "guide.md"
         monkeypatch.setattr(
             "sys.argv",
-            ["generate_resolution_guide.py", "--run-dir", str(run_dir), "--violations-yaml", str(sample_violations_yaml),
-             "--coverage-json", str(sample_coverage_json), "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog),
-             "--release", "release", "--output", str(output)],
+            [
+                "generate_resolution_guide.py",
+                "--run-dir",
+                str(run_dir),
+                "--violations-yaml",
+                str(sample_violations_yaml),
+                "--coverage-json",
+                str(sample_coverage_json),
+                "--reports-dir",
+                str(tmp_path),
+                "--catalog",
+                str(sample_catalog),
+                "--release",
+                "release",
+                "--output",
+                str(output),
+            ],
         )
         assert mod.main() == 0
         assert output.read_text() == "guide"
@@ -5692,17 +5974,24 @@ class TestAdditionalResolutionGuideCoverage:
         run_dir = tmp_path / "run"
         run_dir.mkdir()
         for filename, contents in {
-            "violations.yaml": "{}", "coverage.json": "{}", "report.csv": "report",
+            "violations.yaml": "{}",
+            "coverage.json": "{}",
+            "report.csv": "report",
         }.items():
             (run_dir / filename).write_text(contents)
         state = {
-            "application.release": "release", "steps.parse.violations_yaml": "violations.yaml",
-            "steps.coverage.coverage_json": "coverage.json", "steps.fetch.source_path": "report.csv",
-            "steps.fetch.source_created_at": "2026-01-01", "steps.fetch.source_sha": "sha",
+            "application.release": "release",
+            "steps.parse.violations_yaml": "violations.yaml",
+            "steps.coverage.coverage_json": "coverage.json",
+            "steps.fetch.source_path": "report.csv",
+            "steps.fetch.source_created_at": "2026-01-01",
+            "steps.fetch.source_sha": "sha",
             "resolve.links.policy_files": [{"name": "policy.yaml", "url": "https://policy"}],
             "resolve.links.self_service_exception_files": [{"name": "exception.yaml", "url": "https://exception"}],
-            "resolve.policy_files": ["fallback.yaml"], "resolve.confirmation_display": "confirmed",
-            "environment": "prod", "application.konflux_app": "app",
+            "resolve.policy_files": ["fallback.yaml"],
+            "resolve.confirmation_display": "confirmed",
+            "environment": "prod",
+            "application.konflux_app": "app",
         }
         monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: run_dir)
         monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _: {"context": True})
@@ -5716,8 +6005,21 @@ class TestAdditionalResolutionGuideCoverage:
         state["steps.tooling_health.health_json"] = "missing-health.json"
         monkeypatch.setattr(
             "sys.argv",
-            ["generate_resolution_guide.py", "--catalog", str(sample_catalog), "--policy-dir-url", "explicit-policy",
-             "--end-of-support", "2027-01-01", "--upcoming-release-date", "2027-02-01", "--code-freeze-date", "2027-03-01", "--ai-model", "model"],
+            [
+                "generate_resolution_guide.py",
+                "--catalog",
+                str(sample_catalog),
+                "--policy-dir-url",
+                "explicit-policy",
+                "--end-of-support",
+                "2027-01-01",
+                "--upcoming-release-date",
+                "2027-02-01",
+                "--code-freeze-date",
+                "2027-03-01",
+                "--ai-model",
+                "model",
+            ],
         )
         assert mod.main() == 0
 
@@ -5736,9 +6038,29 @@ class TestAdditionalResolutionGuideCoverage:
         run_dir.mkdir()
         artifact = run_dir / "report.csv"
         artifact.write_text("report")
-        primary = {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"}
-        latest = {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date", "environment": "stage", "build_type": "latest"}
-        resolution = {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"}
+        primary = {
+            "status": "fetched",
+            "release": "release",
+            "path": str(artifact),
+            "source_sha": "sha",
+            "created_at": "date",
+        }
+        latest = {
+            "status": "fetched",
+            "release": "release",
+            "path": str(artifact),
+            "source_sha": "sha",
+            "created_at": "date",
+            "environment": "stage",
+            "build_type": "latest",
+        }
+        resolution = {
+            "status": "fetched",
+            "release": "release",
+            "path": str(artifact),
+            "source_sha": "sha",
+            "created_at": "date",
+        }
         if scenario == "environment":
             environment = "stage"
         else:
@@ -5752,8 +6074,11 @@ class TestAdditionalResolutionGuideCoverage:
         elif scenario == "wrong_build":
             latest["build_type"] = "full"
         state = {
-            "application.release": "release", "steps.fetch.build_type": "nightly", "environment": environment,
-            "steps.fetch.primary_report": primary, "steps.fetch.latest_comparison_report": latest,
+            "application.release": "release",
+            "steps.fetch.build_type": "nightly",
+            "environment": environment,
+            "steps.fetch.primary_report": primary,
+            "steps.fetch.latest_comparison_report": latest,
             "steps.fetch.production_resolution_guide": resolution,
         }
         monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: run_dir)
@@ -5761,22 +6086,60 @@ class TestAdditionalResolutionGuideCoverage:
         monkeypatch.setattr(mod.conforma_context_ops, "get", lambda _run, key, default=None: state.get(key, default))
         monkeypatch.setattr(
             "sys.argv",
-            ["generate_resolution_guide.py", "--run-dir", str(run_dir), "--violations-yaml", str(sample_violations_yaml),
-             "--coverage-json", str(sample_coverage_json), "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog),
-             "--release", "release", "--source-path", "report.csv", "--source-created-at", "date", "--output", str(tmp_path / "out")],
+            [
+                "generate_resolution_guide.py",
+                "--run-dir",
+                str(run_dir),
+                "--violations-yaml",
+                str(sample_violations_yaml),
+                "--coverage-json",
+                str(sample_coverage_json),
+                "--reports-dir",
+                str(tmp_path),
+                "--catalog",
+                str(sample_catalog),
+                "--release",
+                "release",
+                "--source-path",
+                "report.csv",
+                "--source-created-at",
+                "date",
+                "--output",
+                str(tmp_path / "out"),
+            ],
         )
         with pytest.raises(ValueError):
             mod.main()
 
-    def test_main_without_context_does_not_update_context(self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch):
-        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda _: (_ for _ in ()).throw(FileNotFoundError()))
+    def test_main_without_context_does_not_update_context(
+        self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch
+    ):
+        monkeypatch.setattr(
+            mod.conforma_context_ops, "discover_run_dir", lambda _: (_ for _ in ()).throw(FileNotFoundError())
+        )
         monkeypatch.setattr(mod, "generate_resolution_guide", lambda **kwargs: "guide")
         output = tmp_path / "guide.md"
         monkeypatch.setattr(
             "sys.argv",
-            ["generate_resolution_guide.py", "--violations-yaml", str(sample_violations_yaml), "--coverage-json", str(sample_coverage_json),
-             "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog), "--release", "release", "--source-path", "report.csv",
-             "--source-created-at", "date", "--output", str(output)],
+            [
+                "generate_resolution_guide.py",
+                "--violations-yaml",
+                str(sample_violations_yaml),
+                "--coverage-json",
+                str(sample_coverage_json),
+                "--reports-dir",
+                str(tmp_path),
+                "--catalog",
+                str(sample_catalog),
+                "--release",
+                "release",
+                "--source-path",
+                "report.csv",
+                "--source-created-at",
+                "date",
+                "--output",
+                str(output),
+            ],
         )
         assert mod.main() == 0
         assert output.read_text() == "guide"
@@ -5798,10 +6161,32 @@ class TestAdditionalResolutionGuideCoverage:
         artifact = run_dir / "report.csv"
         artifact.write_text("report")
         state = {
-            "application.release": "release", "steps.fetch.build_type": "nightly", "environment": "prod",
-            "steps.fetch.primary_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"},
-            "steps.fetch.latest_comparison_report": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date", "environment": "stage", "build_type": "latest"},
-            "steps.fetch.production_resolution_guide": {"status": "fetched", "release": "release", "path": str(artifact), "source_sha": "sha", "created_at": "date"},
+            "application.release": "release",
+            "steps.fetch.build_type": "nightly",
+            "environment": "prod",
+            "steps.fetch.primary_report": {
+                "status": "fetched",
+                "release": "release",
+                "path": str(artifact),
+                "source_sha": "sha",
+                "created_at": "date",
+            },
+            "steps.fetch.latest_comparison_report": {
+                "status": "fetched",
+                "release": "release",
+                "path": str(artifact),
+                "source_sha": "sha",
+                "created_at": "date",
+                "environment": "stage",
+                "build_type": "latest",
+            },
+            "steps.fetch.production_resolution_guide": {
+                "status": "fetched",
+                "release": "release",
+                "path": str(artifact),
+                "source_sha": "sha",
+                "created_at": "date",
+            },
         }
         if change is None:
             state[key] = {"status": "pending"}
@@ -5812,9 +6197,27 @@ class TestAdditionalResolutionGuideCoverage:
         monkeypatch.setattr(mod.conforma_context_ops, "get", lambda _run, name, default=None: state.get(name, default))
         monkeypatch.setattr(
             "sys.argv",
-            ["generate_resolution_guide.py", "--run-dir", str(run_dir), "--violations-yaml", str(sample_violations_yaml),
-             "--coverage-json", str(sample_coverage_json), "--reports-dir", str(tmp_path), "--catalog", str(sample_catalog),
-             "--release", "release", "--source-path", "report.csv", "--source-created-at", "date", "--output", str(tmp_path / "out")],
+            [
+                "generate_resolution_guide.py",
+                "--run-dir",
+                str(run_dir),
+                "--violations-yaml",
+                str(sample_violations_yaml),
+                "--coverage-json",
+                str(sample_coverage_json),
+                "--reports-dir",
+                str(tmp_path),
+                "--catalog",
+                str(sample_catalog),
+                "--release",
+                "release",
+                "--source-path",
+                "report.csv",
+                "--source-created-at",
+                "date",
+                "--output",
+                str(tmp_path / "out"),
+            ],
         )
         with pytest.raises(ValueError):
             mod.main()

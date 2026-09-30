@@ -4,6 +4,58 @@ import guide_renderers as renderers
 import analyze_csv_report as analysis
 
 
+def _jira_creation_result_with_all_outcomes() -> dict:
+    outcomes = (
+        ("created", "rule.created", "component-created", "RHOAIENG-101"),
+        ("skipped", "rule.skipped", "component-skipped", "RHOAIENG-102"),
+        ("failed", "rule.failed", "component-failed", None),
+        ("uncertain", "rule.uncertain", "component-uncertain", None),
+    )
+    result = {
+        "status": "jira_creation_partial_failure",
+        "preview_id": "preview-1",
+        "violations": [],
+        "created": [],
+        "skipped": [],
+        "failed": [],
+        "uncertain": [],
+    }
+    for outcome, rule, component, key in outcomes:
+        group_id = f"{outcome}-group"
+        violation = {
+            "rule": rule,
+            "coverage": "not_covered",
+            "uncovered_components": [component],
+            "groups": [
+                {
+                    "group_id": group_id,
+                    "konflux_components": [component],
+                    "outcome": outcome,
+                }
+            ],
+        }
+        result["violations"].append(violation)
+        record = {"group_id": group_id, "rule": rule, "konflux_components": [component]}
+        if outcome == "created":
+            record.update({"key": key, "url": "https://jira/101", "summary": "Created summary"})
+            result["created"].append(record)
+        elif outcome == "skipped":
+            record.update(
+                {
+                    "reason": "existing_open_ticket",
+                    "ticket": {"key": key, "url": "https://jira/102"},
+                }
+            )
+            result["skipped"].append(record)
+        elif outcome == "failed":
+            record.update({"reason": "creation_failed", "attempts": 3, "error": "Jira rejected the request"})
+            result["failed"].append(record)
+        else:
+            record.update({"reason": "verification_uncertain", "error": "Jira response was ambiguous"})
+            result["uncertain"].append(record)
+    return result
+
+
 def test_guide_renderer_owner_exercises_catalog_and_fallback_matching():
     catalog = {
         "violations": [{"conforma_rule_codes": ["rule.base"], "id": "entry"}],
@@ -13,10 +65,20 @@ def test_guide_renderer_owner_exercises_catalog_and_fallback_matching():
     assert renderers._match_catalog_entry("rule.base:detail", catalog)["id"] == "entry"
     assert renderers._match_fallback_reference("rule.base", catalog)["url"] == "https://example"
     assert renderers._match_known_false_alert("rule.base", "component-a", catalog) is not None
-    assert renderers._match_known_false_alert(
-        "rule.base", "other-component", {"known_false_alerts": [{"conforma_rule_codes": ["rule.base"], "applies_to": "component-*"}]}
-    ) is None
-    assert renderers._match_known_false_alert("rule.base", "component-a", {"known_false_alerts": [{"conforma_rule_codes": ["rule.base"]}]}) is None
+    assert (
+        renderers._match_known_false_alert(
+            "rule.base",
+            "other-component",
+            {"known_false_alerts": [{"conforma_rule_codes": ["rule.base"], "applies_to": "component-*"}]},
+        )
+        is None
+    )
+    assert (
+        renderers._match_known_false_alert(
+            "rule.base", "component-a", {"known_false_alerts": [{"conforma_rule_codes": ["rule.base"]}]}
+        )
+        is None
+    )
 
 
 def test_guide_renderer_owner_exercises_small_helpers():
@@ -42,7 +104,9 @@ def test_guide_renderer_direct_field_and_resolution_renderers():
     assert "policy.yaml" in header and "Already passed" in header and "model&lt;&amp;" in header
 
     lines: list[str] = []
-    renderers.render_csv_source_fields(lines, {"descriptions": ["description"], "messages": ["message"], "solution": "solution"})
+    renderers.render_csv_source_fields(
+        lines, {"descriptions": ["description"], "messages": ["message"], "solution": "solution"}
+    )
     renderers.render_cataloged_violation(
         lines,
         {
@@ -52,13 +116,27 @@ def test_guide_renderer_direct_field_and_resolution_renderers():
         },
         {},
     )
-    renderers.render_uncataloged_violation(lines, {"title": "title"}, {"doc_urls": ["https://docs"], "guidance": "guide"})
+    renderers.render_uncataloged_violation(
+        lines, {"title": "title"}, {"doc_urls": ["https://docs"], "guidance": "guide"}
+    )
     assert "Description" in "\n".join(lines) and "Exception only if" in "\n".join(lines)
 
-    confirmation = "| Field | Value |\n|---|---|\n| **Source CSV** | report.csv |\n"
-    confirmed = renderers.render_metadata_header("rhoai-3.5", "report.csv", "", confirmation_display=confirmation)
+    confirmation = "| Field | Value |\n|---|---|\n| **Source CSV** | resolved after fetch |\n"
+    confirmed = renderers.render_metadata_header(
+        "rhoai-3.5",
+        "report.csv",
+        "2026-09-29",
+        source_sha="abc123",
+        confirmation_display=confirmation,
+    )
     assert "Generated" in confirmed
-    assert "Generated" in renderers.render_metadata_header("rhoai-3.5", "report.csv", "", confirmation_display="| Field | Value |\n|---|---|\n")
+    assert (
+        "[conforma-violations-report.csv](https://github.com/red-hat-data-services/conforma-reporter/blob/abc123/report.csv)"
+        in confirmed
+    )
+    assert "Generated" in renderers.render_metadata_header(
+        "rhoai-3.5", "report.csv", "", confirmation_display="| Field | Value |\n|---|---|\n"
+    )
 
 
 def test_guide_renderer_direct_jira_and_tooling_paths():
@@ -84,16 +162,21 @@ def test_guide_renderer_direct_jira_and_tooling_paths():
     assert "JIRA-1" in "\n".join(lines)
     result = analysis.AnalysisResult(
         upcoming_violations=[object()],
-        upcoming_by_code={"rule": {"count": 1, "min_days_remaining": 0, "earliest_effective_on": "2026-09-29", "affected_components": ["a", "b", "c", "d", "e", "f"]}},
+        upcoming_by_code={
+            "rule": {
+                "count": 1,
+                "min_days_remaining": 0,
+                "earliest_effective_on": "2026-09-29",
+                "affected_components": ["a", "b", "c", "d", "e", "f"],
+            }
+        },
     )
     assert "OVERDUE" in renderers.render_warnings_section(result, {})
     assert "stale" in renderers.render_tooling_health({"tools": [{"name": "tool", "health": {"status": "error"}}]})
 
 
 def test_guide_renderer_empty_warning_and_jira_prefill_paths():
-    empty = renderers.render_key_takeaways(
-        {}, analysis.AnalysisResult(upcoming_violations=None), {}
-    )
+    empty = renderers.render_key_takeaways({}, analysis.AnalysisResult(upcoming_violations=None), {})
     assert "No warning records" in empty or "warnings" in empty.lower()
     sync_entry = {
         "groups": [
@@ -133,26 +216,64 @@ def test_guide_renderer_remaining_direct_branch_paths():
     renderers.render_jira_tickets(
         lines,
         {"rule": "rule"},
-        {"violations": [{"rule": "rule", "uncovered_components": ["component"], "groups": [{"prior_issues": [{"key": "JIRA-1"}, {"key": "JIRA-1"}]}]}]},
+        {
+            "violations": [
+                {
+                    "rule": "rule",
+                    "uncovered_components": ["component"],
+                    "groups": [{"prior_issues": [{"key": "JIRA-1"}, {"key": "JIRA-1"}]}],
+                }
+            ]
+        },
     )
     assert "JIRA-1" in "\n".join(lines)
 
     warning_result = analysis.AnalysisResult(
         upcoming_violations=[object()],
-        upcoming_by_code={"rule": {"count": 1, "min_days_remaining": 1, "earliest_effective_on": "2026-10-01", "affected_components": ["a", "b"]}},
+        upcoming_by_code={
+            "rule": {
+                "count": 1,
+                "min_days_remaining": 1,
+                "earliest_effective_on": "2026-10-01",
+                "affected_components": ["a", "b"],
+            }
+        },
     )
     assert "`a`, `b`" in renderers.render_warnings_section(warning_result, {})
-    assert "| tool | HEALTHY |" in renderers.render_tooling_health({"tools": [{"name": "tool", "health": {"status": "healthy"}}]})
+    assert "| tool | HEALTHY |" in renderers.render_tooling_health(
+        {"tools": [{"name": "tool", "health": {"status": "healthy"}}]}
+    )
 
     details = [f"detail-{index}" for index in range(16)]
     renderers.render_key_takeaways(
-        {"violations": [{"rule": "rule", "coverage": "not_covered", "all_components": ["component"], "uncovered_components": ["component"]}]},
+        {
+            "violations": [
+                {
+                    "rule": "rule",
+                    "coverage": "not_covered",
+                    "all_components": ["component"],
+                    "uncovered_components": ["component"],
+                }
+            ]
+        },
         analysis.AnalysisResult(total_violations=1),
         {("rule", "component"): 1},
-        source_records=[{"code": "rule", "component_name": "component", "semantic_detail": detail} for detail in details],
+        source_records=[
+            {"code": "rule", "component_name": "component", "semantic_detail": detail} for detail in details
+        ],
     )
     renderers.render_resolution_guide(
-        {"violations": [{"rule": "rule", "total_components": 1, "coverage": "not_covered", "all_components": ["component"], "uncovered_components": ["component"]}]},
+        {
+            "violations": [
+                {
+                    "rule": "rule",
+                    "total_components": 1,
+                    "coverage": "not_covered",
+                    "all_components": ["component"],
+                    "uncovered_components": ["component"],
+                }
+            ]
+        },
         {"violations": []},
         detail_lookup={("rule", "component"): ["same", "same"]},
     )
@@ -185,10 +306,195 @@ def test_guide_renderer_bucket_expiry_branches():
     assert buckets["expiring_soon"][0][3] == " (rule-a:detail; component: component)"
 
     late = dict(expiring, rule="rule-late", exception_expiry={"is_permanent": False, "earliest_expiry": "2027-01-01"})
-    empty_suffix = dict(expiring, rule="rule-soon", exception_matches=[{"effective_until": "2026-09-30", "value": "rule-soon"}])
+    empty_suffix = dict(
+        expiring, rule="rule-soon", exception_matches=[{"effective_until": "2026-09-30", "value": "rule-soon"}]
+    )
     buckets = renderers._compute_violation_buckets(
         {"violations": [late, empty_suffix]},
         analysis.AnalysisResult(total_violations=2),
         {("rule-late", "component"): 1, ("rule-soon", "component"): 1},
     )
     assert buckets["expiring_soon"][0][3] == ""
+
+
+def test_pending_jira_preview_is_pending_and_not_created():
+    pending = {
+        "status": "jira_creation_pending_confirmation",
+        "preview_id": "preview-pending",
+        "proposed_creations": [
+            {
+                "group_id": "pending-group",
+                "rule": "rule.pending",
+                "jira_component": "AI Safety",
+                "konflux_components": ["component-pending"],
+                "summary": "Pending proposed Jira summary",
+                "create_url": "https://jira/create-pending",
+            }
+        ],
+        "created": [],
+        "skipped": [],
+        "failed": [],
+        "uncertain": [],
+    }
+
+    lines: list[str] = []
+    renderers.render_jira_tickets(lines, {"rule": "rule.pending"}, pending)
+    rendered = "\n".join(lines)
+
+    assert "pending confirmation" in rendered.lower()
+    assert "Pending proposed Jira summary" in rendered
+    assert "https://jira/create-pending" in rendered
+    assert "created this run" not in rendered.lower()
+
+
+def test_jira_creation_outcomes_render_for_every_violation():
+    result = _jira_creation_result_with_all_outcomes()
+    coverage = {
+        "violations": [
+            {
+                "rule": entry["rule"],
+                "title": entry["rule"],
+                "total_components": 1,
+                "all_components": entry["uncovered_components"],
+                "uncovered_components": entry["uncovered_components"],
+                "covered_components": [],
+                "covered_count": 0,
+                "coverage": "not_covered",
+                "open_merge_requests": [],
+                "open_jira_tickets": [],
+            }
+            for entry in result["violations"]
+        ],
+        "component_owners": {},
+    }
+
+    rendered = renderers.render_resolution_guide(coverage, {"violations": []}, jira_sync=result)
+
+    for rule in ("rule.created", "rule.skipped", "rule.failed", "rule.uncertain"):
+        assert rule in rendered
+    for outcome_label in ("Created", "Skipped", "Failed", "Uncertain"):
+        assert outcome_label in rendered
+    assert "RHOAIENG-101" in rendered
+    assert "RHOAIENG-102" in rendered
+    assert "Jira rejected the request" in rendered
+    assert "Jira response was ambiguous" in rendered
+
+
+def test_jira_sync_fallback_and_outcome_matching_paths():
+    entry = {
+        "rule": "rule.base:detail",
+        "groups": [{"group_id": "failed-group", "konflux_components": ["component"]}],
+    }
+    sync = {
+        "violations": [entry],
+        "failed": [{"group_id": "failed-group", "reason": "creation failed"}, {"error": "ignored"}],
+    }
+
+    assert renderers._jira_sync_entry(sync, "rule.base:other") is entry
+
+    lines: list[str] = []
+    renderers.render_jira_tickets(lines, {"rule": "rule.base:other"}, sync)
+    assert "creation failed" in "\n".join(lines)
+
+    pending_without_proposals = {
+        "status": "jira_creation_pending_confirmation",
+        "proposed_creations": [],
+        "violations": [entry],
+        "failed": [{"group_id": "failed-group", "reason": "creation failed"}],
+    }
+    assert renderers._jira_sync_entry(pending_without_proposals, "rule.base:other") is entry
+    resolution = renderers.render_resolution_guide(
+        {
+            "violations": [
+                {
+                    "rule": "rule.base:other",
+                    "total_components": 1,
+                    "all_components": ["component"],
+                    "uncovered_components": ["component"],
+                }
+            ]
+        },
+        pending_without_proposals,
+    )
+    assert "Pending confirmation for Jira creation" not in resolution
+
+    cells = renderers._sync_component_cells(
+        {
+            "groups": [
+                {"konflux_components": ["component"], "create_url": "https://jira/one"},
+                {"konflux_components": ["component"], "create_url": "https://jira/two"},
+            ]
+        },
+        "component",
+    )
+    assert cells[1] == "https://jira/one"
+
+
+def test_tooling_and_detail_fallback_branches_render():
+    details = [f"detail-{index}" for index in range(16)]
+    detail_data = {
+        "violation_data": {
+            "violations_by_rule": {
+                "rule": {
+                    "violation_code": "rule",
+                    "detail_label": "detail",
+                    "semantic_violations": [{"detail": detail, "components": ["component"]} for detail in details],
+                }
+            }
+        }
+    }
+    coverage = {
+        "violations": [
+            {
+                "rule": "rule",
+                "total_components": 1,
+                "all_components": ["component"],
+                "uncovered_components": ["component"],
+                "coverage": "not_covered",
+            }
+        ]
+    }
+    rendered = renderers.render_key_takeaways(
+        coverage,
+        analysis.AnalysisResult(total_violations=1),
+        {("rule", "component"): 1},
+        tooling_health_data={"tools": [{"name": "tool", "health": {"status": "error"}}]},
+        violations_yaml_data=detail_data,
+    )
+    assert "+1 more details" in rendered
+    assert "Next steps" in rendered
+
+    class _TruthinessSequenceDict(dict):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._truthiness = iter((True, True, False))
+
+        def __bool__(self):
+            return next(self._truthiness)
+
+    healthy_without_data = renderers.render_key_takeaways(
+        {},
+        analysis.AnalysisResult(total_violations=0),
+        {},
+        tooling_health_data=_TruthinessSequenceDict({"tools": [{"health": {"status": "healthy"}}]}),
+    )
+    assert "no tooling health data was collected" in healthy_without_data
+
+
+def test_expiring_merge_request_without_effective_date_uses_insufficient_bucket():
+    violation = {
+        "rule": "rule-no-mr-date",
+        "coverage": "fully_covered",
+        "all_components": ["component"],
+        "uncovered_components": [],
+        "open_merge_requests": [{"mr_components": ["component"]}],
+        "exception_expiry": {"is_permanent": False, "earliest_expiry": "2026-09-30"},
+        "exception_details_by_component": [{"component": "component", "effective_until": "2026-09-01"}],
+    }
+    buckets = renderers._compute_violation_buckets(
+        {"violations": [violation]},
+        analysis.AnalysisResult(total_violations=1),
+        {("rule-no-mr-date", "component"): 1},
+        upcoming_release_date="2026-10-01",
+    )
+    assert buckets["expiring_mr_insufficient"]
