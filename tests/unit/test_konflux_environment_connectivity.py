@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import urllib.error
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock, patch
@@ -163,6 +164,77 @@ class TestCheckConnectivity:
         assert result.gitlab_dns is False
         assert "dns" in result.error_details
 
+    def test_https_certificate_failure_retries_without_verification(self, connectivity_dir):
+        response = MagicMock(status=200)
+        response.__enter__.return_value = response
+        first_error = urllib.error.URLError("CERTIFICATE_VERIFY_FAILED")
+        env = {"GITLAB_HOST": "gitlab.corp.com", "GITLAB_TOKEN": "token"}
+        gitlab_ops = MagicMock(discover_token=MagicMock(return_value="token"))
+        gitlab_module = MagicMock()
+        gl = MagicMock()
+        gitlab_module.Gitlab.return_value = gl
+        with patch.dict(os.environ, env, clear=True), patch("socket.getaddrinfo", return_value=[True]), patch(
+            "ssl.create_default_context", side_effect=[MagicMock(), MagicMock(check_hostname=True, verify_mode=1)]
+        ), patch("urllib.request.urlopen", side_effect=[first_error, response]), patch.dict(
+            "sys.modules", {"gitlab_ops": gitlab_ops, "gitlab": gitlab_module}
+        ), patch.object(konflux_environment, "_check_konflux_connectivity"):
+            result = konflux_environment.check_connectivity()
+        assert result.gitlab_https is True
+
+    def test_https_http_error_is_accepted(self, connectivity_dir):
+        error = urllib.error.HTTPError("url", 401, "unauthorized", {}, None)
+        with patch.dict(os.environ, {"GITLAB_HOST": "gitlab.corp.com"}), patch(
+            "socket.getaddrinfo", return_value=[True]
+        ), patch("urllib.request.urlopen", side_effect=error):
+            result = konflux_environment.check_connectivity()
+        assert result.gitlab_https is True
+
+    def test_token_discovery_exception_falls_back_to_environment(self, connectivity_dir):
+        response = MagicMock(status=200)
+        response.__enter__.return_value = response
+        gl = MagicMock()
+        gitlab_module = MagicMock(Gitlab=MagicMock(return_value=gl))
+        gitlab_ops = MagicMock(discover_token=MagicMock(side_effect=RuntimeError("glab unavailable")))
+        with patch.dict(os.environ, {"GITLAB_HOST": "gitlab.corp.com", "GITLAB_TOKEN": "token"}), patch(
+            "socket.getaddrinfo", return_value=[True]
+        ), patch("urllib.request.urlopen", return_value=response), patch.dict(
+            "sys.modules", {"gitlab_ops": gitlab_ops, "gitlab": gitlab_module}
+        ), patch.object(konflux_environment, "_check_konflux_connectivity"):
+            result = konflux_environment.check_connectivity()
+        assert result.gitlab_auth is True
+
+    def test_auth_certificate_failure_retries_without_ssl_verification(self, connectivity_dir, monkeypatch):
+        monkeypatch.delenv("GITLAB_SSL_VERIFY", raising=False)
+        response = MagicMock(status=200)
+        response.__enter__.return_value = response
+        gl = MagicMock()
+        gl.auth.side_effect = [RuntimeError("CERTIFICATE_VERIFY_FAILED"), None]
+        gitlab_module = MagicMock(Gitlab=MagicMock(return_value=gl))
+        with patch.dict(os.environ, {"GITLAB_HOST": "gitlab.corp.com", "GITLAB_TOKEN": "token"}), patch(
+            "socket.getaddrinfo", return_value=[True]
+        ), patch("urllib.request.urlopen", return_value=response), patch.dict(
+            "sys.modules", {"gitlab_ops": MagicMock(discover_token=lambda *_: "token"), "gitlab": gitlab_module}
+        ), patch.object(konflux_environment, "_check_konflux_connectivity"):
+            result = konflux_environment.check_connectivity()
+        assert result.gitlab_auth is True
+        assert gitlab_module.Gitlab.call_args_list[-1].kwargs["ssl_verify"] is False
+
+    def test_auth_certificate_retry_failure_is_reported(self, connectivity_dir, monkeypatch):
+        monkeypatch.delenv("GITLAB_SSL_VERIFY", raising=False)
+        response = MagicMock(status=200)
+        response.__enter__.return_value = response
+        gl = MagicMock()
+        gl.auth.side_effect = [RuntimeError("CERTIFICATE_VERIFY_FAILED"), RuntimeError("still bad")]
+        gitlab_module = MagicMock(Gitlab=MagicMock(return_value=gl))
+        with patch.dict(os.environ, {"GITLAB_HOST": "gitlab.corp.com", "GITLAB_TOKEN": "token"}), patch(
+            "socket.getaddrinfo", return_value=[True]
+        ), patch("urllib.request.urlopen", return_value=response), patch.dict(
+            "sys.modules", {"gitlab_ops": MagicMock(discover_token=lambda *_: "token"), "gitlab": gitlab_module}
+        ):
+            result = konflux_environment.check_connectivity()
+        assert result.gitlab_auth is False
+        assert "still bad" in result.error_details["auth"]
+
 
 class TestKonfluxConnectivity:
     def test_skipped_when_no_external_api(self, connectivity_dir):
@@ -215,6 +287,30 @@ class TestKonfluxConnectivity:
             konflux_environment._check_konflux_connectivity(result)
         assert result.konflux_reachable is None
         assert "konflux" in result.error_details
+
+    @pytest.mark.parametrize(
+        "error",
+        [subprocess.TimeoutExpired("oc", 15), FileNotFoundError("missing"), OSError("failed")],
+    )
+    def test_cli_errors_are_reported(self, connectivity_dir, monkeypatch, error):
+        monkeypatch.setenv("KONFLUX_EXTERNAL_API", "https://api.cluster.example.com:6443")
+        result = konflux_environment.ConnectivityResult()
+        with patch.object(konflux_environment.shutil, "which", return_value="/usr/bin/oc"), patch(
+            "subprocess.run", side_effect=error
+        ):
+            konflux_environment._check_konflux_connectivity(result)
+        assert result.konflux_reachable is False
+        assert "konflux" in result.error_details
+
+    def test_kubectl_is_used_when_oc_is_missing(self, connectivity_dir, monkeypatch):
+        monkeypatch.setenv("KONFLUX_EXTERNAL_API", "https://api.cluster.example.com:6443")
+        result = konflux_environment.ConnectivityResult()
+        with patch.object(konflux_environment.shutil, "which", side_effect=lambda name: "/usr/bin/kubectl" if name == "kubectl" else None), patch(
+            "subprocess.run", return_value=MagicMock(returncode=0)
+        ) as run:
+            konflux_environment._check_konflux_connectivity(result)
+        assert result.konflux_reachable is True
+        assert run.call_args.args[0][0] == "/usr/bin/kubectl"
 
 
 class TestConnectivityConfirmed:

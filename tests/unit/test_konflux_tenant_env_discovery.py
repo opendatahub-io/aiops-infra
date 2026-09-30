@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -342,3 +344,208 @@ class TestCache:
 
         assert mock_project.repository_tree.called
         assert ctx.cluster.cluster_id == "stone-stg-q02"
+
+
+class TestLowLevelHelpers:
+    def test_get_gitlab_project_uses_discovered_token(self, monkeypatch):
+        project = object()
+        gitlab_instance = MagicMock()
+        gitlab_instance.projects.get.return_value = project
+        gitlab_module = types.ModuleType("gitlab")
+        gitlab_module.Gitlab = MagicMock(return_value=gitlab_instance)
+        gitlab_ops = types.ModuleType("gitlab_ops")
+        gitlab_ops.discover_token = MagicMock(return_value="discovered-token")
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.setenv("GITLAB_PROJECT", "group/project")
+        monkeypatch.setenv("GITLAB_SSL_VERIFY", "false")
+        with patch.dict(sys.modules, {"gitlab": gitlab_module, "gitlab_ops": gitlab_ops}):
+            assert konflux_tenant_env_discovery._get_gitlab_project() is project
+        gitlab_module.Gitlab.assert_called_once_with(
+            url="https://gitlab.example", private_token="discovered-token", ssl_verify=False, timeout=15
+        )
+
+    def test_get_gitlab_project_falls_back_to_environment_token(self, monkeypatch):
+        gitlab_module = types.ModuleType("gitlab")
+        gitlab_instance = MagicMock()
+        gitlab_instance.projects.get.return_value = "project"
+        gitlab_module.Gitlab = MagicMock(return_value=gitlab_instance)
+        broken_ops = types.ModuleType("gitlab_ops")
+        broken_ops.discover_token = MagicMock(side_effect=RuntimeError("not logged in"))
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.setenv("GITLAB_TOKEN", "environment-token")
+        with patch.dict(sys.modules, {"gitlab": gitlab_module, "gitlab_ops": broken_ops}):
+            assert konflux_tenant_env_discovery._get_gitlab_project() == "project"
+
+    def test_get_gitlab_project_requires_token(self, monkeypatch):
+        gitlab_module = types.ModuleType("gitlab")
+        gitlab_module.Gitlab = MagicMock()
+        no_token_ops = types.ModuleType("gitlab_ops")
+        no_token_ops.discover_token = MagicMock(return_value=None)
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.delenv("GITLAB_TOKEN", raising=False)
+        with patch.dict(sys.modules, {"gitlab": gitlab_module, "gitlab_ops": no_token_ops}):
+            with pytest.raises(konflux_tenant_env_discovery.DiscoveryError, match="No GitLab token"):
+                konflux_tenant_env_discovery._get_gitlab_project()
+
+    @pytest.mark.parametrize("ssl_verify", [True, False])
+    def test_get_gitlab_project_reports_api_errors(self, monkeypatch, ssl_verify):
+        gitlab_module = types.ModuleType("gitlab")
+        gitlab_instance = MagicMock()
+        gitlab_instance.auth.side_effect = RuntimeError("API unavailable")
+        gitlab_module.Gitlab = MagicMock(return_value=gitlab_instance)
+        ops = types.ModuleType("gitlab_ops")
+        ops.discover_token = MagicMock(return_value="token")
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.setenv("GITLAB_SSL_VERIFY", "true" if ssl_verify else "false")
+        with patch.dict(sys.modules, {"gitlab": gitlab_module, "gitlab_ops": ops}):
+            with pytest.raises(konflux_tenant_env_discovery.DiscoveryError, match="GitLab API error"):
+                konflux_tenant_env_discovery._get_gitlab_project()
+
+    def test_get_gitlab_project_retries_without_certificate_verification(self, monkeypatch):
+        monkeypatch.delenv("GITLAB_SSL_VERIFY", raising=False)
+        gitlab_module = types.ModuleType("gitlab")
+        first = MagicMock()
+        first.auth.side_effect = RuntimeError("CERTIFICATE_VERIFY_FAILED")
+        second = MagicMock()
+        second.projects.get.return_value = "project"
+        gitlab_module.Gitlab = MagicMock(side_effect=[first, second])
+        ops = types.ModuleType("gitlab_ops")
+        ops.discover_token = MagicMock(return_value="token")
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        with patch.dict(sys.modules, {"gitlab": gitlab_module, "gitlab_ops": ops}):
+            assert konflux_tenant_env_discovery._get_gitlab_project() == "project"
+        assert gitlab_module.Gitlab.call_args_list[1].kwargs["ssl_verify"] is False
+
+    def test_get_gitlab_project_reports_failed_certificate_retry(self, monkeypatch):
+        monkeypatch.delenv("GITLAB_SSL_VERIFY", raising=False)
+        gitlab_module = types.ModuleType("gitlab")
+        first = MagicMock()
+        first.auth.side_effect = RuntimeError("CERTIFICATE_VERIFY_FAILED")
+        second = MagicMock()
+        second.auth.side_effect = RuntimeError("retry failed")
+        gitlab_module.Gitlab = MagicMock(side_effect=[first, second])
+        ops = types.ModuleType("gitlab_ops")
+        ops.discover_token = MagicMock(return_value="token")
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        with patch.dict(sys.modules, {"gitlab": gitlab_module, "gitlab_ops": ops}):
+            with pytest.raises(konflux_tenant_env_discovery.DiscoveryError, match="retry failed"):
+                konflux_tenant_env_discovery._get_gitlab_project()
+
+    def test_list_tree_wraps_api_error(self):
+        project = MagicMock()
+        project.repository_tree.side_effect = RuntimeError("tree unavailable")
+        with pytest.raises(konflux_tenant_env_discovery.DiscoveryError, match="tree unavailable"):
+            konflux_tenant_env_discovery._list_tree(project, "config")
+
+    def test_get_head_sha_returns_empty_on_error(self):
+        project = MagicMock()
+        project.commits.list.side_effect = RuntimeError("commit unavailable")
+        assert konflux_tenant_env_discovery._get_head_sha(project) == ""
+
+    def test_read_cache_rejects_invalid_and_incomplete_data(self, cache_dir):
+        cache_file = cache_dir / "tenant.json"
+        cache_file.write_text("not json")
+        assert konflux_tenant_env_discovery._read_cache("tenant", None) is None
+        cache_file.write_text(json.dumps({"discovered_at": "not-a-date", "preferred_cluster": None}))
+        assert konflux_tenant_env_discovery._read_cache("tenant", None) is None
+        cache_file.write_text(json.dumps({"discovered_at": datetime.now(timezone.utc).isoformat()}))
+        assert konflux_tenant_env_discovery._read_cache("tenant", None) is None
+
+
+class TestDiscoverFallbacks:
+    def test_missing_matching_domain_is_an_error(self, mock_project, cache_dir):
+        mock_project.repository_tree.side_effect = lambda path, **kwargs: {
+            "tenants-config/cluster": [_tree_entry("cluster")],
+            "tenants-config/cluster/cluster/tenants": [_tree_entry("tenant")],
+            "config": [_tree_entry("different-domain")],
+        }.get(path, [])
+        with patch.object(konflux_tenant_env_discovery, "_get_gitlab_project", return_value=mock_project):
+            with pytest.raises(konflux_tenant_env_discovery.DiscoveryError, match="no matching config"):
+                konflux_tenant_env_discovery.discover("tenant")
+
+    def test_optional_tree_failures_produce_empty_lists(self, mock_project, cache_dir):
+        _setup_single_cluster_tenant(mock_project)
+        original = mock_project.repository_tree.side_effect
+
+        def tree_side_effect(path="", **kwargs):
+            if "EnterpriseContractPolicy" in path or "ReleasePlanAdmission" in path or path == "exceptions":
+                raise RuntimeError("optional tree unavailable")
+            return original(path=path, **kwargs)
+
+        mock_project.repository_tree.side_effect = tree_side_effect
+        with patch.object(konflux_tenant_env_discovery, "_get_gitlab_project", return_value=mock_project):
+            ctx = konflux_tenant_env_discovery.discover("rhoai-tenant")
+        assert ctx.conforma_policy_files == []
+        assert ctx.rpa_subdirs == []
+        assert ctx.self_service_files == []
+
+
+def _context_for_main(*, rpa_subdirs=None, source_commit="abcdef123456789"):
+    return konflux_tenant_env_discovery.TenantContext(
+        tenant="rhoai-tenant",
+        cluster=konflux_tenant_env_discovery.DiscoveredCluster("cluster", "cluster.example"),
+        all_clusters=[konflux_tenant_env_discovery.DiscoveredCluster("cluster", "cluster.example")],
+        conforma_policy_dir="config/cluster.example/product/EnterpriseContractPolicy",
+        conforma_policy_files=["policy.yaml"],
+        rpa_dir="config/cluster.example/product/ReleasePlanAdmission",
+        rpa_subdirs=[] if rpa_subdirs is None else rpa_subdirs,
+        self_service_dir="exceptions",
+        self_service_files=["exception.yaml"],
+        discovered_at="2026-01-01T00:00:00+00:00",
+        source_commit=source_commit,
+        preferred_cluster=None,
+    )
+
+
+class TestMain:
+    def test_export_output_includes_selected_rpa_subpath(self, capsys):
+        ctx = _context_for_main(rpa_subdirs=["rhoai"])
+        with patch.object(konflux_tenant_env_discovery, "discover", return_value=ctx):
+            with patch.object(sys, "argv", ["konflux_tenant_env_discovery.py", "--tenant", "rhoai-tenant", "--export"]):
+                assert konflux_tenant_env_discovery.main() == 0
+        output = capsys.readouterr().out
+        assert 'export KONFLUX_CLUSTER_DOMAIN="cluster.example"' in output
+        assert 'export KONFLUX_RPA_SUBPATH="config/cluster.example/product/ReleasePlanAdmission/rhoai"' in output
+
+    def test_export_output_handles_no_rpa_subdirectories(self, capsys):
+        ctx = _context_for_main()
+        with patch.object(konflux_tenant_env_discovery, "discover", return_value=ctx):
+            with patch.object(sys, "argv", ["script", "--tenant", "rhoai-tenant", "--export"]):
+                assert konflux_tenant_env_discovery.main() == 0
+        assert capsys.readouterr().out.count("KONFLUX_RPA_SUBPATH") == 1
+
+    def test_human_output_handles_empty_values_and_unknown_commit(self, capsys):
+        ctx = _context_for_main(source_commit="")
+        ctx.conforma_policy_files = []
+        ctx.rpa_subdirs = []
+        ctx.self_service_files = []
+        with patch.object(konflux_tenant_env_discovery, "discover", return_value=ctx):
+            with patch.object(sys, "argv", ["script", "--tenant", "rhoai-tenant", "--human"]):
+                assert konflux_tenant_env_discovery.main() == 0
+        output = capsys.readouterr().out
+        assert "(none)" in output
+        assert "(unknown)" in output
+
+    def test_json_output_is_default(self, capsys):
+        ctx = _context_for_main()
+        with patch.object(konflux_tenant_env_discovery, "discover", return_value=ctx):
+            with patch.object(sys, "argv", ["script", "--tenant", "rhoai-tenant", "--json"]):
+                assert konflux_tenant_env_discovery.main() == 0
+        assert json.loads(capsys.readouterr().out)["tenant"] == "rhoai-tenant"
+
+    def test_discovery_error_returns_its_exit_code(self, capsys):
+        error = konflux_tenant_env_discovery.DiscoveryError("tenant missing", 8)
+        with patch.object(konflux_tenant_env_discovery, "discover", side_effect=error):
+            with patch.object(sys, "argv", ["script", "--tenant", "rhoai-tenant"]):
+                assert konflux_tenant_env_discovery.main() == 8
+        assert "ERROR: tenant missing" in capsys.readouterr().err
+
+    def test_environment_load_failure_does_not_stop_discovery(self):
+        ctx = _context_for_main()
+        environment = types.ModuleType("konflux_environment")
+        environment.load = MagicMock(side_effect=RuntimeError("optional environment unavailable"))
+        with patch.dict(sys.modules, {"konflux_environment": environment}):
+            with patch.object(konflux_tenant_env_discovery, "discover", return_value=ctx):
+                with patch.object(sys, "argv", ["script", "--tenant", "rhoai-tenant"]):
+                    assert konflux_tenant_env_discovery.main() == 0
+        environment.load.assert_called_once_with()

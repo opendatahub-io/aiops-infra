@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import sys
 import textwrap
 from pathlib import Path
@@ -223,6 +224,103 @@ class TestEdgeCases:
         assert rlt._clamp_timeout(-5) == 1
         assert rlt._clamp_timeout(5) == 5
 
+    @pytest.mark.parametrize("reader", ["invalid-json", "unreadable"])
+    def test_read_state_returns_none_for_invalid_or_unreadable_state(self, tmp_path, monkeypatch, reader):
+        path = tmp_path / "broken.state.json"
+        path.write_text(reader, encoding="utf-8")
+        if reader == "unreadable":
+            original_read_text = Path.read_text
+
+            def fail_for_state_file(self, *args, **kwargs):
+                if self == path:
+                    raise OSError("state unavailable")
+                return original_read_text(self, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "read_text", fail_for_state_file)
+        assert rlt._read_state(tmp_path, "broken") is None
+
+    @pytest.mark.parametrize("content", ["not-an-integer", ""])
+    def test_read_exit_code_returns_none_for_invalid_or_unreadable_exit(self, tmp_path, monkeypatch, content):
+        path = tmp_path / "broken.exit"
+        path.write_text(content, encoding="utf-8")
+        if content == "":
+            original_read_text = Path.read_text
+
+            def fail_for_exit_file(self, *args, **kwargs):
+                if self == path:
+                    raise OSError("exit unavailable")
+                return original_read_text(self, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "read_text", fail_for_exit_file)
+        assert rlt._read_exit_code(tmp_path, "broken") is None
+
+    def test_tail_lines_returns_empty_when_log_is_unreadable(self, tmp_path, monkeypatch):
+        path = tmp_path / "missing.log"
+        monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("log unavailable")))
+        assert rlt._tail_lines(path) == []
+
+    def test_runtime_failure_returns_none_when_log_is_unreadable(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("log unavailable")))
+        assert rlt._logged_runtime_failure(tmp_path / "missing.log", "a" * 64) is None
+
+    def test_pid_alive_treats_permission_error_as_alive(self, monkeypatch):
+        def deny_kill(*_args):
+            raise PermissionError("not permitted")
+
+        monkeypatch.setattr(os, "kill", deny_kill)
+        assert rlt.pid_alive(123) is True
+
+    @pytest.mark.parametrize("started_at", ["not-a-date", None])
+    def test_elapsed_seconds_returns_zero_for_invalid_timestamp(self, started_at):
+        assert rlt._elapsed_seconds(started_at) == 0
+
+    def test_wrapper_path_uses_configured_wrapper(self, monkeypatch):
+        monkeypatch.setenv("CONFORMA_RUN_WRAPPER", "/opt/conforma/run.sh")
+        assert rlt._wrapper_path() == "/opt/conforma/run.sh"
+
+    def test_build_target_command_accepts_repository_script(self):
+        command = rlt._build_target_command("scripts/run_long_task.py", ["--help"], sys.executable)
+        assert command[0] == sys.executable
+        assert command[1].endswith("/scripts/run_long_task.py")
+        assert command[2:] == ["--help"]
+
+    def test_build_target_command_rejects_missing_script(self):
+        with pytest.raises(FileNotFoundError):
+            rlt._build_target_command("scripts/does-not-exist.py", [], sys.executable)
+
+    def test_build_target_command_rejects_repository_directory(self):
+        with pytest.raises(FileNotFoundError, match="Target script not found"):
+            rlt._build_target_command("scripts", [], sys.executable)
+
+    def test_launch_discovers_run_directory_when_omitted(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(rlt.ctx, "discover_run_dir", lambda _value: tmp_path)
+        monkeypatch.setattr(rlt, "_build_target_command", lambda *_args: [sys.executable, "target.py"])
+        monkeypatch.setattr(rlt, "_spawn_detached", lambda *_args: 456)
+        result = rlt.launch(None, "discovered", "scripts/target.py")
+        assert result["status"] == "launched"
+        assert result["pid"] == 456
+
+    def test_wait_discovers_run_directory_when_omitted(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(rlt.ctx, "discover_run_dir", lambda _value: tmp_path)
+        rlt._write_state(tmp_path, "discovered", {"step": "discovered", "status": "running", "pid": 1})
+        (tmp_path / "discovered.exit").write_text("0", encoding="utf-8")
+        result = rlt.wait(None, "discovered", seq=1, timeout=1)
+        assert result["status"] == "done"
+
+    def test_wait_rechecks_exit_file_after_process_disappears(self, tmp_path, monkeypatch):
+        rlt._write_state(tmp_path, "flushed", {"step": "flushed", "status": "running", "pid": 123})
+        calls = {"count": 0}
+
+        def write_exit_after_delay(_seconds):
+            calls["count"] += 1
+            (tmp_path / "flushed.exit").write_text("0", encoding="utf-8")
+
+        monkeypatch.setattr(rlt, "pid_alive", lambda _pid: False)
+        monkeypatch.setattr(rlt.time, "sleep", write_exit_after_delay)
+        result = rlt.wait(tmp_path, "flushed", seq=1, timeout=1)
+        assert result["status"] == "done"
+        assert calls["count"] == 1
+
 
 class TestRuntimePermissionFailures:
     def _finished_state(self, tmp_path, step="permission"):
@@ -354,3 +452,33 @@ class TestLaunchCliParsing:
     def test_requires_target(self, tmp_path):
         with pytest.raises(ValueError):
             rlt._launch_from_cli(tmp_path, "cov", [])
+
+
+class TestCliMain:
+    def test_main_returns_zero_for_launched_result(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setattr(sys, "argv", ["run_long_task.py", "--run-dir", str(tmp_path), "launch", "cov", "script.py"])
+        monkeypatch.setattr(rlt, "_launch_from_cli", lambda *_args: {"status": "launched", "step": "cov"})
+
+        assert rlt.main() == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "launched"
+
+    def test_main_returns_one_for_failed_result(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setattr(sys, "argv", ["run_long_task.py", "--run-dir", str(tmp_path), "wait", "cov", "--seq", "1"])
+        monkeypatch.setattr(rlt, "wait", lambda *_args, **_kwargs: {"status": "failed", "step": "cov"})
+
+        assert rlt.main() == 1
+        assert json.loads(capsys.readouterr().out)["status"] == "failed"
+
+    def test_main_serializes_handled_error(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setattr(sys, "argv", ["run_long_task.py", "--run-dir", str(tmp_path), "wait", "cov", "--seq", "1"])
+        monkeypatch.setattr(rlt, "wait", lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("bad sequence")))
+
+        assert rlt.main() == 1
+        output = json.loads(capsys.readouterr().out)
+        assert output == {"status": "error", "error": "bad sequence"}
+
+    def test_module_entrypoint_exits_with_main_error(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(sys, "argv", ["run_long_task.py", "--run-dir", str(tmp_path), "wait", "missing", "--seq", "1"])
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(rlt.__file__, run_name="__main__")
+        assert exc_info.value.code == 1
