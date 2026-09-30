@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import stat
+import subprocess
+import sys
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -572,6 +575,67 @@ class TestEnsureEcBinary:
 
         result = conforma_ec_validate.ensure_ec_binary()
         mock_dl.assert_called_once()
+        assert result == Path("~/.conforma/bin/ec")
+
+
+class TestEcBinaryHelpers:
+    @patch("shutil.which", return_value="/usr/local/bin/ec")
+    def test_find_candidates_includes_path_binary(self, mock_which, tmp_path):
+        with patch.object(conforma_ec_validate, "EC_BINARY_PATH", tmp_path / "missing-ec"):
+            assert conforma_ec_validate._find_ec_candidates() == [Path("/usr/local/bin/ec")]
+        mock_which.assert_called_once_with("ec")
+
+    @patch("shutil.which", return_value=None)
+    def test_find_candidates_includes_configured_binary(self, mock_which, tmp_path):
+        ec_path = tmp_path / "ec"
+        ec_path.write_text("binary")
+        with patch.object(conforma_ec_validate, "EC_BINARY_PATH", ec_path):
+            assert conforma_ec_validate._find_ec_candidates() == [ec_path]
+        mock_which.assert_called_once_with("ec")
+
+    @pytest.mark.parametrize(
+        "returncode, stdout, expected",
+        [(0, "Version: 0.1", True), (0, "", False), (1, "Version: 0.1", False)],
+    )
+    @patch("subprocess.run")
+    def test_verify_binary_checks_exit_status_and_version(self, mock_run, returncode, stdout, expected):
+        mock_run.return_value = MagicMock(returncode=returncode, stdout=stdout)
+        assert conforma_ec_validate._verify_ec_binary(Path("/usr/bin/ec")) is expected
+
+    @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("ec", 10), OSError("not executable")])
+    @patch("subprocess.run")
+    def test_verify_binary_handles_execution_errors(self, mock_run, error):
+        mock_run.side_effect = error
+        assert conforma_ec_validate._verify_ec_binary(Path("/usr/bin/ec")) is False
+
+    @patch("platform.system", return_value="Linux")
+    @patch("platform.machine", return_value="x86_64")
+    @patch("urllib.request.urlretrieve", side_effect=OSError("network unavailable"))
+    def test_download_reports_download_failure(self, mock_retrieve, mock_machine, mock_system, tmp_path):
+        with patch.object(conforma_ec_validate, "EC_BINARY_DIR", tmp_path / "bin"), patch.object(
+            conforma_ec_validate, "EC_BINARY_PATH", tmp_path / "bin" / "ec"
+        ):
+            with pytest.raises(conforma_ec_validate.EcValidateError, match="Failed to download"):
+                conforma_ec_validate._download_ec_binary()
+
+    @patch("platform.system", return_value="Linux")
+    @patch("platform.machine", return_value="x86_64")
+    @patch("urllib.request.urlretrieve")
+    @patch("conforma_ec_validate._verify_ec_binary", return_value=False)
+    def test_download_rejects_nonworking_binary(self, mock_verify, mock_retrieve, mock_machine, mock_system, tmp_path):
+        ec_path = tmp_path / "bin" / "ec"
+
+        def fake_download(_url, destination):
+            Path(destination).parent.mkdir(parents=True, exist_ok=True)
+            Path(destination).write_bytes(b"not-ec")
+
+        mock_retrieve.side_effect = fake_download
+        with patch.object(conforma_ec_validate, "EC_BINARY_DIR", ec_path.parent), patch.object(
+            conforma_ec_validate, "EC_BINARY_PATH", ec_path
+        ):
+            with pytest.raises(conforma_ec_validate.EcValidateError, match="does not work"):
+                conforma_ec_validate._download_ec_binary()
+        assert stat.S_IXUSR & ec_path.stat().st_mode
 
 
 class TestDownloadEcBinary:
@@ -593,6 +657,7 @@ class TestDownloadEcBinary:
                 result = conforma_ec_validate._download_ec_binary()
                 call_url = mock_retrieve.call_args[0][0]
                 assert "ec_linux_amd64" in call_url
+                assert result == ec_path
 
     @patch("platform.system", return_value="Windows")
     @patch("platform.machine", return_value="AMD64")
@@ -729,3 +794,104 @@ class TestRunEcValidate:
             Path("/usr/bin/ec"), "snapshot.json", "tenant/policy", str(tmp_path / "output")
         )
         assert result == {"components": []}
+
+
+class TestRemainingInputBranches:
+    def test_build_snapshot_skips_rows_missing_required_fields(self, tmp_path):
+        report = tmp_path / "report.csv"
+        report.write_text("component_name,image\n,quay.io/example/image@sha256:aaa\ncomponent,\n")
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="No valid"):
+            conforma_ec_validate.build_snapshot_from_csv(str(report), str(tmp_path / "spec.json"))
+
+    def test_prepare_policy_keeps_existing_identity(self, tmp_path):
+        policy = tmp_path / "policy.yaml"
+        policy.write_text(
+            "spec:\n  publicKey: k8s://cluster/key\n  identity:\n    issuer: https://issuer.example\n"
+        )
+        output = conforma_ec_validate.prepare_policy_for_local_use(str(policy), str(tmp_path / "local.yaml"))
+        assert "publicKey" not in output.read_text()
+        assert "https://issuer.example" in output.read_text()
+
+    def test_extractors_ignore_records_without_codes(self):
+        output = {
+            "components": [
+                {"name": "comp", "violations": [{"metadata": {}}, {"metadata": {"code": "rule.a"}}]},
+                {"name": "comp", "successes": [{"metadata": {}}, {"metadata": {"code": "rule.b"}}]},
+            ]
+        }
+        assert conforma_ec_validate.extract_ec_violations(output) == {"comp": {"rule.a"}}
+        assert conforma_ec_validate.extract_ec_successes(output) == {"comp": {"rule.b"}}
+
+    def test_extract_csv_skips_rows_without_component_or_code(self, tmp_path):
+        report = tmp_path / "report.csv"
+        report.write_text("type,component_name,code\nviolation,,rule.a\nviolation,comp,\nviolation,comp,rule.b\n")
+        assert conforma_ec_validate.extract_csv_violations(str(report)) == {"comp": {"rule.b"}}
+
+
+class TestMain:
+    @patch("conforma_ec_validate.build_snapshot_from_csv")
+    def test_build_snapshot_command(self, mock_build, tmp_path, capsys):
+        output = tmp_path / "spec.json"
+        mock_build.return_value = (output, [{"name": "comp"}])
+        with patch.object(sys, "argv", ["conforma_ec_validate", "build-snapshot", "--csv", "in.csv", "--output", str(output)]):
+            assert conforma_ec_validate.main() == 0
+        assert json.loads(capsys.readouterr().out) == {"snapshot_path": str(output)}
+
+    @patch("conforma_ec_validate.compare_coverage", return_value={"covered_count": 1})
+    @patch("conforma_ec_validate.validate_ec_against_csv", return_value={"validated": True})
+    @patch("conforma_ec_validate.extract_ec_successes", return_value={})
+    @patch("conforma_ec_validate.extract_ec_violations", return_value={})
+    @patch("conforma_ec_validate.extract_csv_violations", return_value={})
+    @patch("conforma_ec_validate.run_ec_validate", return_value={"components": []})
+    @patch("conforma_ec_validate.prepare_policy_for_local_use")
+    @patch("conforma_ec_validate.build_snapshot_from_csv")
+    @patch("conforma_ec_validate.ensure_ec_binary", return_value=Path("/usr/bin/ec"))
+    def test_validate_command(
+        self,
+        mock_binary,
+        mock_snapshot,
+        mock_policy,
+        mock_validate,
+        mock_csv,
+        mock_ec_violations,
+        mock_ec_successes,
+        mock_validation,
+        mock_compare,
+        tmp_path,
+        capsys,
+    ):
+        spec = tmp_path / "spec.json"
+        policy = tmp_path / "policy.yaml"
+        mock_snapshot.return_value = (spec, [])
+        mock_policy.return_value = policy
+        args = [
+            "conforma_ec_validate",
+            "validate",
+            "--csv",
+            "report.csv",
+            "--policy",
+            "policy.yaml",
+            "--output-dir",
+            str(tmp_path / "output"),
+        ]
+        with patch.object(sys, "argv", args):
+            assert conforma_ec_validate.main() == 0
+        assert json.loads(capsys.readouterr().out)["validation"] == {"validated": True}
+        mock_binary.assert_called_once_with()
+
+    @patch("conforma_ec_validate.compare_coverage", return_value={"covered_count": 0})
+    @patch("conforma_ec_validate.extract_ec_successes", return_value={})
+    @patch("conforma_ec_validate.extract_ec_violations", return_value={})
+    @patch("conforma_ec_validate.extract_csv_violations", return_value={})
+    def test_compare_command(self, mock_csv, mock_ec_violations, mock_ec_successes, mock_compare, tmp_path, capsys):
+        csv_path = tmp_path / "report.csv"
+        ec_path = tmp_path / "ec.json"
+        csv_path.write_text("")
+        ec_path.write_text("{}")
+        with patch.object(
+            sys,
+            "argv",
+            ["conforma_ec_validate", "compare", "--csv", str(csv_path), "--ec-output", str(ec_path)],
+        ):
+            assert conforma_ec_validate.main() == 0
+        assert json.loads(capsys.readouterr().out) == {"covered_count": 0}

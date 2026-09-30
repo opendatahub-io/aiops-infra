@@ -43,15 +43,43 @@ def test_permission_errno_is_recognized(err):
 
 def test_non_permission_errno_is_not_recognized():
     assert not failure.is_runtime_permission_error(OSError(errno.ENOENT, "missing"))
+    assert not failure.is_runtime_permission_error(RuntimeError("not an operating-system error"))
+
+
+@pytest.mark.parametrize(
+    ("origin", "error_number", "command_digest", "message"),
+    [
+        ("unknown", errno.EACCES, "a" * 64, "Unsupported runtime failure origin"),
+        ("launcher", errno.ENOENT, "a" * 64, "Unsupported runtime failure errno"),
+        ("launcher", errno.EACCES, "A" * 64, "command_sha256 must be"),
+    ],
+)
+def test_marker_rejects_unsupported_values(origin, error_number, command_digest, message):
+    with pytest.raises(ValueError, match=message):
+        failure.marker(origin, error_number, command_digest)
+
+
+def test_marker_supports_non_retryable_failures():
+    value = failure.parse_marker(failure.marker("child", errno.EROFS, "b" * 64, retryable=False))
+
+    assert value is not None
+    assert value["retryable"] is False
 
 
 @pytest.mark.parametrize(
     "candidate",
     [
         "not a marker",
+        'CONFORMA_RUNTIME_FAILURE={"',
         "CONFORMA_RUNTIME_FAILURE={}",
         "CONFORMA_RUNTIME_FAILURE={\"version\":1}",
         'CONFORMA_RUNTIME_FAILURE={"category":"runtime_permission","command_sha256":"ABC","errno":"EACCES","origin":"launcher","retryable":true,"version":1}',
+        'CONFORMA_RUNTIME_FAILURE={"category":"runtime_permission","command_sha256":"' + "a" * 64 + '","errno":"EACCES","origin":"launcher","retryable":true,"version":2}',
+        'CONFORMA_RUNTIME_FAILURE={"category":"other","command_sha256":"' + "a" * 64 + '","errno":"EACCES","origin":"launcher","retryable":true,"version":1}',
+        'CONFORMA_RUNTIME_FAILURE={"category":"runtime_permission","command_sha256":"' + "a" * 64 + '","errno":"EACCES","origin":"launcher","retryable":"true","version":1}',
+        'CONFORMA_RUNTIME_FAILURE={"category":"runtime_permission","command_sha256":"' + "a" * 64 + '","errno":"EACCES","origin":"unknown","retryable":true,"version":1}',
+        'CONFORMA_RUNTIME_FAILURE={"category":"runtime_permission","command_sha256":"' + "a" * 64 + '","errno":"ENOENT","origin":"launcher","retryable":true,"version":1}',
+        'CONFORMA_RUNTIME_FAILURE={"category":"runtime_permission","command_sha256":123,"errno":"EACCES","origin":"launcher","retryable":true,"version":1}',
     ],
 )
 def test_invalid_markers_are_rejected(candidate):
