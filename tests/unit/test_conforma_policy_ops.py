@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import textwrap
-from unittest.mock import patch
+import json
+import runpy
+import subprocess
+import sys
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -538,3 +542,330 @@ class TestSearchSelfServiceExceptions:
         )
         assert result["checked"] is True
         assert result["has_unscoped"] is True
+
+
+class TestPolicyHelpers:
+    def test_refresh_workdir_clone_fetches_and_resets(self, tmp_path):
+        run_git = MagicMock()
+        with patch.dict(sys.modules, {"gitlab_ops": __import__("types").SimpleNamespace(run_git=run_git)}):
+            mod._refresh_workdir_clone(tmp_path)
+            assert run_git.call_args_list[0].args[0] == ["git", "fetch", "origin", "main"]
+            assert run_git.call_args_list[1].args[0] == ["git", "reset", "--hard", "origin/main"]
+
+    def test_refresh_clone_clones_and_removes_existing_target(self, tmp_path, monkeypatch):
+        target = tmp_path / "nested" / "clone"
+        target.mkdir(parents=True)
+        (target / "stale.txt").write_text("stale")
+        fake_gitlab = __import__("types").SimpleNamespace(
+            authenticated_clone_url=lambda project: f"https://example/{project}.git",
+            run_git=MagicMock(),
+        )
+        monkeypatch.setenv("GITLAB_PROJECT", "group/project")
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "policy")
+        with patch.dict(sys.modules, {"gitlab_ops": fake_gitlab}):
+            result = mod.refresh_clone(target)
+        assert result is None
+        fake_gitlab.run_git.assert_called_once_with(
+            ["git", "clone", "--depth=1", "--branch", "main", "https://example/group/project.git", str(target)],
+            timeout=120,
+        )
+        assert not (target / "stale.txt").exists()
+
+    def test_refresh_clone_clones_into_missing_target(self, tmp_path, monkeypatch):
+        target = tmp_path / "missing" / "clone"
+        fake_gitlab = __import__("types").SimpleNamespace(
+            authenticated_clone_url=lambda project: "https://example/repo.git", run_git=MagicMock()
+        )
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "policy")
+        with patch.dict(sys.modules, {"gitlab_ops": fake_gitlab}):
+            assert mod.refresh_clone(target) is None
+        assert fake_gitlab.run_git.called
+
+    def test_yaml_and_matching_helpers_cover_scalars_and_suffixes(self):
+        assert mod._yaml_plain({"a": [1, {"b": 2}]}) == {"a": [1, {"b": 2}]}
+        assert mod._yaml_plain("plain") == "plain"
+        assert mod.exception_value_matches("rule:suffix", "rule")
+        assert not mod.exception_value_matches("rule:suffix", "rule:other")
+        assert mod.exception_value_covers("rule", "rule:suffix")
+        assert not mod.exception_value_covers("rule:suffix", "rule:other")
+
+    def test_iter_sequences_ignores_non_mapping_and_nested_non_mapping_values(self):
+        assert list(mod._iter_exception_sequences([])) == []
+        assert list(mod._iter_exception_sequences({"volatileCriteria": "wrong", "volatileConfig": {}, "x": ["wrong"]})) == []
+
+    def test_node_metadata_fallbacks(self):
+        assert mod._node_line(object(), 7) == 7
+        assert mod._node_end_line(object(), 7) == 8
+        assert mod._mapping_key_line({}, "missing") is None
+
+        class Location:
+            line = 3
+            end_line = 6
+
+        class Node:
+            lc = Location()
+
+        assert mod._node_end_line(Node(), 3) == 6
+
+    def test_find_exceptions_handles_empty_root_non_mapping_entries_and_missing_rule(self):
+        assert mod.find_existing_exceptions("") == []
+        with pytest.raises(ValueError, match="root must be a mapping"):
+            mod.find_existing_exceptions("- item")
+        content = "volatileCriteria:\n  - not-a-mapping\n  - other: value\n"
+        assert mod.find_existing_exceptions(content, "rule") == []
+
+    def test_digest_map_skips_missing_fields(self, tmp_path):
+        csv_file = tmp_path / "report.csv"
+        csv_file.write_text("image,component_name\n,component\nimage@sha256:x,\n")
+        assert mod._build_digest_to_component_map(str(csv_file)) == {}
+
+
+class TestSearchSelfServiceEdgeCases:
+    def test_skips_invalid_yaml_and_non_list_documents(self, tmp_path):
+        exc_dir = tmp_path / "exceptions"
+        exc_dir.mkdir()
+        (exc_dir / "bad.yaml").write_text("[invalid")
+        (exc_dir / "mapping.yaml").write_text("value: rule\n")
+        result = mod.search_self_service_exceptions("rule", ["bad.yaml", "mapping.yaml"], str(tmp_path))
+        assert result["matching_entries"] == []
+
+    def test_skips_non_mapping_entries_and_invalid_or_future_dates(self, tmp_path):
+        exc_dir = tmp_path / "exceptions"
+        exc_dir.mkdir()
+        (exc_dir / "entries.yaml").write_text(
+            "- scalar\n"
+            "- value: rule\n  effectiveUntil: not-a-date\n"
+            "- value: rule\n  effectiveUntil: '2099-01-01T00:00:00Z'\n  componentNames: []\n"
+        )
+        result = mod.search_self_service_exceptions("rule", ["entries.yaml"], str(tmp_path))
+        assert len(result["matching_entries"]) == 2
+        assert result["has_unscoped"] is True
+
+
+class TestSearchExistingExceptionEdges:
+    def test_uses_workdir_when_clone_is_omitted_and_reports_missing_policy(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(mod, "WORK_DIR", tmp_path)
+        monkeypatch.delenv("KONFLUX_CLUSTER_DOMAIN", raising=False)
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "missing")
+        result = mod.search_existing_exceptions("rule", ["policy.yaml"])
+        assert result["checked"] is False
+        assert "Policy dir not found" in result["reason"]
+
+    def test_ignores_policy_files_without_the_requested_rule(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("KONFLUX_CLUSTER_DOMAIN", raising=False)
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "policy")
+        policy_dir = tmp_path / "policy"
+        policy_dir.mkdir()
+        (policy_dir / "policy.yaml").write_text("volatileCriteria:\n  - value: other.value\n")
+        result = mod.search_existing_exceptions("rule", ["policy.yaml"], str(tmp_path))
+        assert result["checked"] is True
+        assert result["count"] == 0
+
+    def test_checks_permanent_exclusions_when_rule_is_present(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("KONFLUX_CLUSTER_DOMAIN", raising=False)
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "policy")
+        policy_dir = tmp_path / "policy"
+        policy_dir.mkdir()
+        (policy_dir / "policy.yaml").write_text("exclude:\n  - rule\n")
+        result = mod.search_existing_exceptions("rule", ["policy.yaml"], str(tmp_path))
+        assert result["permanent_count"] == 1
+
+
+def _gate_result(**overrides):
+    result = {"checked": True, "existing_exceptions": [], "permanent_exclusions": [], "count": 0}
+    result.update(overrides)
+    return result
+
+
+class TestExistingExceptionGate:
+    def _call(self, monkeypatch, existing, **kwargs):
+        monkeypatch.setattr(mod, "_resolve_repo_dir", lambda _: __import__("pathlib").Path("/repo"))
+        monkeypatch.setattr(mod, "search_existing_exceptions", lambda *args: existing)
+        monkeypatch.setattr(mod.conforma_mr_ops, "search_open_exception_mrs", lambda rule: [])
+        return mod.check_existing_exception_gate(
+            "rule", ["component-a", "component-b"], ["registry-rhoai-prod.yaml"], "prod",
+            clone_dir="/repo", skip_refresh=True, **kwargs
+        )
+
+    def test_clone_refresh_failure_is_error(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("KONFLUX_CLUSTER_DOMAIN", raising=False)
+        policy = tmp_path / "policy"
+        policy.mkdir()
+        monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "policy")
+        monkeypatch.setattr(mod, "_refresh_workdir_clone", MagicMock(side_effect=subprocess.CalledProcessError(1, "git")))
+        result = mod.check_existing_exception_gate(
+            "rule", ["component-a"], ["registry-rhoai-prod.yaml"], "prod", clone_dir=str(tmp_path)
+        )
+        assert result["status"] == "error"
+        assert "Refusing to use stale data" in result["reason"]
+
+    def test_clone_failure_is_error(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mod, "_resolve_repo_dir", lambda _: None)
+        fake_gitlab = __import__("types").SimpleNamespace(authenticated_clone_url=MagicMock(side_effect=RuntimeError("offline")))
+        with patch.dict(sys.modules, {"gitlab_ops": fake_gitlab}):
+            result = mod.check_existing_exception_gate(
+                "rule", ["component-a"], ["registry-rhoai-prod.yaml"], "prod", clone_dir=str(tmp_path)
+            )
+        assert result["status"] == "error"
+        assert "Could not clone" in result["reason"]
+
+    def test_search_failure_is_error(self, monkeypatch):
+        result = self._call(monkeypatch, {"checked": False, "reason": "missing policy"})
+        assert result["status"] == "error"
+        assert "missing policy" in result["reason"]
+
+    def test_permanent_status(self, monkeypatch):
+        result = self._call(
+            monkeypatch,
+            _gate_result(
+                permanent_exclusions=[{"file": "registry-rhoai-prod.yaml", "line": 4}],
+            ),
+        )
+        assert result["status"] == "permanent"
+        assert len(result["exception_matches"]) == 2
+
+    def test_no_existing_exceptions_passes(self, monkeypatch):
+        result = self._call(monkeypatch, _gate_result())
+        assert result["status"] == "passed"
+
+    def test_open_merge_requests_are_enriched(self, monkeypatch):
+        mr = {"iid": 7, "description": "details", "title": "exception"}
+        monkeypatch.setattr(mod, "_resolve_repo_dir", lambda _: __import__("pathlib").Path("/repo"))
+        monkeypatch.setattr(mod, "search_existing_exceptions", lambda *args: _gate_result())
+        monkeypatch.setattr(mod.conforma_mr_ops, "analyze_mr_component_coverage", lambda **kwargs: {"covered": True})
+        result = mod.check_existing_exception_gate(
+            "rule", ["component-a"], ["registry-rhoai-prod.yaml"], "prod", clone_dir="/repo",
+            prefetched_mrs=[mr], skip_refresh=True
+        )
+        assert result["open_merge_requests"] == [{"iid": 7, "title": "exception", "covered": True}]
+
+    def test_blocked_by_component_exception(self, monkeypatch):
+        exception = {
+            "file": "registry-rhoai-prod.yaml", "block_start_line": 9, "componentNames": ["component-a", "component-b"],
+            "has_componentNames": True, "effectiveUntil": "2099-01-01T00:00:00Z", "exception_value": "rule",
+        }
+        result = self._call(monkeypatch, _gate_result(existing_exceptions=[exception], count=1))
+        assert result["status"] == "blocked"
+        assert result["covered_components"] == ["component-a", "component-b"]
+
+    def test_partial_and_image_url_coverage(self, monkeypatch):
+        exceptions = [
+            {"file": "registry-rhoai-prod.yaml", "has_componentNames": False, "imageUrl": "quay.io/org/component-a:tag", "effectiveUntil": "2099-01-01T00:00:00Z", "exception_value": "rule"},
+            {"file": "registry-rhoai-prod.yaml", "has_componentNames": False, "imageUrl": "quay.io/org/other:tag", "effectiveUntil": "2099-01-01T00:00:00Z", "exception_value": "rule"},
+        ]
+        monkeypatch.setattr(mod.conforma_mr_ops, "image_url_covers_component", lambda image, component: component == "component-a")
+        result = self._call(monkeypatch, _gate_result(existing_exceptions=exceptions, count=2))
+        assert result["status"] == "partial"
+        assert result["covered_components"] == ["component-a"]
+
+    def test_unscoped_exception_covers_all_and_duplicate_is_ignored(self, monkeypatch):
+        exception = {
+            "file": "registry-rhoai-prod.yaml", "has_componentNames": False, "imageUrl": "", "effectiveUntil": None,
+            "exception_value": "rule", "entry_fingerprint": "same",
+        }
+        result = self._call(monkeypatch, _gate_result(existing_exceptions=[exception, exception], count=2))
+        assert result["status"] == "blocked"
+        assert len(result["active_exceptions"]) == 1
+
+    def test_expired_wrong_environment_and_unparseable_entries_are_handled(self, monkeypatch):
+        exceptions = [
+            {"file": "registry-rhoai-prod.yaml", "componentNames": ["component-a"], "has_componentNames": True, "effectiveUntil": "2020-01-01T00:00:00Z"},
+            {"file": "registry-rhoai-stage.yaml", "componentNames": ["component-a"], "has_componentNames": True, "effectiveUntil": "2099-01-01T00:00:00Z"},
+            {"file": "registry-rhoai-prod.yaml", "componentNames": ["component-a"], "has_componentNames": True, "effectiveUntil": "not-a-date", "exception_value": "rule"},
+        ]
+        result = self._call(monkeypatch, _gate_result(existing_exceptions=exceptions, count=3))
+        assert result["status"] == "partial"
+
+    def test_aliases_expand_component_names(self, monkeypatch):
+        exception = {
+            "file": "registry-rhoai-prod.yaml", "componentNames": ["old-name"], "has_componentNames": True,
+            "effectiveUntil": "2099-01-01T00:00:00Z", "exception_value": "rule",
+        }
+        result = self._call(monkeypatch, _gate_result(existing_exceptions=[exception], count=1), aliases={"old-name": {"component-a"}})
+        assert result["status"] == "partial"
+
+    def test_ignores_unlisted_file_and_unmatched_image_exception(self, monkeypatch):
+        exceptions = [
+            {"file": "registry-rhoai-prod-other.yaml", "has_componentNames": False, "imageUrl": "img", "effectiveUntil": None},
+            {"file": "registry-rhoai-prod.yaml", "has_componentNames": True, "componentNames": ["other"], "effectiveUntil": None},
+            {"file": "registry-rhoai-prod.yaml", "has_componentNames": False, "imageUrl": "img", "effectiveUntil": None},
+            {"file": "registry-rhoai-prod.yaml", "has_componentNames": True, "componentNames": [], "effectiveUntil": None},
+            {"file": "registry-rhoai-prod.yaml", "has_componentNames": False, "imageUrl": "img", "effectiveUntil": None},
+        ]
+        monkeypatch.setattr(mod.conforma_mr_ops, "image_url_covers_component", lambda *_: False)
+        result = self._call(monkeypatch, _gate_result(existing_exceptions=exceptions, count=3))
+        assert result["status"] == "passed"
+
+    def test_all_existing_exceptions_expired_passes(self, monkeypatch):
+        exception = {
+            "file": "registry-rhoai-prod.yaml", "has_componentNames": True, "componentNames": ["component-a"],
+            "effectiveUntil": "2020-01-01T00:00:00Z",
+        }
+        result = self._call(monkeypatch, _gate_result(existing_exceptions=[exception], count=1))
+        assert result["status"] == "passed"
+
+    def test_clone_refreshes_existing_target_when_repo_resolution_fails(self, monkeypatch, tmp_path):
+        target = tmp_path / "clone"
+        (target / ".git").mkdir(parents=True)
+        monkeypatch.setattr(mod, "_resolve_repo_dir", lambda _: None)
+        monkeypatch.setattr(mod, "_refresh_workdir_clone", MagicMock())
+        monkeypatch.setattr(mod, "search_existing_exceptions", lambda *args: _gate_result())
+        monkeypatch.setattr(mod.conforma_mr_ops, "search_open_exception_mrs", lambda rule: [])
+        result = mod.check_existing_exception_gate("rule", ["component-a"], ["policy.yaml"], "prod", clone_dir=str(target))
+        assert result["status"] == "passed"
+
+    def test_clones_when_no_clone_dir_is_supplied(self, monkeypatch, tmp_path):
+        fake_gitlab = __import__("types").SimpleNamespace(
+            authenticated_clone_url=lambda project: "https://example/repo.git", run_git=MagicMock()
+        )
+        monkeypatch.setattr(mod, "WORK_DIR", tmp_path)
+        monkeypatch.setattr(mod, "search_existing_exceptions", lambda *args: _gate_result())
+        monkeypatch.setattr(mod.conforma_mr_ops, "search_open_exception_mrs", lambda rule: [])
+        with patch.dict(sys.modules, {"gitlab_ops": fake_gitlab}):
+            result = mod.check_existing_exception_gate("rule", ["component-a"], ["policy.yaml"], "prod")
+        assert result["status"] == "passed"
+
+    def test_removes_existing_non_git_target_before_clone(self, monkeypatch, tmp_path):
+        target = tmp_path / "clone"
+        target.mkdir()
+        (target / "stale").write_text("old")
+        fake_gitlab = __import__("types").SimpleNamespace(
+            authenticated_clone_url=lambda project: "https://example/repo.git", run_git=MagicMock()
+        )
+        monkeypatch.setattr(mod, "_resolve_repo_dir", lambda _: None)
+        monkeypatch.setattr(mod, "search_existing_exceptions", lambda *args: _gate_result())
+        monkeypatch.setattr(mod.conforma_mr_ops, "search_open_exception_mrs", lambda rule: [])
+        with patch.dict(sys.modules, {"gitlab_ops": fake_gitlab}):
+            result = mod.check_existing_exception_gate("rule", ["component-a"], ["policy.yaml"], "prod", clone_dir=str(target))
+        assert result["status"] == "passed"
+        assert not (target / "stale").exists()
+
+
+class TestMain:
+    def test_search_command_refresh_failure_returns_one(self, monkeypatch, capsys, tmp_path):
+        monkeypatch.setattr(sys, "argv", ["policy", "search-exceptions", "--rule", "rule", "--policy-files", "a.yaml", "--clone-dir", str(tmp_path)])
+        monkeypatch.setattr(mod, "_refresh_workdir_clone", MagicMock(side_effect=subprocess.TimeoutExpired("git", 1)))
+        assert mod.main() == 1
+        assert "remote unreachable" in capsys.readouterr().out
+
+    def test_search_command_prints_result(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", ["policy", "search-exceptions", "--rule", "rule", "--policy-files", "a.yaml"])
+        monkeypatch.setattr(mod, "search_existing_exceptions", lambda rule, files, clone: {"checked": True})
+        assert mod.main() == 0
+        assert json.loads(capsys.readouterr().out) == {"checked": True}
+
+    def test_gate_command_returns_one_only_when_blocked(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", ["policy", "check-gate", "--rule", "rule", "--components", "a,b", "--policy-files", "p.yaml", "--environment", "prod"])
+        monkeypatch.setattr(mod, "check_existing_exception_gate", lambda **kwargs: {"status": "blocked"})
+        assert mod.main() == 1
+        assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+
+    def test_main_prints_help_for_unknown_command_namespace(self, monkeypatch):
+        monkeypatch.setattr(mod.argparse.ArgumentParser, "parse_args", lambda self: __import__("types").SimpleNamespace(command="unknown"))
+        assert mod.main() == 1
+
+    def test_module_entrypoint_executes_main(self, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["policy", "--help"])
+        with pytest.raises(SystemExit) as error:
+            runpy.run_path(mod.__file__, run_name="__main__")
+        assert error.value.code == 0

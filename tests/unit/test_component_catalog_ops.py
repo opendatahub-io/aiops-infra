@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import runpy
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+import component_catalog_ops as mod
 from component_catalog_ops import (
     _build_lookup_index,
     _extract_jira_component,
@@ -284,3 +293,272 @@ class TestExtractComponentsFromTicket:
         desc = "odh-vllm-gaudi-rhel9 and odh-vllm-gaudi-rhel9 again"
         result = extract_components_from_ticket([], desc)
         assert result == ["odh-vllm-gaudi-rhel9"]
+
+
+class TestRepositoryOperations:
+    def test_gitlab_host_and_project_environment(self, monkeypatch):
+        monkeypatch.delenv("GITLAB_HOST", raising=False)
+        with pytest.raises(RuntimeError, match="GITLAB_HOST not set"):
+            mod._gitlab_host()
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.setenv("COMPONENT_CATALOG_PROJECT", "group/catalog")
+        assert mod._gitlab_host() == "gitlab.example"
+        assert mod._catalog_project() == "group/catalog"
+
+    def test_ensure_software_catalog_returns_when_query_exists(self, tmp_path, monkeypatch):
+        query = tmp_path / mod._QUERY_SKILL_SUBPATH
+        query.parent.mkdir(parents=True)
+        query.write_text("# query")
+        monkeypatch.setattr(mod, "tempfile", SimpleNamespace(mkdtemp=lambda **_: "unused"))
+        mod._ensure_software_catalog(tmp_path)
+
+    def test_ensure_software_catalog_clones_and_replaces_existing_skill(self, tmp_path, monkeypatch):
+        import gitlab_ops
+
+        clone_root = tmp_path / "clone"
+        source = clone_root / ".claude/skills/software-catalog-query"
+        (source / "scripts").mkdir(parents=True)
+        (source / "scripts/query.py").write_text("print('ok')")
+        destination = tmp_path / mod._QUERY_SKILL_SUBPATH.parent.parent
+        destination.mkdir(parents=True)
+        (destination / "old.py").write_text("old")
+        monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda project: f"https://{project}")
+        monkeypatch.setattr(gitlab_ops, "run_git", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mod.tempfile, "mkdtemp", lambda **_: str(clone_root))
+        mod._ensure_software_catalog(tmp_path)
+        assert (destination / "scripts/query.py").read_text() == "print('ok')"
+
+    def test_ensure_software_catalog_creates_new_skill_destination(self, tmp_path, monkeypatch):
+        import gitlab_ops
+
+        clone_root = tmp_path / "clone"
+        source = clone_root / ".claude/skills/software-catalog-query/scripts"
+        source.mkdir(parents=True)
+        (source / "query.py").write_text("print('ok')")
+        target = tmp_path / "target"
+        target.mkdir()
+        monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: "url")
+        monkeypatch.setattr(gitlab_ops, "run_git", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mod.tempfile, "mkdtemp", lambda **_: str(clone_root))
+        mod._ensure_software_catalog(target)
+        assert (target / mod._QUERY_SKILL_SUBPATH).read_text() == "print('ok')"
+
+    def test_ensure_software_catalog_reports_auth_and_layout_errors(self, tmp_path, monkeypatch):
+        import gitlab_ops
+
+        monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: (_ for _ in ()).throw(ValueError("missing auth")))
+        with pytest.raises(RuntimeError, match="Cannot clone software-catalog: missing auth"):
+            mod._ensure_software_catalog(tmp_path)
+
+        monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: "url")
+        clone_root = tmp_path / "empty-clone"
+        clone_root.mkdir()
+        monkeypatch.setattr(mod.tempfile, "mkdtemp", lambda **_: str(clone_root))
+        monkeypatch.setattr(gitlab_ops, "run_git", lambda *args, **kwargs: None)
+        with pytest.raises(RuntimeError, match="does not contain"):
+            mod._ensure_software_catalog(tmp_path)
+
+    @pytest.mark.parametrize(
+        ("exception", "message"),
+        [
+            (subprocess.CalledProcessError(1, "git", stderr="bad pull"), "git pull failed: bad pull"),
+            (subprocess.TimeoutExpired("git", 1), "git pull timed out"),
+            (RuntimeError("layout changed"), "layout changed"),
+        ],
+    )
+    def test_existing_catalog_update_failures(self, tmp_path, monkeypatch, exception, message):
+        import gitlab_ops
+
+        target = tmp_path / "catalog"
+        (target / ".git").mkdir(parents=True)
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.setattr(gitlab_ops, "run_git", lambda *args, **kwargs: (_ for _ in ()).throw(exception))
+        result = mod.ensure_catalog_repo(target)
+        assert result == {"ok": False, "path": str(target), "error": message}
+
+    def test_existing_catalog_update_success(self, tmp_path, monkeypatch):
+        import gitlab_ops
+
+        target = tmp_path / "catalog"
+        (target / ".git").mkdir(parents=True)
+        calls = []
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.setattr(gitlab_ops, "run_git", lambda command, **kwargs: calls.append(command))
+        monkeypatch.setattr(mod, "_ensure_software_catalog", lambda path: calls.append(["ensure", str(path)]))
+        result = mod.ensure_catalog_repo(target)
+        assert result["ok"] is True
+        assert len(calls) == 4
+
+    @pytest.mark.parametrize(
+        ("setup", "message"),
+        [
+            ("auth", "missing auth"),
+            ("called", "git clone failed: bad clone"),
+            ("timeout", "git clone timed out"),
+            ("runtime", "layout changed"),
+        ],
+    )
+    def test_new_catalog_clone_failures(self, tmp_path, monkeypatch, setup, message):
+        import gitlab_ops
+
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        target = tmp_path / "catalog"
+        if setup == "auth":
+            monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: (_ for _ in ()).throw(ValueError("missing auth")))
+        else:
+            monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: "url")
+            error = {
+                "called": subprocess.CalledProcessError(1, "git", stderr="bad clone"),
+                "timeout": subprocess.TimeoutExpired("git", 1),
+                "runtime": RuntimeError("layout changed"),
+            }[setup]
+            monkeypatch.setattr(gitlab_ops, "run_git", lambda *args, **kwargs: (_ for _ in ()).throw(error))
+            monkeypatch.setattr(mod, "_ensure_software_catalog", lambda path: (_ for _ in ()).throw(error))
+        result = mod.ensure_catalog_repo(target)
+        assert result == {"ok": False, "path": str(target), "error": message}
+
+    def test_new_catalog_clone_success(self, tmp_path, monkeypatch):
+        import gitlab_ops
+
+        monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
+        monkeypatch.setenv("COMPONENT_CATALOG_PROJECT", "group/catalog")
+        target = tmp_path / "nested/catalog"
+        calls = []
+        monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda project: "clone-url")
+        monkeypatch.setattr(gitlab_ops, "run_git", lambda command, **kwargs: calls.append(command))
+        monkeypatch.setattr(mod, "_ensure_software_catalog", lambda path: calls.append(["ensure", str(path)]))
+        result = mod.ensure_catalog_repo(target)
+        assert result == {"ok": True, "path": str(target), "error": None}
+        assert calls[0] == ["git", "clone", "clone-url", str(target)]
+
+
+class TestCatalogLoadingAndResolutionEdges:
+    def test_run_query_success_and_invalid_results(self, tmp_path, monkeypatch):
+        result = SimpleNamespace(returncode=0, stdout=json.dumps({"results": [{"name": "one"}]}), stderr="")
+        monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: result)
+        assert mod._run_query(tmp_path / "query.py", "downstream") == [{"name": "one"}]
+
+        monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=2, stdout="", stderr="broken"))
+        with pytest.raises(RuntimeError, match="exit 2"):
+            mod._run_query(tmp_path / "query.py", "downstream")
+
+        bad = SimpleNamespace(returncode=0, stdout=json.dumps({"results": {}}), stderr="")
+        monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: bad)
+        with pytest.raises(RuntimeError, match="expected list"):
+            mod._run_query(tmp_path / "query.py", "downstream")
+
+    def test_load_catalog_merges_downstream_first_and_rejects_missing_script(self, tmp_path, monkeypatch):
+        with pytest.raises(RuntimeError, match="query.py not found"):
+            mod.load_catalog(tmp_path)
+        query = tmp_path / mod._QUERY_SKILL_SUBPATH
+        query.parent.mkdir(parents=True)
+        query.write_text("# query")
+        values = {"downstream": [{"name": "same", "tier": "down"}, {"name": ""}], "midstream": [{"name": "same", "tier": "mid"}, {"name": "other"}]}
+        monkeypatch.setattr(mod, "_run_query", lambda _path, tier: values[tier])
+        assert mod.load_catalog(tmp_path) == [{"name": "same", "tier": "down"}, {"name": "other"}]
+
+    def test_resolution_uses_both_suffixes_and_returns_none(self):
+        index = {"odh-dashboard": "Dashboard"}
+        assert mod._resolve_single("odh-dashboard-rhel9", index) == "Dashboard"
+        assert mod._resolve_single("odh-dashboard-rhel9-v3-5", index) == "Dashboard"
+        assert mod._resolve_single("unknown-v3-5", index) is None
+
+    def test_index_ignores_empty_repository_names(self):
+        catalog = [{"name": "component", "jira_components": ["Area"], "repos": ["", "group/repo"]}]
+        index = mod._build_lookup_index(catalog)
+        assert index["repo"] == "Area"
+
+    def test_adf_walker_handles_text_lists_and_other_nodes(self):
+        assert mod._extract_adf_text([{"type": "text", "text": "one"}, {"type": "unknown"}]) == ["one"]
+        assert mod._extract_adf_text("not-a-node") == []
+
+
+class TestJiraAuditAndCli:
+    @staticmethod
+    def _issue(key, summary, components, labels, description):
+        return SimpleNamespace(
+            key=key,
+            fields=SimpleNamespace(
+                summary=summary,
+                components=[SimpleNamespace(name=c) for c in components] if components is not None else None,
+                labels=labels,
+                description=description,
+            ),
+        )
+
+    def test_audit_reports_updates_and_unmapped_names(self, monkeypatch):
+        import jira_ops
+
+        issues = [
+            self._issue("RHOAIENG-1", "x" * 100, [], ["Exception-rule:odh-dashboard-rhel9"], None),
+            self._issue("RHOAIENG-2", "already", ["Dashboard"], [], None),
+            self._issue("RHOAIENG-3", "unmapped", ["Existing"], ["Exception-rule:unknown-rhel9"], None),
+        ]
+        client = SimpleNamespace(search_issues=lambda *args, **kwargs: issues)
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+        result = mod.audit_jira_components(MOCK_CATALOG, jql="project = TEST")
+        assert result[0]["needs_update"] is True
+        assert result[0]["summary"] == "x" * 80
+        assert result[1]["needs_update"] is False
+        assert result[2]["unmapped_names"] == ["unknown-rhel9"]
+
+    @pytest.mark.parametrize("rest_status, expected", [(204, True), (400, False)])
+    def test_apply_rest(self, monkeypatch, rest_status, expected):
+        import requests
+
+        monkeypatch.delenv("JIRA_EMAIL", raising=False)
+        monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
+        assert mod._apply_jira_components_rest("RHOAIENG-1", ["Dashboard"]) is False
+        monkeypatch.setenv("JIRA_EMAIL", "user@example.com")
+        monkeypatch.setenv("JIRA_API_TOKEN", "token")
+        captured = {}
+        monkeypatch.setattr(requests, "put", lambda url, **kwargs: captured.update(url=url, kwargs=kwargs) or SimpleNamespace(status_code=rest_status))
+        assert mod._apply_jira_components_rest("RHOAIENG-1", ["Dashboard", "Serving"]) is expected
+        assert captured["kwargs"]["auth"] == ("user@example.com", "token")
+
+    def test_audit_fix_records_success_and_failure(self, monkeypatch):
+        import jira_ops
+
+        issue = self._issue("RHOAIENG-1", "summary", [], ["Exception-rule:odh-dashboard-rhel9"], None)
+        monkeypatch.setattr(jira_ops, "get_client", lambda: SimpleNamespace(search_issues=lambda *a, **k: [issue]))
+        outcomes = iter([True, False])
+        monkeypatch.setattr(mod, "_apply_jira_components_rest", lambda *a: next(outcomes))
+        first = mod.audit_jira_components(MOCK_CATALOG, fix=True)
+        assert first[0]["updated"] is True
+        second = mod.audit_jira_components(MOCK_CATALOG, fix=True)
+        assert second[0]["updated"] is False
+        assert second[0]["final_components"] == []
+
+    def test_main_dispatches_all_commands(self, monkeypatch, capsys, tmp_path):
+        monkeypatch.setattr(mod, "ensure_catalog_repo", lambda: {"ok": True, "path": "x", "error": None})
+        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py", "ensure-repo"])
+        assert mod.main() == 0
+        assert '"ok": true' in capsys.readouterr().out
+
+        monkeypatch.setattr(mod, "load_catalog", lambda: MOCK_CATALOG)
+        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py", "resolve", "--components", "odh-dashboard-rhel9,unknown"])
+        assert mod.main() == 1
+        assert "unknown" in capsys.readouterr().out
+
+        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py", "list"])
+        assert mod.main() == 0
+        assert "Dashboard" in capsys.readouterr().out
+
+        monkeypatch.setattr(mod, "audit_jira_components", lambda *args, **kwargs: [{"needs_update": True}])
+        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py", "audit-jira-components"])
+        assert mod.main() == 0
+        assert "need updates" in capsys.readouterr().err
+
+        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py", "audit-jira-components", "--fix"])
+        assert mod.main() == 0
+        assert capsys.readouterr().err == ""
+
+        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py"])
+        assert mod.main() == 1
+        assert "usage:" in capsys.readouterr().out
+
+    def test_module_entry_point(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py"])
+        with pytest.raises(SystemExit, match="1"):
+            runpy.run_path(mod.__file__, run_name="__main__")
+        assert "usage:" in capsys.readouterr().out
