@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 
 from _repo_root import REPO_ROOT
 
@@ -123,6 +124,32 @@ class TestRepoRootResolution:
         result = _run(["scripts/hello.py"], env=env, cwd=str(tmp_path))
         assert result.returncode == 0
         assert "hello-from-ctx" in result.stdout
+
+    def test_context_yaml_resolution_uses_writable_workdir_override(self, tmp_path):
+        work_dir = tmp_path / "writable-conforma"
+        active = work_dir / ".conforma-active"
+        run_dir = work_dir / "run1"
+        run_dir.mkdir(parents=True)
+        active.symlink_to(run_dir)
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "pyproject.toml").write_text("[project]\n")
+        script = repo / "scripts" / "hello.py"
+        script.parent.mkdir(parents=True)
+        script.write_text('print("hello-from-workdir")\n')
+        _write_launcher(repo)
+        (run_dir / "context.yaml").write_text(f"aiops_infra_root: {repo}\n")
+
+        env = {
+            "HOME": str(tmp_path / "read-only-home"),
+            "CONFORMA_WORKDIR": str(work_dir),
+            "AIOPS_INFRA_ROOT": "",
+            "PATH": os.environ.get("PATH", ""),
+        }
+        result = _run(["scripts/hello.py"], env=env, cwd=str(tmp_path))
+        assert result.returncode == 0
+        assert result.stdout.strip() == "hello-from-workdir"
 
     def test_git_fallback(self):
         result = _run(

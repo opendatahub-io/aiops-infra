@@ -4,8 +4,15 @@
 set -euo pipefail
 
 _resolve_root() {
-    local ctx="$HOME/.conforma/.conforma-active/context.yaml"
-    if [ -f "$ctx" ]; then
+    local configured_work_dir="${CONFORMA_WORKDIR:-}"
+    local default_work_dir="$HOME/.conforma"
+    local ctx=""
+    if [ -n "$configured_work_dir" ] && [ -f "$configured_work_dir/.conforma-active/context.yaml" ]; then
+        ctx="$configured_work_dir/.conforma-active/context.yaml"
+    elif [ -f "$default_work_dir/.conforma-active/context.yaml" ]; then
+        ctx="$default_work_dir/.conforma-active/context.yaml"
+    fi
+    if [ -n "$ctx" ]; then
         local root
         root="$(grep '^aiops_infra_root:' "$ctx" | cut -d' ' -f2-)"
         root="${root/#\~/$HOME}"
@@ -40,10 +47,11 @@ Resolves the aiops-infra repo root and executes:
   python3 <repo-root>/<script-path> [args...]
 
 Resolution chain (first match wins):
-  1. ~/.conforma/.conforma-active/context.yaml -> aiops_infra_root
-  2. \$AIOPS_INFRA_ROOT environment variable
-  3. git rev-parse --show-toplevel
-  4. ~/.local/share/aiops-infra (fallback)
+  1. \$CONFORMA_WORKDIR/.conforma-active/context.yaml -> aiops_infra_root
+  2. ~/.conforma/.conforma-active/context.yaml -> aiops_infra_root
+  3. \$AIOPS_INFRA_ROOT environment variable
+  4. git rev-parse --show-toplevel
+  5. ~/.local/share/aiops-infra (fallback)
 
 Current repo root: $root
 
