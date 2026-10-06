@@ -25,6 +25,7 @@ component_catalog_ops (konflux -> jira component mapping).
 from __future__ import annotations
 
 import argparse
+from difflib import SequenceMatcher
 import hashlib
 import json
 import re
@@ -57,6 +58,7 @@ CREATE_ISSUE_TYPE = "Task"
 # name.  Task is 10001 in the RHOAIENG Jira project.
 CREATE_ISSUE_TYPE_ID = "10001"
 TARGET_VERSION_FIELD = "customfield_10855"  # Jira "Target Version" (array), verified live
+CONFORMA_JIRA_SECURITY_LEVEL = conforma_jira_ops.CONFORMA_JIRA_SECURITY_LEVEL
 CREATE_PRIORITY = "Blocker"
 TICKET_LABELS = [conforma_constants.CONFORMA_LABEL, conforma_constants.VIOLATION_LABEL]
 LEGACY_EXCEPTION_LABEL = conforma_constants.LEGACY_EXCEPTION_LABEL
@@ -100,9 +102,9 @@ def is_open(status: str | None) -> bool:
 
 
 def build_ticket_summary(rule: str, konflux_components: list[str]) -> str:
-    """Deterministic ticket summary: 'Conforma violation: <rule> in <konflux components>'."""
+    """Deterministic Jira title with the mandatory Conforma prefix."""
     comps = ", ".join(konflux_components)
-    return f"Conforma violation: {rule} in {comps}"
+    return f"[conforma] Conforma violation: {rule} in {comps}"
 
 
 def _label_part(value: str) -> str:
@@ -115,6 +117,25 @@ def build_violation_label(release: str, component: str, rule: str) -> str:
     """Return the unique label for one release/component/violation tuple."""
     return "conforma-" + "-".join(
         [_label_part(release), _label_part(strip_version_suffix(component)), _label_part(rule)]
+    )
+
+
+def is_managed_conforma_ticket(ticket: dict, violation: dict, release: str) -> bool:
+    """Return whether a Jira ticket satisfies this workflow's ownership contract."""
+    components = violation.get("uncovered_components") or violation.get("all_components") or []
+    expected_labels = set(TICKET_LABELS)
+    expected_labels.update(build_violation_label(release, component, violation["rule"]) for component in components)
+    summary = build_ticket_summary(violation["rule"], components)
+    description = str(ticket.get("description") or "")
+    required_description = (
+        f"Conforma violation: {violation['rule']}",
+        f"Release: {release}",
+        "Konflux components:",
+    )
+    return (
+        ticket.get("summary") == summary
+        and expected_labels.issubset(set(ticket.get("labels") or []))
+        and all(marker in description for marker in required_description)
     )
 
 
@@ -528,11 +549,15 @@ def match_violation_to_tickets(violation: dict, tickets: list[dict], analyzed_re
     jira_comps = violation.get("jira_components") or []
     existing = None
     prior_issues: list[dict] = []
+    related_issues: list[dict] = []
     for ticket in tickets:
         if analyzed_release:
             evidence = classify_ticket_evidence(ticket, violation, analyzed_release)
             ticket["c14_evidence"] = evidence
             if evidence["classification"] != "confirmed_conforma_violation":
+                continue
+            if not is_managed_conforma_ticket(ticket, violation, analyzed_release):
+                related_issues.append(ticket)
                 continue
         if not rule_matches(ticket, violation["rule"]):
             continue
@@ -543,7 +568,10 @@ def match_violation_to_tickets(violation: dict, tickets: list[dict], analyzed_re
                 existing = ticket
         else:
             prior_issues.append(ticket)
-    return {"existing": existing, "prior_issues": prior_issues}
+    result = {"existing": existing, "prior_issues": prior_issues}
+    if related_issues:
+        result["related_issues"] = related_issues
+    return result
 
 
 def group_components_by_jira(konflux_components: list[str], catalog: list[dict]) -> list[dict]:
@@ -583,16 +611,82 @@ def _team_for_component(jira_component: str | None, catalog: list[dict]) -> str 
 
 
 def resolve_target_version(release: str) -> str | None:
-    """Deterministically resolve the Jira TargetVersion value from the analyzed release.
+    """Resolve the analyzed release to one available Jira Target Version value.
 
-    The tenant's TargetVersion is an array field whose allowed values are not exposed
-    by createmeta. We use the normalized analyzed release as the value; if the release
-    is empty/blank we return None (field left unset, reported as 'unmapped' — never guessed).
+    Jira stores display names such as ``3.6 EA2 RELEASE`` while Conforma uses
+    branch names such as ``rhoai-3.6-ea.2``. Query the creation project's live
+    version list, prefer one canonical match, and accept fuzzy matching only
+    when exactly one candidate remains. Never write a branch name that Jira has
+    not advertised as an available value.
     """
     if not release:
         return None
-    normalized = conforma_jira_ops._normalize_version(release)
-    return normalized or None
+    available = jira_ops.get_client().project_versions(CREATE_PROJECT)
+    names = [str(getattr(version, "name", "")).strip() for version in available]
+    names = [name for name in names if name and re.match(r"^\d", name)]
+    if not names:
+        raise RuntimeError(f"Jira project {CREATE_PROJECT} has no numeric Target Version values")
+
+    canonical_release = _canonical_target_version(release)
+    exact = [name for name in names if _canonical_target_version(name) == canonical_release]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        raise RuntimeError(
+            f"Multiple Jira Target Version values exactly match '{release}': {', '.join(sorted(exact))}"
+        )
+
+    version_only = _canonical_target_version(release, include_product=False)
+    product_candidates = [
+        name
+        for name in names
+        if _canonical_target_version(name, include_product=False) == version_only
+        and _target_version_product(name) in (None, _target_version_product(release))
+    ]
+    if len(product_candidates) == 1:
+        return product_candidates[0]
+    if len(product_candidates) > 1:
+        raise RuntimeError(
+            f"Multiple Jira Target Version values match '{release}': {', '.join(sorted(product_candidates))}"
+        )
+
+    scored = sorted(
+        ((SequenceMatcher(None, canonical_release, _canonical_target_version(name)).ratio(), name) for name in names),
+        reverse=True,
+    )
+    if not scored or scored[0][0] < 0.9:
+        raise RuntimeError(
+            f"No Jira Target Version value matches '{release}'. Available values: {', '.join(sorted(names))}"
+        )
+    best_score = scored[0][0]
+    fuzzy = [name for score, name in scored if score >= 0.9 and best_score - score <= 0.02]
+    if len(fuzzy) != 1:
+        raise RuntimeError(
+            f"Multiple Jira Target Version values fuzzy-match '{release}': {', '.join(sorted(fuzzy))}"
+        )
+    return fuzzy[0]
+
+
+def _target_version_product(value: str) -> str | None:
+    """Return a recognized product token from a release branch or Jira name."""
+    text = re.sub(r"[^a-z0-9]+", " ", str(value).lower())
+    for product in ("rhoai", "rhaii", "rhelai"):
+        if re.search(rf"\b{product}\b", text):
+            return product
+    return None
+
+
+def _canonical_target_version(value: str, *, include_product: bool = True) -> str:
+    """Normalize a release branch or Jira display name for comparison."""
+    text = re.sub(r"[^a-z0-9.]+", " ", str(value).lower()).strip()
+    match = re.search(r"(\d+)\s*\.\s*(\d+)(?:[\s.]*(ea|ga)[\s.]*(\d+))?", text)
+    if not match:
+        return text
+    major, minor, stage, iteration = match.groups()
+    stage = stage or "ga"
+    version = f"{major}.{minor} {stage}{iteration or ''}"
+    product = _target_version_product(value)
+    return f"{product} {version}" if include_product and product else version
 
 
 def build_ticket_description(
@@ -653,9 +747,12 @@ def build_create_fields(
         + ([build_violation_label(release, component, rule) for component in konflux_components] if release else []),
         "priority": {"name": CREATE_PRIORITY},
         "description": description,
+        "security": {"name": CONFORMA_JIRA_SECURITY_LEVEL},
+        "assignee": None,
     }
-    if jira_components:
-        fields["components"] = [{"name": c} for c in jira_components]
+    normalized_components = conforma_jira_ops.normalize_conforma_components(CREATE_PROJECT, jira_components)
+    if normalized_components:
+        fields["components"] = [{"name": c} for c in normalized_components]
     if target_version:
         fields[TARGET_VERSION_FIELD] = [{"name": target_version}]
     return fields
@@ -687,8 +784,9 @@ def build_prefill_url(
         "priority": CREATE_PRIORITY,
         "description": description,
     }
-    if jira_components:
-        params["components"] = ",".join(jira_components)
+    normalized_components = conforma_jira_ops.normalize_conforma_components(CREATE_PROJECT, jira_components)
+    if normalized_components:
+        params["components"] = ",".join(normalized_components)
     if target_version:
         params[TARGET_VERSION_FIELD] = target_version
     return f"{_JIRA_BASE}/secure/CreateIssueDetails!init.jspa?{urlencode(params)}"
@@ -725,7 +823,8 @@ def plan_self_heal_labels(tickets: list[dict], confirmed_only: bool = False) -> 
         if CONFORMA_LABEL not in current:
             add.append(CONFORMA_LABEL)
         is_legacy_exception = LEGACY_EXCEPTION_LABEL in current
-        is_violation = (ticket.get("summary", "") or "").startswith("Conforma violation:")
+        summary = ticket.get("summary", "") or ""
+        is_violation = summary.startswith(("Conforma violation:", "[conforma] Conforma violation:"))
         if not is_legacy_exception and is_violation and VIOLATION_LABEL not in current:
             add.append(VIOLATION_LABEL)
         if add:
@@ -995,12 +1094,20 @@ def label_conforma_tickets(apply: bool = False) -> dict:
         "release": release,
     }
     if not apply:
+        proposed_lines = [
+            f"- {item['key']}: add labels {', '.join(f'`{label}`' for label in item['add'])}"
+            for item in actions
+        ]
         output["display"] = (
-            f"Discovered {len(tickets)} Conforma-related Jira tickets. Proposed label updates: {len(plan)}."
+            f"Discovered {len(tickets)} Conforma-related Jira tickets.\n"
+            f"Proposed label updates: {len(plan)}.\n"
+            + ("\n".join(proposed_lines) if proposed_lines else "No Jira tickets will be changed.")
         )
         if plan:
             output["user_question"] = {
-                "question_text": f"Apply the {len(plan)} proposed Conforma Jira label update(s)?",
+                "question_text": (
+                    f"Apply these {len(plan)} Jira label change(s) to the ticket(s) listed above?"
+                ),
                 "question_options": ["Yes, apply labels", "No, skip labelling"],
             }
     report_path = run_dir / "jira_labelling.json"
@@ -1028,7 +1135,7 @@ def create_violation_ticket(
     """Create the conforma-violation ticket (TargetVersion, Blocker). Set-then-verify."""
     fields = build_create_fields(rule, konflux_components, jira_components, target_version, description, release)
     labels = fields["labels"]
-    result = jira_ops.create_issue(
+    result = conforma_jira_ops.create_conforma_issue(
         project=CREATE_PROJECT,
         summary=fields["summary"],
         description=fields["description"],
@@ -1048,13 +1155,15 @@ def create_violation_ticket(
         }
     key = result["key"]
     # set-then-verify
-    verified = jira_ops.get_issue(key, fields=["labels", "priority", "components"])
+    verified = jira_ops.get_issue(key, fields=["labels", "priority", "components", "security"])
     verification_error = verified.get("error")
     verify: dict = {
         "key": key,
         "url": result["url"],
         "labels_ok": set(labels).issubset(set(verified.get("labels") or [])),
         "priority_ok": (verified.get("priority") or "") == CREATE_PRIORITY,
+        "security_ok": (verified.get("security") or "") == CONFORMA_JIRA_SECURITY_LEVEL,
+        "assignee_ok": verified.get("assignee") is None,
         "components": verified.get("components") or [],
     }
     if verification_error:
@@ -1063,10 +1172,12 @@ def create_violation_ticket(
             "verification_error": verification_error,
             "fields": fields,
         }
-    if not verify["labels_ok"] or not verify["priority_ok"]:
+    if not verify["labels_ok"] or not verify["priority_ok"] or not verify["security_ok"] or not verify["assignee_ok"]:
         return {
             "created": verify,
-            "verification_error": "Jira create verification did not confirm labels and priority",
+            "verification_error": (
+                "Jira create verification did not confirm labels, priority, security level, and unassigned state"
+            ),
             "fields": fields,
         }
     return {"created": verify, "fields": fields}
@@ -1224,7 +1335,8 @@ def audit_conforma_index(tickets: list[dict], release: str) -> dict:
         labels = set(ticket.get("labels") or [])
         if CONFORMA_LABEL not in labels:
             missing.append("conforma")
-        is_violation = (ticket.get("summary", "") or "").startswith("Conforma violation:")
+        summary = ticket.get("summary", "") or ""
+        is_violation = summary.startswith(("Conforma violation:", "[conforma] Conforma violation:"))
         if is_violation and VIOLATION_LABEL not in labels and LEGACY_EXCEPTION_LABEL not in labels:
             missing.append("conforma-violation")
         if not (ticket.get("components") or []):
@@ -1277,6 +1389,101 @@ def repair_index(tickets: list[dict], release: str, catalog: list[dict]) -> list
             else:
                 actions.append(f"repaired {key}: {updated['updated']}")
     return actions
+
+
+def repair_conforma_ticket_security(
+    ticket_keys: list[str],
+    apply: bool = False,
+    desired_components: dict[str, list[str]] | None = None,
+) -> dict:
+    """Preview or apply mandatory Conforma Jira security, assignment, and components."""
+    tickets: list[dict] = []
+    failures: list[dict] = []
+    for key in ticket_keys:
+        detail = jira_ops.get_issue(key, fields=["security", "components"])
+        if detail.get("error"):
+            failure = {"key": key, "status": "failed", "error": detail["error"]}
+            failures.append(failure)
+            tickets.append(failure)
+            continue
+        current_components = list(detail.get("components") or [])
+        desired = list((desired_components or {}).get(key) or [])
+        target_components = list(desired)
+        target_components.extend(component for component in current_components if component not in target_components)
+        item = {
+            "key": key,
+            "url": detail.get("url") or f"{_jira_base()}/browse/{key}",
+            "current_assignee": detail.get("assignee"),
+            "current_security": detail.get("security"),
+            "current_components": current_components,
+            "target_assignee": None,
+            "target_security": CONFORMA_JIRA_SECURITY_LEVEL,
+            "target_components": target_components,
+            "status": "planned",
+        }
+        item["components_to_add"] = [
+            component for component in item["target_components"] if component not in item["current_components"]
+        ]
+        if apply:
+            target_components = list(item["current_components"])
+            target_components.extend(item["components_to_add"])
+            updated = jira_ops.update_issue(
+                key,
+                components=target_components,
+                extra_fields={
+                    "assignee": None,
+                    "security": {"name": CONFORMA_JIRA_SECURITY_LEVEL},
+                },
+            )
+            if updated.get("error"):
+                item.update(status="failed", error=updated["error"])
+                failures.append(item)
+                tickets.append(item)
+                continue
+            verified = jira_ops.get_issue(key, fields=["security", "components"])
+            item.update(
+                current_assignee=verified.get("assignee"),
+                current_security=verified.get("security"),
+                current_components=list(verified.get("components") or []),
+                status=(
+                    "updated"
+                    if verified.get("assignee") is None
+                    and verified.get("security") == CONFORMA_JIRA_SECURITY_LEVEL
+                    and all(
+                        component in (verified.get("components") or [])
+                        for component in item["target_components"]
+                    )
+                    else "failed"
+                ),
+            )
+            if item["status"] == "failed":
+                item["error"] = (
+                    "Verification did not confirm unassigned state, Red Hat Employee security, "
+                    "and required components"
+                )
+                failures.append(item)
+        tickets.append(item)
+    status = "preview" if not apply else ("completed" if not failures else "partial_failure")
+    return {"status": status, "apply": apply, "tickets": tickets, "failed": failures}
+
+
+def _print_security_repair_preview(output: dict) -> None:
+    """Print the deterministic ticket-specific security repair preview."""
+    print(f"Security repair targets {len(output.get('tickets') or [])} Jira ticket(s):")
+    for ticket in output.get("tickets") or []:
+        if ticket.get("status") == "failed":
+            print(f"- {ticket.get('key')}: FAILED — {ticket.get('error')}")
+            continue
+        print(f"- {ticket.get('key')}")
+        print(f"  - Assignee: `{ticket.get('current_assignee') or 'Unassigned'}` -> `Unassigned`")
+        print(
+            f"  - Security level: `{ticket.get('current_security') or 'None'}` -> "
+            f"`{CONFORMA_JIRA_SECURITY_LEVEL}`"
+        )
+        print(
+            f"  - Components: `{', '.join(ticket.get('current_components') or []) or 'None'}` -> "
+            f"`{', '.join(ticket.get('target_components') or []) or 'None'}`"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1424,6 +1631,9 @@ def _persist_preview(run_dir: Path, preview: dict) -> None:
         skipped=len(preview.get("skipped") or []),
         created=0,
         failed=0,
+        uncertain=[],
+        attempts={},
+        progress=[],
     )
 
 
@@ -1478,6 +1688,7 @@ def prepare_violation_groups(violation: dict, tickets: list[dict], catalog: list
                 "konflux_components": group["konflux_components"],
                 "existing": _ticket_ref(match["existing"]) if match["existing"] else None,
                 "prior_issues": [_ticket_ref(p) for p in match["prior_issues"]],
+                "related_issues": [_ticket_ref(r) for r in match.get("related_issues") or []],
                 "unique_labels": [
                     build_violation_label(release, component, rule) for component in group["konflux_components"]
                 ],
@@ -1529,12 +1740,12 @@ def _prepare_creation_group(
     group["summary"] = build_ticket_summary(prepared["rule"], group["konflux_components"])
     group["description"] = description
     group["target_version"] = target_version
-    group["jira_components"] = [jc] if jc else []
+    group["jira_components"] = conforma_jira_ops.normalize_conforma_components(CREATE_PROJECT, [jc] if jc else [])
     group["create_url"] = build_prefill_url(
         CREATE_PROJECT_ID,
         prepared["rule"],
         group["konflux_components"],
-        [jc] if jc else [],
+        group["jira_components"],
         target_version,
         description,
         release,
@@ -1548,11 +1759,41 @@ def _prepare_creation_group(
         "summary": group["summary"],
         "description": description,
         "jira_components": list(group["jira_components"]),
+        "related_issues": list(group.get("related_issues") or []),
+        "labels": list(TICKET_LABELS) + list(group["unique_labels"]),
         "target_version": target_version,
         "create_url": group["create_url"],
         "unique_labels": list(group["unique_labels"]),
     }
     return group
+
+
+def _proposal_labels(proposal: dict) -> list[str]:
+    """Return the exact labels that will be applied to a proposed ticket."""
+    labels = proposal.get("labels")
+    if labels is not None:
+        return [str(label) for label in labels]
+    return list(TICKET_LABELS) + [str(label) for label in proposal.get("unique_labels") or []]
+
+
+def _proposal_display_lines(proposal: dict) -> list[str]:
+    """Render one proposed ticket and its complete creation details."""
+    component = proposal.get("jira_component") or "Unmapped"
+    components = ", ".join(proposal.get("jira_components") or []) or component
+    konflux = ", ".join(proposal.get("konflux_components") or []) or "None"
+    labels = ", ".join(f"`{label}`" for label in _proposal_labels(proposal)) or "None"
+    lines = [
+        f"- {proposal.get('summary', 'Jira ticket')}",
+        f"  - Jira components: {components}",
+        f"  - Konflux components: {konflux}",
+        f"  - Labels: {labels}",
+    ]
+    if proposal.get("create_url"):
+        lines.append(f"  - Create URL: {proposal['create_url']}")
+    related = proposal.get("related_issues") or []
+    if related:
+        lines.append("  - Related existing Jira tickets: " + ", ".join(item.get("key", "?") for item in related))
+    return lines
 
 
 def _build_preview() -> dict:
@@ -1635,13 +1876,9 @@ def _build_preview() -> dict:
         "progress": [],
     }
     if proposed:
-        listing = "\n".join(
-            f"- {item['summary']} ({item.get('jira_component') or 'Unmapped'}; "
-            f"{', '.join(item['konflux_components'])}) {item.get('create_url', '')}".rstrip()
-            for item in proposed
-        )
+        listing = "\n".join(line for item in proposed for line in _proposal_display_lines(item))
         sync_output["user_question"] = {
-            "question_text": f"Create these {len(proposed)} Jira ticket(s)?\n{listing}",
+            "question_text": f"Create these {len(proposed)} Jira ticket(s) with the labels shown below?\n{listing}",
             "question_options": ["Yes, create Jira tickets", "No, do not create Jira tickets"],
         }
     sync_output["preview_fingerprint"] = _preview_fingerprint(sync_output)
@@ -1726,6 +1963,20 @@ def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
                     "attempts": result.get("attempts", 0),
                 }
             )
+            related_links = []
+            for related in item.get("related_issues") or []:
+                related_key = related.get("key")
+                if not related_key:
+                    continue
+                link_result = jira_ops.link_issues(created["key"], related_key, link_type="Relates")
+                related_links.append(
+                    {
+                        "key": related_key,
+                        "status": "linked" if "error" not in link_result else "failed",
+                        **({"error": link_result["error"]} if "error" in link_result else {}),
+                    }
+                )
+            created["related_links"] = related_links
             output["created"].append(created)
             progress = {
                 "group_id": group_id,
@@ -1855,7 +2106,8 @@ def compact_summary(sync_output: dict) -> str:
         f"- Uncertain: {len(uncertain)}",
     ]
     if sync_output.get("status") == DRY_RUN_STATUS:
-        lines.extend(f"- Would create: {item.get('summary', 'Jira ticket')}" for item in proposed)
+        lines.append("- Proposed Jira tickets and labels:")
+        lines.extend(line for item in proposed for line in _proposal_display_lines(item))
     return "\n".join(lines)
 
 
@@ -1918,6 +2170,38 @@ def cmd_repair() -> int:
     for a in actions:
         print(f"  {a}")
     return 0
+
+
+def cmd_repair_security(keys_csv: str, apply: bool) -> int:
+    """Preview or apply mandatory security and unassigned state for listed tickets."""
+    keys = [key.strip() for key in keys_csv.split(",") if key.strip()]
+    run_dir, _context = _load_context()
+    sync_path = run_dir / "jira_sync.json"
+    if not sync_path.is_file():
+        raise RuntimeError(f"No Jira sync result found at {sync_path}; run the Conforma Jira workflow first")
+    sync_output = json.loads(sync_path.read_text())
+    by_group = {
+        item.get("group_id"): item
+        for item in sync_output.get("proposed_creations") or []
+        if item.get("group_id")
+    }
+    desired_components = {}
+    for created in sync_output.get("created") or []:
+        key = created.get("key")
+        proposal = by_group.get(created.get("group_id"))
+        if key and proposal:
+            desired_components[key] = conforma_jira_ops.normalize_conforma_components(
+                CREATE_PROJECT, proposal.get("jira_components") or []
+            )
+    missing = [key for key in keys if key not in desired_components]
+    if missing:
+        raise RuntimeError("Requested repair keys are not all present in this run's created Jira results: " + ", ".join(missing))
+    output = repair_conforma_ticket_security(keys, apply=apply, desired_components=desired_components)
+    print(json.dumps(output, indent=2))
+    _print_security_repair_preview(output)
+    if not apply:
+        print("Apply these exact security and assignment changes? Options: Yes, apply changes, No, skip changes")
+    return 0 if not output.get("failed") else 1
 
 
 def cmd_prefill_url(rule: str, components_csv: str, project_id: str) -> int:
@@ -1985,6 +2269,13 @@ def main() -> int:
     sub.add_parser("audit", help="Audit the conforma index")
     sub.add_parser("repair", help="Audit + repair")
 
+    security_repair_p = sub.add_parser(
+        "repair-conforma-ticket-security",
+        help="Preview or apply Red Hat Employee security and an unassigned state to listed Conforma tickets",
+    )
+    security_repair_p.add_argument("--keys", required=True, help="Comma-separated Jira ticket keys")
+    security_repair_p.add_argument("--apply", action="store_true", help="Apply the confirmed repair")
+
     prefill_p = sub.add_parser("prefill-url", help="Pre-filled create URL")
     prefill_p.add_argument("--rule", required=True)
     prefill_p.add_argument("--components", required=True, help="Comma-separated Konflux component names")
@@ -2010,6 +2301,8 @@ def main() -> int:
             return cmd_audit()
         elif args.command == "repair":
             return cmd_repair()
+        elif args.command == "repair-conforma-ticket-security":
+            return cmd_repair_security(args.keys, args.apply)
         elif args.command == "prefill-url":
             return cmd_prefill_url(args.rule, args.components, args.project_id)
     except jira_ops.JiraSearchError as exc:

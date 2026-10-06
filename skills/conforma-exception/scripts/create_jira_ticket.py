@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 import jira_ops
+import conforma_jira_ops
 from add_jira_watchers import add_watchers_to_tickets as _add_jira_watchers
 
 from jira_description_builders import build_provenance_footer  # noqa: F401 — backward compat re-export
@@ -553,12 +554,15 @@ def _set_jira_components(ticket_key: str, jira_components: list[str]) -> dict:
 
     Returns {ok: bool, action: str, ...}.
     """
-    payload = {"fields": {"components": [{"name": c} for c in jira_components]}}
+    normalized = conforma_jira_ops.normalize_conforma_components(
+        "RHOAIENG", jira_components
+    )
+    payload = {"fields": {"components": [{"name": c} for c in normalized]}}
     put_result = _jira_rest_put(f"issue/{ticket_key}", payload)
     return {
         "action": "set_jira_components",
         "ticket_key": ticket_key,
-        "components": jira_components,
+        "components": normalized,
         "ok": put_result["ok"],
         "error": put_result.get("error", ""),
     }
@@ -617,6 +621,15 @@ def create_ticket(
         return {
             "status": "failed",
             "error": f"Invalid project: {project}. Must be one of {VALID_PROJECTS}",
+            "project": project,
+            "ticket_key": None,
+            "ticket_url": None,
+        }
+
+    if assignee:
+        return {
+            "status": "failed",
+            "error": "Conforma exception Jira tickets must remain unassigned for Engineering triage",
             "project": project,
             "ticket_key": None,
             "ticket_url": None,
@@ -792,7 +805,7 @@ def create_ticket(
 
     issue_type = issue_json.get("type", "Task")
     priority_name = issue_json.get("priority")
-    create_result = jira_ops.create_issue(
+    create_result = conforma_jira_ops.create_conforma_issue(
         project=project,
         summary=summary,
         description=description_adf,

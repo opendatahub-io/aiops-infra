@@ -94,7 +94,7 @@ def get_issue(issue_key: str, fields: list[str] | None = None) -> dict:
         fields: Optional list of fields to return. Supported values:
             key, summary, status, issue_type, assignee (always included),
             description, labels, created, creator, reporter, components,
-            fix_versions, priority, resolution, url.
+            fix_versions, priority, resolution, security, url.
             If None, returns the base set (key/summary/status/issue_type/assignee).
     """
     extra = set(fields or [])
@@ -132,6 +132,9 @@ def get_issue(issue_key: str, fields: list[str] | None = None) -> dict:
                 result["priority"] = issue.fields.priority.name if issue.fields.priority else None
             if "resolution" in extra:
                 result["resolution"] = issue.fields.resolution.name if issue.fields.resolution else None
+            if "security" in extra:
+                security = getattr(issue.fields, "security", None)
+                result["security"] = getattr(security, "name", None) if security else None
             if "url" in extra:
                 result["url"] = _issue_url(client, issue.key)
         return result

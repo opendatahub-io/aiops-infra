@@ -147,6 +147,8 @@ class TestGetIssue:
         resolution = MagicMock()
         resolution.name = "Duplicate"
         issue.fields.resolution = resolution
+        issue.fields.security = MagicMock()
+        issue.fields.security.name = "Red Hat Employee"
         client.issue.return_value = issue
 
         with patch.object(jira_ops, "get_client", return_value=client):
@@ -162,6 +164,7 @@ class TestGetIssue:
                     "fix_versions",
                     "priority",
                     "resolution",
+                    "security",
                     "url",
                 ],
             )
@@ -176,6 +179,7 @@ class TestGetIssue:
         assert result["fix_versions"] == ["RHOAI 3.4"]
         assert result["priority"] == "Critical"
         assert result["resolution"] == "Duplicate"
+        assert result["security"] == "Red Hat Employee"
         assert result["url"] == "https://redhat.atlassian.net/browse/ABC-1"
 
     def test_extra_fields_with_nulls(self):
@@ -193,12 +197,22 @@ class TestGetIssue:
         issue.fields.fixVersions = []
         issue.fields.priority = None
         issue.fields.resolution = None
+        issue.fields.security = None
         client.issue.return_value = issue
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.get_issue(
                 "ABC-2",
-                fields=["description", "creator", "reporter", "components", "fix_versions", "priority", "resolution"],
+                fields=[
+                    "description",
+                    "creator",
+                    "reporter",
+                    "components",
+                    "fix_versions",
+                    "priority",
+                    "resolution",
+                    "security",
+                ],
             )
 
         assert result["description"] is None
@@ -208,6 +222,7 @@ class TestGetIssue:
         assert result["fix_versions"] == []
         assert result["priority"] is None
         assert result["resolution"] is None
+        assert result["security"] is None
 
     def test_error(self):
         client = _mock_client()

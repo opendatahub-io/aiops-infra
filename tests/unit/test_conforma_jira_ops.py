@@ -11,6 +11,48 @@ import conforma_jira_ops as mod
 import conforma_constants
 
 
+def test_create_conforma_issue_adds_security_and_unassigned_defaults(monkeypatch):
+    calls = {}
+    monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kwargs: calls.update(kwargs) or {"key": "R-1"})
+
+    result = mod.create_conforma_issue("RHOAIENG", "Conforma ticket", extra_fields={"customfield_x": "v"})
+
+    assert result == {"key": "R-1"}
+    assert calls["extra_fields"] == {
+        "security": {"name": "Red Hat Employee"},
+        "assignee": None,
+        "customfield_x": "v",
+    }
+
+
+def test_create_conforma_issue_enforces_security_and_unassigned_hard_rules(monkeypatch):
+    calls = {}
+    monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kwargs: calls.update(kwargs) or {"key": "R-1"})
+
+    mod.create_conforma_issue(
+        "RHOAIENG",
+        "Conforma ticket",
+        extra_fields={"security": {"name": "Public"}, "assignee": "someone"},
+    )
+
+    assert calls["extra_fields"]["security"] == {"name": "Red Hat Employee"}
+    assert calls["extra_fields"]["assignee"] is None
+
+
+@pytest.mark.parametrize(
+    ("project", "components", "expected"),
+    [
+        ("RHOAIENG", ["AI Serving"], ["DevOps", "AI Serving"]),
+        ("RHAII", [], ["DevOps"]),
+        ("RHAIENG", ["DevOps", "AI Serving"], ["DevOps", "AI Serving"]),
+        ("PSX", ["AI Serving"], ["AI Serving"]),
+        ("OCPEXCEPT", [], []),
+    ],
+)
+def test_normalize_conforma_components_is_project_scoped(project, components, expected):
+    assert mod.normalize_conforma_components(project, components) == expected
+
+
 def test_shared_jira_status_classifier_is_used_for_unknown_and_terminal_statuses():
     assert conforma_constants.is_open_jira_status("In Progress") is True
     assert conforma_constants.is_open_jira_status("Closed") is False

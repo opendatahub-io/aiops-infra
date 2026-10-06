@@ -8,6 +8,11 @@ import re
 
 import conforma_constants
 import conforma_release_component_ops
+import jira_ops
+
+CONFORMA_JIRA_SECURITY_LEVEL = "Red Hat Employee"
+CONFORMA_DEVOPS_PROJECTS = frozenset({"RHOAIENG", "RHAII", "RHAIENG"})
+CONFORMA_DEVOPS_COMPONENT = "DevOps"
 
 # Terminal/closed status names (case-insensitive). Anything else counts as open.
 # Mirrors conforma_jira_ticket_ops.CLOSED_STATUS_NAMES (kept local because this
@@ -24,6 +29,49 @@ _RULE_FAMILY_KEYWORDS: dict[str, list[str]] = {
     "rpm_signature": ["signing key", "rpm signature", "unsigned", "allowed keys"],
     "test.no_failed_tests": ["failed test", "test failure"],
 }
+
+
+def create_conforma_issue(
+    project: str,
+    summary: str,
+    description: str | dict | None = None,
+    issue_type: str = "Task",
+    components: list[str] | None = None,
+    labels: list[str] | None = None,
+    priority: str | None = None,
+    extra_fields: dict | None = None,
+) -> dict:
+    """Create a Conforma Jira issue with mandatory security and no assignee.
+
+    Conforma tickets remain unassigned for Engineering triage.  Callers that
+    intentionally assign a ticket later must do so as a separate explicit
+    operation.
+    """
+    conforma_fields = dict(extra_fields or {})
+    conforma_fields["security"] = {"name": CONFORMA_JIRA_SECURITY_LEVEL}
+    conforma_fields["assignee"] = None
+    normalized_components = normalize_conforma_components(project, components)
+    return jira_ops.create_issue(
+        project=project,
+        summary=summary,
+        description=description,
+        issue_type=issue_type,
+        components=normalized_components,
+        labels=labels,
+        priority=priority,
+        extra_fields=conforma_fields,
+    )
+
+
+def normalize_conforma_components(project: str, components: list[str] | None) -> list[str]:
+    """Return deterministic creation components for a Conforma Jira project."""
+    result: list[str] = []
+    if project in CONFORMA_DEVOPS_PROJECTS:
+        result.append(CONFORMA_DEVOPS_COMPONENT)
+    for component in components or []:
+        if component and component not in result:
+            result.append(component)
+    return result
 
 
 def _extract_ticket_key(url: str) -> str | None:

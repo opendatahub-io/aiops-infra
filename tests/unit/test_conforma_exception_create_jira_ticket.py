@@ -657,6 +657,11 @@ class TestJiraHelpers:
 
 
 class TestTicketWorkflows:
+    def test_create_ticket_rejects_assignee_for_engineering_triage(self):
+        result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG", assignee="Alice"))
+        assert result["status"] == "failed"
+        assert "must remain unassigned" in result["error"]
+
     def test_create_ticket_builds_all_rhoaieng_purposes(self):
         builders = {
             "_build_rhoaieng_violation_report_description": {"version": 1},
@@ -762,7 +767,6 @@ class TestTicketWorkflows:
             result = cjt.create_ticket(
                 **_ticket_kwargs(
                     "RHOAIENG",
-                    assignee="Alice",
                     watcher_names=["Alice", "Alice"],
                     jira_components=["Comp"],
                 )
@@ -831,7 +835,7 @@ class TestTicketWorkflows:
             patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [{"ok": True}]}),
         ):
             result = cjt.create_ticket(
-                **_ticket_kwargs("PSX", assignee="Alice", watcher_names=["Alice"], jira_components=["Comp"])
+                **_ticket_kwargs("PSX", watcher_names=["Alice"], jira_components=["Comp"])
             )
         assert result["status"] == "created"
         with (
