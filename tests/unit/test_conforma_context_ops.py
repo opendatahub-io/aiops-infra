@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -70,6 +71,31 @@ class TestDiscoverWorkDir:
         assert not work.exists()
         ctx.discover_work_dir()
         assert work.is_dir()
+
+    def test_verifies_directory_supports_runtime_writes(self, tmp_path, monkeypatch):
+        work = tmp_path / "verified-workdir"
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work))
+
+        ctx.discover_work_dir()
+
+        assert work.is_dir()
+        assert not list(work.iterdir())
+
+    def test_reports_unwritable_directory_with_original_errno(self, tmp_path, monkeypatch):
+        work = tmp_path / "unwritable-workdir"
+        work.mkdir()
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work))
+
+        def fail_write(*_args, **_kwargs):
+            raise OSError(errno.EROFS, "Read-only file system")
+
+        monkeypatch.setattr(ctx.tempfile, "TemporaryFile", fail_write)
+
+        with pytest.raises(OSError, match="Conforma work directory is not writable") as raised:
+            ctx.discover_work_dir()
+
+        assert raised.value.errno == errno.EROFS
+        assert str(work) in str(raised.value)
 
 
 # ---------------------------------------------------------------------------

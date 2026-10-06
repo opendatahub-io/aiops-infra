@@ -108,7 +108,22 @@ def discover_work_dir() -> Path:
     else:
         work = DEFAULT_WORK_DIR
     work.mkdir(parents=True, exist_ok=True)
+    _verify_work_dir_writable(work)
     return work
+
+
+def _verify_work_dir_writable(work: Path) -> None:
+    """Verify that *work* supports the writes required by a Conforma run."""
+    try:
+        with tempfile.TemporaryFile(dir=work, prefix=".conforma-write-test-") as probe:
+            probe.write(b"conforma")
+            probe.flush()
+    except OSError as error:
+        raise OSError(
+            error.errno,
+            f"Conforma work directory is not writable: {work}: {error.strerror}",
+            str(work),
+        ) from error
 
 
 def discover_run_dir(explicit: Path | str | None = None) -> Path:
@@ -403,7 +418,7 @@ def main() -> int:
     sub_create = sub.add_parser("create", help="Create a new run context")
     sub_create.add_argument("--initial", default=None, help="JSON string with initial values")
 
-    sub_show = sub.add_parser("show", help="Show the full context")
+    sub.add_parser("show", help="Show the full context")
 
     sub_get = sub.add_parser("get", help="Get a dotted key from the context")
     sub_get.add_argument("key", help="Dotted key (e.g. application.release)")
