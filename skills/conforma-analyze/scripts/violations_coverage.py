@@ -1072,7 +1072,9 @@ def check_violations_coverage(
             "covered_count": len(covered),
             "uncovered_count": len(uncovered),
             "ec_divergences": rule_divergences,
-            "resolved_components": [d["component"] for d in rule_divergences if d.get("resolution") == "policy_changed"],
+            "resolved_components": [
+                d["component"] for d in rule_divergences if d.get("resolution") == "policy_changed"
+            ],
             "display_components": display_components,
             "exception_expiry": exception_expiry,
             "exception_details_by_component": exception_details,
@@ -1093,6 +1095,13 @@ def check_violations_coverage(
             "descriptions": info.get("descriptions", []),
             "solution": info.get("solution", ""),
             "messages": info.get("messages", []),
+            "semantic_details": sorted(
+                {
+                    semantic_violation.get("detail", "")
+                    for semantic_violation in info.get("semantic_violations", [])
+                    if semantic_violation.get("detail", "")
+                }
+            ),
         }
         if require_slack:
             entry["open_slack_threads"] = slack_threads

@@ -10,6 +10,7 @@ from urllib.parse import quote
 from datetime import datetime, timezone
 from pathlib import Path
 import conforma_counting  # noqa: E402
+from conforma_violation_presentation import format_violation_source_details, format_violation_title  # noqa: E402
 import release_dates  # noqa: E402
 from parse_violations import build_semantic_detail_lookup  # noqa: E402
 import analyze_csv_report as analysis  # noqa: E402
@@ -1973,11 +1974,11 @@ def render_resolution_guide(
                     if d not in seen:
                         seen.add(d)
                         unique_details.append(d)
-        detail_suffix = f" ({', '.join(unique_details)})" if unique_details else ""
+        violation_title = format_violation_title(rule, unique_details)
 
         anchor = _violation_anchor(rule)
         lines.append(
-            f"### {i}. `{rule}`{detail_suffix} — {total_components} components "
+            f"### {i}. `{violation_title}` — {total_components} components "
             f"({covered_count}/{total_components} have exceptions) "
             f'<a id="{anchor}"></a>'
         )
@@ -2024,28 +2025,15 @@ def render_resolution_guide(
 
 def render_csv_source_fields(lines: list[str], violation: dict) -> None:
     """Render description, message, and solution fields from the source CSV report."""
-    descriptions = violation.get("descriptions", [])
-    solution = violation.get("solution", "")
-    messages = violation.get("messages", [])
-
-    if not descriptions and not solution and not messages:
+    detail_block = format_violation_source_details(
+        descriptions=violation.get("descriptions", []),
+        messages=violation.get("messages", []),
+        solution=violation.get("solution", ""),
+    )
+    if not detail_block:
         return
-
-    if descriptions:
-        lines.append("**Description** (from source report):")
-        for desc in descriptions:
-            lines.append(f"- {desc}")
-        lines.append("")
-
-    if messages:
-        lines.append("**Message** (from source report):")
-        for msg in messages:
-            lines.append(f"- {msg}")
-        lines.append("")
-
-    if solution:
-        lines.append(f"**Solution** (from source report): {solution}")
-        lines.append("")
+    lines.extend(detail_block.splitlines())
+    lines.append("")
 
 
 def render_divergence_warning(lines: list[str], violation: dict) -> None:

@@ -200,12 +200,43 @@ class TestKonfluxCheck:
                 {"KONFLUX_TENANT": "tenant", "GITLAB_HOST": "gitlab.example.com"},
                 clear=True,
             ),
-            patch("konflux_tenant_env_discovery.discover", side_effect=RuntimeError("service unavailable")),
+            patch(
+                "konflux_tenant_env_discovery.discover",
+                side_effect=RuntimeError(
+                    "GitLab API error: HTTPSConnectionPool(host='gitlab.example.com'): "
+                    "Max retries exceeded: Failed to resolve host"
+                ),
+            ),
         ):
             result = prereqs._check_konflux()
         assert result["ok"] is False
         assert "Auto-discovery failed" in result["error"]
+        assert prereqs.KONFLUX_GITLAB_DEPENDENCY_NOTE in result["error"]
         assert "Retry discovery" in result["fix"]
+
+    @patch("gitlab_ops.discover_token", return_value="token")
+    def test_discovery_failure_without_gitlab_connectivity_note(self, _mock_token):
+        with (
+            patch.dict(
+                os.environ,
+                {"KONFLUX_TENANT": "tenant", "GITLAB_HOST": "gitlab.example.com"},
+                clear=True,
+            ),
+            patch("konflux_tenant_env_discovery.discover", side_effect=RuntimeError("tenant configuration missing")),
+        ):
+            result = prereqs._check_konflux()
+        assert result["ok"] is False
+        assert prereqs.KONFLUX_GITLAB_DEPENDENCY_NOTE not in result["error"]
+
+    def test_gitlab_dependency_note_is_rendered(self):
+        result = _make_check(
+            False,
+            "konflux",
+            error=prereqs.KONFLUX_GITLAB_DEPENDENCY_NOTE,
+            fix="Retry discovery",
+        )
+        output = prereqs._format_markdown([result])
+        assert prereqs.KONFLUX_GITLAB_DEPENDENCY_NOTE in output
 
     @patch("gitlab_ops.discover_token", return_value="token")
     @patch("konflux_tenant_env_discovery.discover")
@@ -534,10 +565,10 @@ class TestKonfluxConnectivity:
     """_check_konflux must probe DNS + HTTPS against the cluster API host."""
 
     BASE_ENV = {
-            "KONFLUX_TENANT": "my-tenant",
-            "KONFLUX_CLUSTER_DOMAIN": "test-cluster-01.abc.xyz",
-            "KONFLUX_INTERNAL_API": "https://api.test-cluster-01.abc.xyz.openshiftapps.com:6443",
-            "KONFLUX_EXTERNAL_API": "https://external-cluster.example.com:6443",
+        "KONFLUX_TENANT": "my-tenant",
+        "KONFLUX_CLUSTER_DOMAIN": "test-cluster-01.abc.xyz",
+        "KONFLUX_INTERNAL_API": "https://api.test-cluster-01.abc.xyz.openshiftapps.com:6443",
+        "KONFLUX_EXTERNAL_API": "https://external-cluster.example.com:6443",
     }
 
     @patch.dict("os.environ", BASE_ENV, clear=False)
@@ -622,9 +653,30 @@ class TestKonfluxConnectivity:
         mock_oc.side_effect = side_effect
         result = prereqs._check_konflux()
         assert result["ok"] is False
+        assert (
+            result["error"]
+            == "Konflux cluster is reachable, but authentication failed: error: You must be logged in to the server (Unauthorized)"
+        )
+        assert "not reachable" not in result["error"]
         assert "reachable but not authenticated" in result["fix"]
         assert "oc login" in result["fix"]
         assert "VPN" not in result["fix"]
+
+    @patch.dict("os.environ", BASE_ENV, clear=False)
+    @patch.object(prereqs, "_probe_konflux_cluster", return_value=(True, True, None))
+    @patch.object(konflux_environment, "_check_konflux_connectivity")
+    def test_network_ok_but_authenticated_check_times_out(self, mock_oc, _mock_probe):
+        def side_effect(result, **kwargs):
+            result.konflux_reachable = False
+            result.error_details["konflux"] = "Timed out connecting to Konflux cluster at https://api.example:6443."
+
+        mock_oc.side_effect = side_effect
+        result = prereqs._check_konflux()
+        assert result["ok"] is False
+        assert result["error"] == "Timed out connecting to Konflux cluster at https://api.example:6443."
+        assert "authentication failed" not in result["error"]
+        assert "authenticated Konflux check failed" in result["fix"]
+        assert "oc login" not in result["fix"]
 
     @patch.dict("os.environ", BASE_ENV, clear=False)
     @patch.object(prereqs, "_probe_konflux_cluster", return_value=(True, True, None))
@@ -965,14 +1017,15 @@ class TestPrerequisitesContextPersistence:
 class TestRunAllChecksAndTextOutput:
     def test_run_all_checks_converts_exceptions_to_results(self):
         checks = [lambda: {"ok": True, "name": "ok"}, lambda: (_ for _ in ()).throw(RuntimeError("boom"))]
-        with patch.object(prereqs, "_check_python_deps", checks[0]), patch.object(
-            prereqs, "_check_dotenv", checks[1]
-        ), patch.object(prereqs, "_check_gitlab_auth", lambda: {"ok": True}), patch.object(
-            prereqs, "_check_konflux", lambda: {"ok": True}
-        ), patch.object(prereqs, "_check_github_auth", lambda: {"ok": True}), patch.object(
-            prereqs, "_check_quay_auth", lambda: {"ok": True}
-        ), patch.object(prereqs, "_check_jira_auth", lambda: {"ok": True}), patch.object(
-            prereqs, "_check_slack_auth", lambda: {"ok": True}
+        with (
+            patch.object(prereqs, "_check_python_deps", checks[0]),
+            patch.object(prereqs, "_check_dotenv", checks[1]),
+            patch.object(prereqs, "_check_gitlab_auth", lambda: {"ok": True}),
+            patch.object(prereqs, "_check_konflux", lambda: {"ok": True}),
+            patch.object(prereqs, "_check_github_auth", lambda: {"ok": True}),
+            patch.object(prereqs, "_check_quay_auth", lambda: {"ok": True}),
+            patch.object(prereqs, "_check_jira_auth", lambda: {"ok": True}),
+            patch.object(prereqs, "_check_slack_auth", lambda: {"ok": True}),
         ):
             results = prereqs.run_all_checks()
         assert results[0] == {"ok": True, "name": "ok"}
@@ -1040,8 +1093,9 @@ class TestRunAllChecksAndTextOutput:
 class TestMainJsonOutput:
     def test_json_mode_includes_slack_question(self, capsys):
         results = [_make_check(True, "github"), _make_check(False, "slack", optional=True, error="missing")]
-        with patch.object(prereqs, "run_all_checks", return_value=results), patch(
-            "sys.argv", ["verify_conforma_prerequisites.py", "--json"]
+        with (
+            patch.object(prereqs, "run_all_checks", return_value=results),
+            patch("sys.argv", ["verify_conforma_prerequisites.py", "--json"]),
         ):
             assert prereqs.main() == 0
         output = json.loads(capsys.readouterr().out)
@@ -1050,16 +1104,18 @@ class TestMainJsonOutput:
 
     def test_markdown_format_returns_required_failure(self, capsys):
         results = [_make_check(False, "github")]
-        with patch.object(prereqs, "run_all_checks", return_value=results), patch(
-            "sys.argv", ["verify_conforma_prerequisites.py", "--format", "markdown"]
+        with (
+            patch.object(prereqs, "run_all_checks", return_value=results),
+            patch("sys.argv", ["verify_conforma_prerequisites.py", "--format", "markdown"]),
         ):
             assert prereqs.main() == 1
         assert "failed" in capsys.readouterr().out
 
     def test_json_flag_overrides_text_format(self, capsys):
         results = [_make_check(True, "github")]
-        with patch.object(prereqs, "run_all_checks", return_value=results), patch(
-            "sys.argv", ["verify_conforma_prerequisites.py", "--format", "text", "--json"]
+        with (
+            patch.object(prereqs, "run_all_checks", return_value=results),
+            patch("sys.argv", ["verify_conforma_prerequisites.py", "--format", "text", "--json"]),
         ):
             assert prereqs.main() == 0
         assert json.loads(capsys.readouterr().out)["passed"] is True

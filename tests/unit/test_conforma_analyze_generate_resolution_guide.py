@@ -797,7 +797,7 @@ class TestMetadataTotalViolations:
         # The row is still present so the structure matches the Step 2
         # confirmation table; its value carries a placeholder note.
         placeholder_row = (
-            "| **Total violations (deduplicated per image)** | set after the violations are analyzed (step 6) |"
+            "| **Total violations (deduplicated per image)** | <set after the violations are analyzed (step 6)> |"
         )
         assert placeholder_row in header
         assert header.count("| **Total violations (deduplicated per image)** |") == 1
@@ -821,7 +821,7 @@ class TestMetadataSourceCsvRows:
         )
         # The row is still present so the structure matches the Step 2
         # confirmation table; its value carries a placeholder note.
-        assert "| **Source CSV rows (raw, per-image)** | set after the source CSV is fetched (step 4) |" in header
+        assert "| **Source CSV rows (raw, per-image)** | <set after the source CSV is fetched (step 4)> |" in header
 
     def test_source_csv_rows_precedes_deduplicated_total(self):
         header = render_metadata_header(
@@ -887,12 +887,12 @@ class TestMetadataHeaderConfirmationDisplay:
         "\n"
         "| Field | Value |\n"
         "|-------|-------|\n"
-        "| **Generated** | set when the resolution guide is generated (step 9) |\n"
+        "| **Generated** | <set when the resolution guide is generated (step 9)> |\n"
         "| **User requested** | rhoai-3.5-ea.2 |\n"
         "| **Source CSV** | [conforma-violations-report.csv](https://example.com/report.csv) |\n"
-        "| **Source CSV generated** | set after the source CSV is fetched (step 4) |\n"
-        "| **Source CSV rows (raw, per-image)** | set after the source CSV is fetched (step 4) |\n"
-        "| **Total violations (deduplicated per image)** | set after the violations are analyzed (step 6) |\n"
+        "| **Source CSV generated** | <set after the source CSV is fetched (step 4)> |\n"
+        "| **Source CSV rows (raw, per-image)** | <set after the source CSV is fetched (step 4)> |\n"
+        "| **Total violations (deduplicated per image)** | <set after the violations are analyzed (step 6)> |\n"
         "| **Konflux Application** | rhoai |\n"
         "\n"
         "*Source: GitLab tree (konflux-release-data, main branch)*"
@@ -938,9 +938,9 @@ class TestMetadataHeaderConfirmationDisplay:
         )
         # The pending-row notes must not survive in the final header: every
         # placeholder row that had a real value is replaced in place.
-        assert "set when the resolution guide is generated" not in header
-        assert "set after the source CSV is fetched" not in header
-        assert "set after the violations are analyzed" not in header
+        assert "<set when the resolution guide is generated" not in header
+        assert "<set after the source CSV is fetched" not in header
+        assert "<set after the violations are analyzed" not in header
         assert "| **Source CSV rows (raw, per-image)** | 1,055 |" in header
         assert "| **Total violations (deduplicated per image)** | 162 |" in header
 
@@ -3133,7 +3133,11 @@ class TestContextIntegration:
 
     def test_placeholder_confirmation_requires_fetch_metadata(self, tmp_path, monkeypatch, sample_catalog, capsys):
         run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
-        conforma_context_ops.put(run_dir, "resolve.confirmation_display", "| **Source CSV** | resolved after fetch |")
+        conforma_context_ops.put(
+            run_dir,
+            "resolve.confirmation_display",
+            "| **Source CSV** | <will be resolved after fetching the CSV file in the next steps> |",
+        )
         monkeypatch.setattr(
             "sys.argv",
             ["generate_resolution_guide.py", "--catalog", str(sample_catalog)],
@@ -3146,7 +3150,11 @@ class TestContextIntegration:
         self, tmp_path, monkeypatch, sample_catalog, capsys
     ):
         run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
-        conforma_context_ops.put(run_dir, "resolve.confirmation_display", "| **Source CSV** | resolved after fetch |")
+        conforma_context_ops.put(
+            run_dir,
+            "resolve.confirmation_display",
+            "| **Source CSV** | <will be resolved after fetching the CSV file in the next steps> |",
+        )
         metadata_file = run_dir / "fetch-metadata.json"
         metadata_file.write_text("not-json")
         monkeypatch.setattr(
@@ -3163,7 +3171,11 @@ class TestContextIntegration:
         self, tmp_path, monkeypatch, sample_catalog
     ):
         run_dir = self._setup_run_with_artifacts(tmp_path, monkeypatch, sample_catalog)
-        conforma_context_ops.put(run_dir, "resolve.confirmation_display", "| **Source CSV** | resolved after fetch |")
+        conforma_context_ops.put(
+            run_dir,
+            "resolve.confirmation_display",
+            "| **Source CSV** | <will be resolved after fetching the CSV file in the next steps> |",
+        )
         (run_dir / "fetch-metadata.json").write_text(
             json.dumps(
                 {
@@ -6340,7 +6352,7 @@ class TestAdditionalResolutionGuideCoverage:
             policy_dir_url="https://gitlab.example/policy",
         )
         assert "policy directory" in output
-        assert "set after the source CSV is fetched" in output
+        assert "<set after the source CSV is fetched" in output
 
     def test_bucket_date_variants(self):
         mr = _mr(10, "https://example/mr/10", ["comp-a"], "2026-10-01")

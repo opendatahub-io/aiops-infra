@@ -23,10 +23,11 @@ ROW_LABEL_SOURCE_CSV_SUPPORTED_LOCATIONS = "Source CSV - supported locations"
 # Placeholder shown in Step 2 for each value that is not known yet. Each one
 # tells the user the step at which the value becomes available so the pending
 # rows read as "expected, will fill in shortly" rather than as an error.
-NOT_YET_AVAILABLE_NOTE = "set when the resolution guide is generated (step 9)"
-NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE = "set after the source CSV is fetched (step 4)"
-NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE = "set after the source CSV is fetched (step 4)"
-NOT_YET_AVAILABLE_TOTAL_VIOLATIONS_NOTE = "set after the violations are analyzed (step 6)"
+NOT_YET_AVAILABLE_NOTE = "<set when the resolution guide is generated (step 9)>"
+NOT_YET_AVAILABLE_SOURCE_CSV_NOTE = "<will be resolved after fetching the CSV file in the next steps>"
+NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE = "<set after the source CSV is fetched (step 4)>"
+NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE = "<set after the source CSV is fetched (step 4)>"
+NOT_YET_AVAILABLE_TOTAL_VIOLATIONS_NOTE = "<set after the violations are analyzed (step 6)>"
 
 
 CONFORMA_REPORTER_REPO = "red-hat-data-services/conforma-reporter"

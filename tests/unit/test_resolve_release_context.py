@@ -555,14 +555,21 @@ class TestConfirmationDisplay:
             result = mod.resolve("3.5-ea.1")
 
         display = result["confirmation_display"]
-        assert "| **Generated** | set when the resolution guide is generated (step 9) |" in display
-        assert "| **Source CSV rows (raw, per-image)** | set after the source CSV is fetched (step 4) |" in display
+        assert "| **Generated** | <set when the resolution guide is generated (step 9)> |" in display
+        assert "| **Source CSV rows (raw, per-image)** | <set after the source CSV is fetched (step 4)> |" in display
         assert (
-            "| **Total violations (deduplicated per image)** | set after the violations are analyzed (step 6) |"
+            "| **Total violations (deduplicated per image)** | <set after the violations are analyzed (step 6)> |"
             in display
         )
-        assert "| **Source CSV generated** | set after the source CSV is fetched (step 4) |" in display
-        assert "| **Source CSV** | resolved after fetch |" in display
+        assert "| **Source CSV generated** | <set after the source CSV is fetched (step 4)> |" in display
+        assert "| **Source CSV** | <will be resolved after fetching the CSV file in the next steps> |" in display
+        for placeholder in (
+            "<set when the resolution guide is generated (step 9)>",
+            "<will be resolved after fetching the CSV file in the next steps>",
+            "<set after the source CSV is fetched (step 4)>",
+            "<set after the violations are analyzed (step 6)>",
+        ):
+            assert display.count(placeholder) >= 1
         assert "| **Source CSV - supported locations** |" in display
         assert "prod/release_day/conforma-violations-report.csv" in display
         assert "- [prod/future/build_type_latest/conforma-violations-report.csv](" in display
@@ -584,6 +591,21 @@ class TestConfirmationDisplay:
         total_idx = display.index("| **Total violations (deduplicated per image)** |")
         assert generated_idx < user_requested_idx < source_csv_idx < generated_at_idx
         assert source_csv_idx < generated_at_idx < rows_idx < total_idx
+
+    def test_unresolved_context_placeholders_are_stable_and_angle_bracketed(self, mock_env):
+        with patch.object(mod, "list_version_dirs", return_value=["v3.5-ea.1"]):
+            display = mod.resolve("3.5-ea.1")["confirmation_display"]
+
+        expected_rows = {
+            "Generated": "<set when the resolution guide is generated (step 9)>",
+            "Source CSV": "<will be resolved after fetching the CSV file in the next steps>",
+            "Source CSV generated": "<set after the source CSV is fetched (step 4)>",
+            "Source CSV rows (raw, per-image)": "<set after the source CSV is fetched (step 4)>",
+            "Total violations (deduplicated per image)": "<set after the violations are analyzed (step 6)>",
+        }
+        for label, placeholder in expected_rows.items():
+            assert f"| **{label}** | {placeholder} |" in display
+            assert placeholder.startswith("<") and placeholder.endswith(">")
 
     def test_ambiguous_lists_all_candidates(self, mock_env):
         with patch.object(mod, "list_version_dirs", return_value=["v3.4", "v3.6-ea.1", "v3.6-ea.2"]):

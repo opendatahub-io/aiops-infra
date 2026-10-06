@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import analyze_csv_report as analysis  # noqa: E402
 
 from conforma_constants import (  # noqa: E402
+    NOT_YET_AVAILABLE_SOURCE_CSV_NOTE,
     RESOLUTION_GUIDE_FILENAME,
     TODO_PREVIEW_FILENAME,
 )
@@ -620,10 +621,12 @@ def main() -> int:
 
     environment = conforma_context_ops.get(run_dir, "environment", "") if context else ""
     confirmation_display = conforma_context_ops.get(run_dir, "resolve.confirmation_display", "") if context else ""
-    requires_fetched_metadata = "resolved after fetch" in confirmation_display
+    requires_fetched_metadata = NOT_YET_AVAILABLE_SOURCE_CSV_NOTE in confirmation_display
     try:
         if requires_fetched_metadata and not metadata_file:
-            raise ValueError("fetch metadata file is required when confirmation contains resolved after fetch")
+            raise ValueError(
+                "fetch metadata file is required when confirmation contains the unresolved source CSV placeholder"
+            )
 
         if metadata_file:
             try:

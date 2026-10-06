@@ -47,6 +47,7 @@ import conforma_mr_ops  # noqa: E402
 import conforma_release_component_ops  # noqa: E402
 import conforma_jira_adjudication_ops  # noqa: E402
 import jira_ops  # noqa: E402
+from conforma_violation_presentation import format_violation_source_details, format_violation_title  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Ticket-creation constants (single create target; discovery scope from constants)
@@ -101,10 +102,11 @@ def is_open(status: str | None) -> bool:
     return conforma_constants.is_open_jira_status(status)
 
 
-def build_ticket_summary(rule: str, konflux_components: list[str]) -> str:
+def build_ticket_summary(rule: str, konflux_components: list[str], semantic_details: list[str] | None = None) -> str:
     """Deterministic Jira title with the mandatory Conforma prefix."""
     comps = ", ".join(konflux_components)
-    return f"[conforma] Conforma violation: {rule} in {comps}"
+    title = format_violation_title(rule, semantic_details or [])
+    return f"Conforma violation: {title} in {comps}"
 
 
 def _label_part(value: str) -> str:
@@ -125,7 +127,7 @@ def is_managed_conforma_ticket(ticket: dict, violation: dict, release: str) -> b
     components = violation.get("uncovered_components") or violation.get("all_components") or []
     expected_labels = set(TICKET_LABELS)
     expected_labels.update(build_violation_label(release, component, violation["rule"]) for component in components)
-    summary = build_ticket_summary(violation["rule"], components)
+    summary = build_ticket_summary(violation["rule"], components, violation.get("semantic_details"))
     description = str(ticket.get("description") or "")
     required_description = (
         f"Conforma violation: {violation['rule']}",
@@ -632,9 +634,7 @@ def resolve_target_version(release: str) -> str | None:
     if len(exact) == 1:
         return exact[0]
     if len(exact) > 1:
-        raise RuntimeError(
-            f"Multiple Jira Target Version values exactly match '{release}': {', '.join(sorted(exact))}"
-        )
+        raise RuntimeError(f"Multiple Jira Target Version values exactly match '{release}': {', '.join(sorted(exact))}")
 
     version_only = _canonical_target_version(release, include_product=False)
     product_candidates = [
@@ -661,9 +661,7 @@ def resolve_target_version(release: str) -> str | None:
     best_score = scored[0][0]
     fuzzy = [name for score, name in scored if score >= 0.9 and best_score - score <= 0.02]
     if len(fuzzy) != 1:
-        raise RuntimeError(
-            f"Multiple Jira Target Version values fuzzy-match '{release}': {', '.join(sorted(fuzzy))}"
-        )
+        raise RuntimeError(f"Multiple Jira Target Version values fuzzy-match '{release}': {', '.join(sorted(fuzzy))}")
     return fuzzy[0]
 
 
@@ -699,10 +697,11 @@ def build_ticket_description(
     violation_details: str,
     source_csv_url: str,
     prior_issues: list[dict],
+    semantic_details: list[str] | None = None,
 ) -> str:
     """Deterministic ticket description (plain text)."""
     lines = [
-        f"Conforma violation: {rule}",
+        f"Conforma violation: {format_violation_title(rule, semantic_details or [])}",
         "",
         f"Release: {release}",
         f"Environment: {environment}",
@@ -1095,8 +1094,7 @@ def label_conforma_tickets(apply: bool = False) -> dict:
     }
     if not apply:
         proposed_lines = [
-            f"- {item['key']}: add labels {', '.join(f'`{label}`' for label in item['add'])}"
-            for item in actions
+            f"- {item['key']}: add labels {', '.join(f'`{label}`' for label in item['add'])}" for item in actions
         ]
         output["display"] = (
             f"Discovered {len(tickets)} Conforma-related Jira tickets.\n"
@@ -1105,9 +1103,7 @@ def label_conforma_tickets(apply: bool = False) -> dict:
         )
         if plan:
             output["user_question"] = {
-                "question_text": (
-                    f"Apply these {len(plan)} Jira label change(s) to the ticket(s) listed above?"
-                ),
+                "question_text": (f"Apply these {len(plan)} Jira label change(s) to the ticket(s) listed above?"),
                 "question_options": ["Yes, apply labels", "No, skip labelling"],
             }
     report_path = run_dir / "jira_labelling.json"
@@ -1449,17 +1445,13 @@ def repair_conforma_ticket_security(
                     "updated"
                     if verified.get("assignee") is None
                     and verified.get("security") == CONFORMA_JIRA_SECURITY_LEVEL
-                    and all(
-                        component in (verified.get("components") or [])
-                        for component in item["target_components"]
-                    )
+                    and all(component in (verified.get("components") or []) for component in item["target_components"])
                     else "failed"
                 ),
             )
             if item["status"] == "failed":
                 item["error"] = (
-                    "Verification did not confirm unassigned state, Red Hat Employee security, "
-                    "and required components"
+                    "Verification did not confirm unassigned state, Red Hat Employee security, and required components"
                 )
                 failures.append(item)
         tickets.append(item)
@@ -1476,10 +1468,7 @@ def _print_security_repair_preview(output: dict) -> None:
             continue
         print(f"- {ticket.get('key')}")
         print(f"  - Assignee: `{ticket.get('current_assignee') or 'Unassigned'}` -> `Unassigned`")
-        print(
-            f"  - Security level: `{ticket.get('current_security') or 'None'}` -> "
-            f"`{CONFORMA_JIRA_SECURITY_LEVEL}`"
-        )
+        print(f"  - Security level: `{ticket.get('current_security') or 'None'}` -> `{CONFORMA_JIRA_SECURITY_LEVEL}`")
         print(
             f"  - Components: `{', '.join(ticket.get('current_components') or []) or 'None'}` -> "
             f"`{', '.join(ticket.get('target_components') or []) or 'None'}`"
@@ -1733,11 +1722,18 @@ def _prepare_creation_group(
         konflux_components=group["konflux_components"],
         jira_component=jc,
         team=group.get("team"),
-        violation_details=violation.get("detail", ""),
+        violation_details=format_violation_source_details(
+            descriptions=violation.get("descriptions", []),
+            messages=violation.get("messages", []),
+            solution=violation.get("solution", ""),
+        ),
         source_csv_url=conforma_constants.build_report_url(release, environment),
         prior_issues=group.get("prior_issues") or [],
+        semantic_details=violation.get("semantic_details", []),
     )
-    group["summary"] = build_ticket_summary(prepared["rule"], group["konflux_components"])
+    group["summary"] = build_ticket_summary(
+        prepared["rule"], group["konflux_components"], violation.get("semantic_details", [])
+    )
     group["description"] = description
     group["target_version"] = target_version
     group["jira_components"] = conforma_jira_ops.normalize_conforma_components(CREATE_PROJECT, [jc] if jc else [])
@@ -2181,9 +2177,7 @@ def cmd_repair_security(keys_csv: str, apply: bool) -> int:
         raise RuntimeError(f"No Jira sync result found at {sync_path}; run the Conforma Jira workflow first")
     sync_output = json.loads(sync_path.read_text())
     by_group = {
-        item.get("group_id"): item
-        for item in sync_output.get("proposed_creations") or []
-        if item.get("group_id")
+        item.get("group_id"): item for item in sync_output.get("proposed_creations") or [] if item.get("group_id")
     }
     desired_components = {}
     for created in sync_output.get("created") or []:
@@ -2195,7 +2189,9 @@ def cmd_repair_security(keys_csv: str, apply: bool) -> int:
             )
     missing = [key for key in keys if key not in desired_components]
     if missing:
-        raise RuntimeError("Requested repair keys are not all present in this run's created Jira results: " + ", ".join(missing))
+        raise RuntimeError(
+            "Requested repair keys are not all present in this run's created Jira results: " + ", ".join(missing)
+        )
     output = repair_conforma_ticket_security(keys, apply=apply, desired_components=desired_components)
     print(json.dumps(output, indent=2))
     _print_security_repair_preview(output)

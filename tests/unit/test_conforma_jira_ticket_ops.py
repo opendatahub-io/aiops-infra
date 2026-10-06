@@ -36,7 +36,7 @@ CATALOG = [
 
 OPEN_TICKET = {
     "key": "RHOAIENG-80001",
-    "summary": "[conforma] Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6",
+    "summary": "Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6",
     "description": (
         "Conforma violation: rpm_signature.allowed:1234567890abcdef\n"
         "Release: rhoai-3.6\n"
@@ -58,7 +58,7 @@ OPEN_TICKET = {
 
 CLOSED_TICKET = {
     "key": "RHOAIENG-70681",
-    "summary": "[conforma] Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6",
+    "summary": "Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6",
     "description": (
         "Conforma violation: rpm_signature.allowed:1234567890abcdef\n"
         "Release: rhoai-3.6\n"
@@ -119,8 +119,14 @@ class TestBuildTicketSummary:
     def test_joins_components(self):
         assert (
             mod.build_ticket_summary("hermetic_task.hermetic", ["a", "b"])
-            == "[conforma] Conforma violation: hermetic_task.hermetic in a, b"
+            == "Conforma violation: hermetic_task.hermetic in a, b"
         )
+
+    def test_includes_shared_semantic_details(self):
+        title = mod.build_ticket_summary("rpm_signature.allowed", ["component"], ["openssl-1.1"])
+        assert title == "Conforma violation: rpm_signature.allowed (openssl-1.1) in component"
+        assert "[conforma]" not in title
+        assert "(openssl-1.1)" in title
 
 
 class TestStripVersionSuffix:
@@ -695,6 +701,26 @@ class TestBuildTicketDescription:
         assert "Source report" not in text
         assert "Relates to prior issue" not in text
 
+    def test_source_report_details_use_shared_presentation(self):
+        text = mod.build_ticket_description(
+            rule="rule.x",
+            release="rhoai-3.6",
+            environment="prod",
+            konflux_components=["component"],
+            jira_component=None,
+            team=None,
+            violation_details=mod.format_violation_source_details(
+                descriptions=["Description"], messages=["Message"], solution="Solution"
+            ),
+            source_csv_url="",
+            prior_issues=[],
+            semantic_details=["semantic detail"],
+        )
+        assert "Conforma violation: rule.x (semantic detail)" in text
+        assert "**Description** (from source report):" in text
+        assert "- Message" in text
+        assert "**Solution** (from source report): Solution" in text
+
 
 class TestBuildCreateFields:
     def test_with_components_and_target_version(self):
@@ -705,7 +731,7 @@ class TestBuildCreateFields:
         assert fields["priority"] == {"name": "Blocker"}
         assert fields["components"] == [{"name": "DevOps"}, {"name": "JComp"}]
         assert fields[mod.TARGET_VERSION_FIELD] == [{"name": "rhoai-3.6"}]
-        assert fields["summary"] == "[conforma] Conforma violation: r.x in a"
+        assert fields["summary"] == "Conforma violation: r.x in a"
         assert fields["description"] == "desc"
 
     def test_without_components_and_target_version(self):
@@ -1747,7 +1773,7 @@ class TestSync:
         group = out["violations"][0]["groups"][0]
         assert group["status"] == "proposed"
         assert group["creation"]["summary"] == (
-            "[conforma] Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6"
+            "Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6"
         )
         assert group["create_url"].startswith(f"{JIRA_BASE}/secure/CreateIssueDetails!init.jspa?")
         assert not (tmp_path / "run" / "jira_sync.json").exists()
@@ -2705,9 +2731,8 @@ class TestMain:
                 "create_url": f"{JIRA_BASE}/secure/CreateIssueDetails!init.jspa?g=2",
             },
         ]
-        question = (
-            "Create these 2 Jira ticket(s) with the labels shown below?\n"
-            + "\n".join(line for proposal in proposals for line in mod._proposal_display_lines(proposal))
+        question = "Create these 2 Jira ticket(s) with the labels shown below?\n" + "\n".join(
+            line for proposal in proposals for line in mod._proposal_display_lines(proposal)
         )
         monkeypatch.setattr(
             mod,
@@ -2795,6 +2820,222 @@ class TestMain:
 
 
 class TestRemainingCoveragePaths:
+    def test_components_overlap_matches_nested_component_stem(self, monkeypatch):
+        ticket = {"summary": "", "description": "", "components": []}
+        monkeypatch.setattr(mod.conforma_jira_ops, "_extract_component_stems", lambda *_: ["component-v3-6-extra"])
+        assert mod.components_overlap(ticket, ["component-v3-6"], []) is True
+
+    def test_match_records_related_nonmanaged_ticket(self):
+        violation = _violation(
+            rule="test.no_failed_tests",
+            uncovered_components=["rhoai-fbc-fragment-v3-6-ea-2"],
+            semantic_details=["fbc-target-index-pruning-check"],
+        )
+        ticket = {
+            "key": "RHOAIENG-97592",
+            "summary": "Conforma violation: test.no_failed_tests in rhoai-fbc-fragment-v3-6-ea-2",
+            "description": "Conforma violation: test.no_failed_tests\nRelease: rhoai-3.6-ea.2\nKonflux components:",
+            "labels": [
+                "conforma",
+                "conforma-violation",
+                "conforma-rhoai-3-6-ea-2-rhoai-fbc-fragment-test-no-failed-tests",
+            ],
+            "components": ["DevOps"],
+            "status": "In Progress",
+            "target_versions": ["RHOAI 3.6"],
+        }
+        result = mod.match_violation_to_tickets(violation, [ticket], analyzed_release="rhoai-3.6-ea.2")
+        assert result["existing"] is None
+        assert result["related_issues"] == [ticket]
+
+    def test_resolve_target_version_fails_when_no_numeric_versions(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: []})()
+        )
+        with pytest.raises(RuntimeError, match="no numeric Target Version"):
+            mod.resolve_target_version("rhoai-3.6-ea.2")
+
+    def test_resolve_target_version_fails_when_product_match_is_ambiguous(self, monkeypatch):
+        versions = [type("Version", (), {"name": name})() for name in ("3.6 EA2 RELEASE", "3.6 EA2 HOTFIX")]
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
+        )
+        with pytest.raises(RuntimeError, match="Multiple Jira Target Version values match"):
+            mod.resolve_target_version("rhoai-3.6-ea.2")
+
+    def test_resolve_target_version_fails_when_fuzzy_match_is_ambiguous(self, monkeypatch):
+        versions = [
+            type("Version", (), {"name": name})() for name in ("3.6 EA2 RHOAI RELEASE", "3.6 EA2 RH0AI RELEASE")
+        ]
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
+        )
+        monkeypatch.setattr(mod, "_canonical_target_version", lambda value, include_product=True: str(value))
+
+        class SameScore:
+            def ratio(self):
+                return 0.95
+
+        monkeypatch.setattr(mod, "SequenceMatcher", lambda *args, **kwargs: SameScore())
+        with pytest.raises(RuntimeError, match="Multiple Jira Target Version values fuzzy-match"):
+            mod.resolve_target_version("rhoai-3.6-ea.2")
+
+    def test_resolve_target_version_accepts_one_fuzzy_match(self, monkeypatch):
+        versions = [type("Version", (), {"name": name})() for name in ("3.6 EA1 RHOAI RELEASE", "4.0 GA RHOAI")]
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
+        )
+        assert mod.resolve_target_version("rhoai-3.6-ea.2") == "3.6 EA1 RHOAI RELEASE"
+
+    def test_canonical_target_version_preserves_unparseable_value(self):
+        assert mod._canonical_target_version("not-a-release") == "not a release"
+
+    def test_create_builders_cover_target_without_components(self):
+        fields = mod.build_create_fields("r.x", ["a"], [], "3.6 EA2", "desc")
+        assert fields[mod.TARGET_VERSION_FIELD] == [{"name": "3.6 EA2"}]
+        url = mod.build_prefill_url("10350", "r.x", ["a"], [], "3.6 EA2", "desc")
+        assert "customfield_10855=3.6+EA2" in url
+
+    def test_create_builders_cover_empty_normalized_components_with_target(self, monkeypatch):
+        monkeypatch.setattr(mod.conforma_jira_ops, "normalize_conforma_components", lambda *args: [])
+        fields = mod.build_create_fields("r.x", ["a"], ["unknown"], "3.6 EA2", "desc")
+        assert "components" not in fields
+        assert fields[mod.TARGET_VERSION_FIELD] == [{"name": "3.6 EA2"}]
+        url = mod.build_prefill_url("10350", "r.x", ["a"], ["unknown"], "3.6 EA2", "desc")
+        assert "components" not in url
+        assert "customfield_10855=3.6+EA2" in url
+
+    def test_proposal_display_lines_cover_missing_url_and_related_issue(self):
+        lines = mod._proposal_display_lines(
+            {
+                "summary": "summary",
+                "jira_component": None,
+                "konflux_components": [],
+                "labels": [],
+                "related_issues": [{"key": "RHOAIENG-1"}],
+            }
+        )
+        assert "Create URL" not in "\n".join(lines)
+        assert "RHOAIENG-1" in "\n".join(lines)
+
+    def test_apply_links_related_issue(self, monkeypatch, tmp_path):
+        _run_dir, preview, pending_context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[], violations=[_violation()]
+        )
+        proposed = preview["proposed_creations"][0]
+        proposed["related_issues"] = [{}, {"key": "RHOAIENG-1"}]
+        monkeypatch.setattr(
+            mod,
+            "create_violation_ticket_with_retries",
+            lambda *args, **kwargs: {
+                "status": "created",
+                "attempts": 1,
+                "created": {"key": "RHOAIENG-90000", "url": f"{JIRA_BASE}/browse/RHOAIENG-90000"},
+            },
+        )
+        monkeypatch.setattr(mod.jira_ops, "link_issues", lambda *args, **kwargs: {"linked": True})
+        result = mod._apply_preview(_run_dir, pending_context, preview)
+        assert result["created"][0]["related_links"] == [{"key": "RHOAIENG-1", "status": "linked"}]
+
+    def test_proposal_labels_fallback_and_security_repair_errors(self, monkeypatch):
+        assert mod._proposal_labels({"unique_labels": ["canonical"]}) == [
+            "conforma",
+            "conforma-violation",
+            "canonical",
+        ]
+
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "assignee": "owner", "security": None},
+        )
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {"error": "update denied"})
+        failed_update = mod.repair_conforma_ticket_security(["K-1"], apply=True)
+        assert failed_update["failed"][0]["error"] == "update denied"
+
+        states = iter(
+            [
+                {"key": "K-2", "assignee": "owner", "security": None},
+                {"key": "K-2", "assignee": "owner", "security": None},
+            ]
+        )
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: next(states))
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {"updated": True})
+        failed_verification = mod.repair_conforma_ticket_security(["K-2"], apply=True)
+        assert failed_verification["failed"][0]["status"] == "failed"
+
+    def test_print_security_preview_covers_failed_and_planned(self, capsys):
+        mod._print_security_repair_preview(
+            {
+                "tickets": [
+                    {"key": "K-1", "status": "failed", "error": "denied"},
+                    {
+                        "key": "K-2",
+                        "status": "planned",
+                        "current_assignee": "owner",
+                        "current_security": None,
+                        "current_components": [],
+                        "target_components": ["DevOps"],
+                    },
+                ]
+            }
+        )
+        output = capsys.readouterr().out
+        assert "FAILED — denied" in output
+        assert "K-2" in output and "DevOps" in output
+
+    def test_cmd_repair_security_requires_sync_result(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {}))
+        with pytest.raises(RuntimeError, match="No Jira sync result"):
+            mod.cmd_repair_security("K-1", apply=False)
+
+    def test_cmd_repair_security_handles_created_without_matching_proposal(self, monkeypatch, tmp_path):
+        (tmp_path / "jira_sync.json").write_text(json.dumps({"proposed_creations": [], "created": [{"key": "K-1"}]}))
+        monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {}))
+        with pytest.raises(RuntimeError, match="not all present"):
+            mod.cmd_repair_security("K-1", apply=False)
+
+    def test_cmd_repair_security_returns_failure_status(self, monkeypatch, tmp_path):
+        (tmp_path / "jira_sync.json").write_text(
+            json.dumps(
+                {
+                    "proposed_creations": [{"group_id": "g", "jira_components": []}],
+                    "created": [{"key": "K-1", "group_id": "g"}],
+                }
+            )
+        )
+        monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {}))
+        monkeypatch.setattr(
+            mod,
+            "repair_conforma_ticket_security",
+            lambda keys, **kwargs: {"failed": [{"error": "denied"}], "tickets": []},
+        )
+        assert mod.cmd_repair_security("K-1", apply=True) == 1
+
+    def test_cmd_repair_security_rejects_unknown_keys(self, monkeypatch, tmp_path):
+        (tmp_path / "jira_sync.json").write_text(json.dumps({"proposed_creations": [], "created": []}))
+        monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {}))
+        with pytest.raises(RuntimeError, match="not all present"):
+            mod.cmd_repair_security("RHOAIENG-1", apply=False)
+
+    def test_cmd_repair_security_prints_preview(self, monkeypatch, tmp_path, capsys):
+        (tmp_path / "jira_sync.json").write_text(
+            json.dumps(
+                {
+                    "proposed_creations": [{"group_id": "g", "jira_components": ["DevOps"]}],
+                    "created": [{"key": "RHOAIENG-1", "group_id": "g"}],
+                }
+            )
+        )
+        monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {}))
+        monkeypatch.setattr(
+            mod,
+            "repair_conforma_ticket_security",
+            lambda keys, apply, desired_components: {"failed": [], "tickets": []},
+        )
+        assert mod.cmd_repair_security("RHOAIENG-1", apply=False) == 0
+        assert "Apply these exact security" in capsys.readouterr().out
+
     def test_version_evidence_ignores_invalid_values_and_unparseable_text(self, monkeypatch):
         monkeypatch.setattr(mod.conforma_release_component_ops, "parse_release", lambda value: None)
         monkeypatch.setattr(mod.conforma_release_component_ops, "parse_component", lambda value: {})
@@ -2985,3 +3226,9 @@ class TestRemainingCoveragePaths:
             mod.argparse.ArgumentParser, "parse_args", lambda self: type("Args", (), {"command": "other"})()
         )
         assert mod.main() == 0
+
+    def test_main_dispatches_security_repair(self, monkeypatch):
+        self = TestMain()
+        self._set_argv(monkeypatch, "repair-conforma-ticket-security", "--keys", "K-1")
+        monkeypatch.setattr(mod, "cmd_repair_security", lambda keys, apply: 7)
+        assert mod.main() == 7

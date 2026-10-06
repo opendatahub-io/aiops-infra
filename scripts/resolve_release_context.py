@@ -253,6 +253,7 @@ def _format_resolved(
     import release_dates
     from conforma_constants import (
         NOT_YET_AVAILABLE_NOTE,
+        NOT_YET_AVAILABLE_SOURCE_CSV_NOTE,
         NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE,
         NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE,
         NOT_YET_AVAILABLE_TOTAL_VIOLATIONS_NOTE,
@@ -285,7 +286,7 @@ def _format_resolved(
         f"| **Release branch** | {release} |",
         f"| **Environment** | {environment} |",
         f"| **{ROW_LABEL_SOURCE_CSV_SUPPORTED_LOCATIONS}** | {supported_source_links} |",
-        f"| **{ROW_LABEL_SOURCE_CSV}** | resolved after fetch |",
+        f"| **{ROW_LABEL_SOURCE_CSV}** | {NOT_YET_AVAILABLE_SOURCE_CSV_NOTE} |",
         f"| **{ROW_LABEL_SOURCE_CSV_GENERATED}** | {NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE} |",
         f"| **{ROW_LABEL_SOURCE_CSV_ROWS}** | {NOT_YET_AVAILABLE_SOURCE_CSV_ROWS_NOTE} |",
         f"| **{ROW_LABEL_TOTAL_VIOLATIONS}** | {NOT_YET_AVAILABLE_TOTAL_VIOLATIONS_NOTE} |",

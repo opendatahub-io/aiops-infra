@@ -121,7 +121,7 @@ def test_guide_renderer_direct_field_and_resolution_renderers():
     )
     assert "Description" in "\n".join(lines) and "Exception only if" in "\n".join(lines)
 
-    confirmation = "| Field | Value |\n|---|---|\n| **Source CSV** | resolved after fetch |\n"
+    confirmation = "| Field | Value |\n|---|---|\n| **Source CSV** | <will be resolved after fetching the CSV file in the next steps> |\n"
     confirmed = renderers.render_metadata_header(
         "rhoai-3.5",
         "report.csv",

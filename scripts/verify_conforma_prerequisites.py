@@ -37,6 +37,12 @@ import konflux_environment  # noqa: E402
 konflux_environment.load()
 
 
+KONFLUX_GITLAB_DEPENDENCY_NOTE = (
+    "Konflux cluster discovery reads configuration files from GitLab, so "
+    "Konflux verification cannot proceed until GitLab is reachable."
+)
+
+
 def _check_python_deps() -> dict:
     """Check that all required Python packages are importable."""
     required = ["requests", "yaml", "gitlab", "jira"]
@@ -138,10 +144,24 @@ def _check_konflux() -> dict:
                     "error": error_msg,
                     "fix": ("Add to ~/.conforma/.env:\n  PREFERRED_KONFLUX_CLUSTER=your-cluster-id"),
                 }
+            error_lower = error_msg.lower()
+            gitlab_unreachable = any(
+                marker in error_lower
+                for marker in (
+                    "failed to resolve",
+                    "name or service not known",
+                    "max retries exceeded",
+                    "connection refused",
+                    "connection reset",
+                    "network is unreachable",
+                    "timed out",
+                )
+            )
+            dependency_note = f"\n{KONFLUX_GITLAB_DEPENDENCY_NOTE}" if gitlab_unreachable else ""
             return {
                 "ok": False,
                 "name": "konflux",
-                "error": f"Auto-discovery failed: {error_msg}",
+                "error": f"Auto-discovery failed: {error_msg}{dependency_note}",
                 "fix": (
                     "Retry discovery:\n"
                     "  python3 scripts/konflux_tenant_env_discovery.py --tenant $KONFLUX_TENANT --human\n"
@@ -197,10 +217,27 @@ def _check_konflux() -> dict:
 
     if conn_result.konflux_reachable is False:
         error_detail = conn_result.error_details.get("konflux", "Cluster not reachable")
+        authentication_failed = any(
+            marker in error_detail.lower()
+            for marker in ("unauthorized", "you must be logged in", "authentication failed")
+        )
+        if not authentication_failed:
+            return {
+                "ok": False,
+                "name": "konflux",
+                "error": error_detail,
+                "fix": (
+                    f"The network probe reached cluster {cluster_id}, but the authenticated Konflux check failed.\n"
+                    "Review the error above and verify that the configured cluster command is available."
+                ),
+            }
+        _, separator, authentication_error = error_detail.partition("): ")
+        if not separator:
+            authentication_error = error_detail
         return {
             "ok": False,
             "name": "konflux",
-            "error": error_detail,
+            "error": f"Konflux cluster is reachable, but authentication failed: {authentication_error}",
             "fix": (
                 f"Cluster {cluster_id} is reachable but not authenticated.\n"
                 f"Authenticate with:\n"
