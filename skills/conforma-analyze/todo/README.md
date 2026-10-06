@@ -44,3 +44,5 @@ Notes:
 - **Push branch** `skill/conforma` — the coverage work (`fe2aeaa` and earlier) is local only; nothing has been pushed.
 - **Jira work-update comment** — no work-update comment has been posted to [RHAIENG-6190 — improve conforma-analyze skill](https://redhat.atlassian.net/browse/RHAIENG-6190) yet; run `/link-work-to-jira` after each commit.
 - **Plan handover** — `.agents/plans/conforma-analyze-jira-coverage-plan.md` §17 records C14 as DONE; R1 and R2 remain pending review checkpoints.
+| [conforma-jira-violation-identity.md](conforma-jira-violation-identity.md) | Align Conforma Jira grouping, labels, Target Version, reopening, and append-only DevOps ownership | PLAN READY — AWAITING IMPLEMENTATION | C13/C14 Jira discovery and ticket workflows |
+| [conforma-jira-security-and-triage.md](conforma-jira-security-and-triage.md) | Enforce Red Hat Employee security, unassigned triage, and project-scoped DevOps ownership | PLAN READY — AWAITING IMPLEMENTATION | Shared Conforma Jira creation and current-release repair |
