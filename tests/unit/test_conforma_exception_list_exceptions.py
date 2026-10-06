@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -232,6 +233,7 @@ class TestRenderTable:
 class TestRenderReport:
     def test_groups_expired_soon_and_future_entries(self, monkeypatch):
         monkeypatch.setattr(list_exceptions, "_GITLAB_REPO_URL", "https://gitlab.example/owner/repo")
+        expiring_soon = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat().replace("+00:00", "Z")
         exceptions = [
             {
                 "rule": "z-rule",
@@ -242,7 +244,7 @@ class TestRenderReport:
             {
                 "rule": "a-rule",
                 "has_component_names": False,
-                "effective_until": "2026-10-01T00:00:00Z",
+                "effective_until": expiring_soon,
                 "reference": None,
             },
             {
