@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from difflib import SequenceMatcher
 
 import conforma_constants
 import conforma_release_component_ops
@@ -23,12 +24,75 @@ _TICKET_SUMMARY_PREFIX = "Conforma violation: "
 
 # Deterministic ticket description produced by create_jira_ticket.py.
 _DESCRIPTION_COMPONENTS_HEADER = "Components:"
+TARGET_VERSION_PROJECT = "RHOAIENG"
 
 _RULE_FAMILY_KEYWORDS: dict[str, list[str]] = {
     "hermetic_task": ["hermetic", "prefetch-dependencies", "network isolation"],
     "rpm_signature": ["signing key", "rpm signature", "unsigned", "allowed keys"],
     "test.no_failed_tests": ["failed test", "test failure"],
 }
+
+
+def resolve_target_version(release: str, project: str = TARGET_VERSION_PROJECT) -> str | None:
+    """Resolve one Conforma release to an advertised Jira Target Version."""
+    if not release:
+        return None
+    available = jira_ops.get_client().project_versions(project)
+    names = [str(getattr(version, "name", "")).strip() for version in available]
+    names = [name for name in names if name and re.match(r"^\d", name)]
+    if not names:
+        raise RuntimeError(f"Jira project {project} has no numeric Target Version values")
+
+    canonical_release = _canonical_target_version(release)
+    exact = [name for name in names if _canonical_target_version(name) == canonical_release]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        raise RuntimeError(f"Multiple Jira Target Version values exactly match '{release}': {', '.join(sorted(exact))}")
+
+    version_only = _canonical_target_version(release, include_product=False)
+    product_candidates = [
+        name
+        for name in names
+        if _canonical_target_version(name, include_product=False) == version_only
+        and _target_version_product(name) in (None, _target_version_product(release))
+    ]
+    if len(product_candidates) == 1:
+        return product_candidates[0]
+    if len(product_candidates) > 1:
+        raise RuntimeError(f"Multiple Jira Target Version values match '{release}': {', '.join(sorted(product_candidates))}")
+
+    scored = sorted(
+        ((SequenceMatcher(None, canonical_release, _canonical_target_version(name)).ratio(), name) for name in names),
+        reverse=True,
+    )
+    if not scored or scored[0][0] < 0.9:
+        raise RuntimeError(f"No Jira Target Version value matches '{release}'. Available values: {', '.join(sorted(names))}")
+    best_score = scored[0][0]
+    fuzzy = [name for score, name in scored if score >= 0.9 and best_score - score <= 0.02]
+    if len(fuzzy) != 1:
+        raise RuntimeError(f"Multiple Jira Target Version values fuzzy-match '{release}': {', '.join(sorted(fuzzy))}")
+    return fuzzy[0]
+
+
+def _target_version_product(value: str) -> str | None:
+    text = re.sub(r"[^a-z0-9]+", " ", str(value).lower())
+    for product in ("rhoai", "rhaii", "rhelai"):
+        if re.search(rf"\b{product}\b", text):
+            return product
+    return None
+
+
+def _canonical_target_version(value: str, *, include_product: bool = True) -> str:
+    text = re.sub(r"[^a-z0-9.]+", " ", str(value).lower()).strip()
+    match = re.search(r"(\d+)\s*\.\s*(\d+)(?:[\s.]*(ea|ga)[\s.]*(\d+))?", text)
+    if not match:
+        return text
+    major, minor, stage, iteration = match.groups()
+    stage = stage or "ga"
+    version = f"{major}.{minor} {stage}{iteration or ''}"
+    product = _target_version_product(value)
+    return f"{product} {version}" if include_product and product else version
 
 
 def create_conforma_issue(

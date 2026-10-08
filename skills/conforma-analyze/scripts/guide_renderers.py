@@ -16,6 +16,7 @@ from parse_violations import build_semantic_detail_lookup  # noqa: E402
 import analyze_csv_report as analysis  # noqa: E402
 import conforma_release_component_ops  # noqa: E402
 import konflux_environment  # noqa: E402
+import conforma_context_confirmation_ops  # noqa: E402
 from violation_section_ledger import (  # noqa: E402
     SECTION_COVERED,
     SECTION_POLICY_CHANGED,
@@ -114,6 +115,7 @@ def render_metadata_header(
     total_violations: int | None = None,
     source_csv_rows: int | None = None,
     ai_model: str = "",
+    target_version: str = "",
 ) -> str:
     """Render the document metadata header."""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -171,12 +173,25 @@ def render_metadata_header(
             _ensure_row(ROW_LABEL_SOURCE_CSV_ROWS, f"{source_csv_rows:,}", stat_insert_at + 1)
         if total_violations is not None:
             _ensure_row(ROW_LABEL_TOTAL_VIOLATIONS, f"{total_violations:,}", stat_insert_at + 2)
+        if target_version:
+            display = conforma_context_confirmation_ops.upsert_context_confirmation_row(
+                "\n".join(display_lines),
+                conforma_context_confirmation_ops.JIRA_ROW_LABEL,
+                f"[{conforma_context_confirmation_ops.JIRA_ROW_LABEL}]({conforma_context_confirmation_ops.build_conforma_violation_jira_url(target_version)})",
+            )
+            display_lines = display.splitlines()
         lines.append("\n".join(display_lines))
     else:
         lines.append("| Field | Value |")
         lines.append("|-------|-------|")
         lines.append(f"| **{ROW_LABEL_GENERATED}** | {now} |")
         lines.append(f"| **Release branch** | {release} |")
+        if target_version:
+            lines.append(
+                f"| **{conforma_context_confirmation_ops.JIRA_ROW_LABEL}** | "
+                f"[{conforma_context_confirmation_ops.JIRA_ROW_LABEL}]"
+                f"({conforma_context_confirmation_ops.build_conforma_violation_jira_url(target_version)}) |"
+            )
         if environment:
             lines.append(f"| **Environment** | {environment} |")
         if end_of_support:

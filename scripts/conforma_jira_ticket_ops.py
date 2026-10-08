@@ -25,7 +25,6 @@ component_catalog_ops (konflux -> jira component mapping).
 from __future__ import annotations
 
 import argparse
-from difflib import SequenceMatcher
 import hashlib
 import json
 import re
@@ -613,78 +612,12 @@ def _team_for_component(jira_component: str | None, catalog: list[dict]) -> str 
 
 
 def resolve_target_version(release: str) -> str | None:
-    """Resolve the analyzed release to one available Jira Target Version value.
-
-    Jira stores display names such as ``3.6 EA2 RELEASE`` while Conforma uses
-    branch names such as ``rhoai-3.6-ea.2``. Query the creation project's live
-    version list, prefer one canonical match, and accept fuzzy matching only
-    when exactly one candidate remains. Never write a branch name that Jira has
-    not advertised as an available value.
-    """
-    if not release:
-        return None
-    available = jira_ops.get_client().project_versions(CREATE_PROJECT)
-    names = [str(getattr(version, "name", "")).strip() for version in available]
-    names = [name for name in names if name and re.match(r"^\d", name)]
-    if not names:
-        raise RuntimeError(f"Jira project {CREATE_PROJECT} has no numeric Target Version values")
-
-    canonical_release = _canonical_target_version(release)
-    exact = [name for name in names if _canonical_target_version(name) == canonical_release]
-    if len(exact) == 1:
-        return exact[0]
-    if len(exact) > 1:
-        raise RuntimeError(f"Multiple Jira Target Version values exactly match '{release}': {', '.join(sorted(exact))}")
-
-    version_only = _canonical_target_version(release, include_product=False)
-    product_candidates = [
-        name
-        for name in names
-        if _canonical_target_version(name, include_product=False) == version_only
-        and _target_version_product(name) in (None, _target_version_product(release))
-    ]
-    if len(product_candidates) == 1:
-        return product_candidates[0]
-    if len(product_candidates) > 1:
-        raise RuntimeError(
-            f"Multiple Jira Target Version values match '{release}': {', '.join(sorted(product_candidates))}"
-        )
-
-    scored = sorted(
-        ((SequenceMatcher(None, canonical_release, _canonical_target_version(name)).ratio(), name) for name in names),
-        reverse=True,
-    )
-    if not scored or scored[0][0] < 0.9:
-        raise RuntimeError(
-            f"No Jira Target Version value matches '{release}'. Available values: {', '.join(sorted(names))}"
-        )
-    best_score = scored[0][0]
-    fuzzy = [name for score, name in scored if score >= 0.9 and best_score - score <= 0.02]
-    if len(fuzzy) != 1:
-        raise RuntimeError(f"Multiple Jira Target Version values fuzzy-match '{release}': {', '.join(sorted(fuzzy))}")
-    return fuzzy[0]
+    """Compatibility wrapper for the shared Target Version resolver."""
+    return conforma_jira_ops.resolve_target_version(release, project=CREATE_PROJECT)
 
 
-def _target_version_product(value: str) -> str | None:
-    """Return a recognized product token from a release branch or Jira name."""
-    text = re.sub(r"[^a-z0-9]+", " ", str(value).lower())
-    for product in ("rhoai", "rhaii", "rhelai"):
-        if re.search(rf"\b{product}\b", text):
-            return product
-    return None
-
-
-def _canonical_target_version(value: str, *, include_product: bool = True) -> str:
-    """Normalize a release branch or Jira display name for comparison."""
-    text = re.sub(r"[^a-z0-9.]+", " ", str(value).lower()).strip()
-    match = re.search(r"(\d+)\s*\.\s*(\d+)(?:[\s.]*(ea|ga)[\s.]*(\d+))?", text)
-    if not match:
-        return text
-    major, minor, stage, iteration = match.groups()
-    stage = stage or "ga"
-    version = f"{major}.{minor} {stage}{iteration or ''}"
-    product = _target_version_product(value)
-    return f"{product} {version}" if include_product and product else version
+_target_version_product = conforma_jira_ops._target_version_product
+_canonical_target_version = conforma_jira_ops._canonical_target_version
 
 
 def build_ticket_description(

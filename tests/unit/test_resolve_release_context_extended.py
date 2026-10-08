@@ -14,6 +14,12 @@ import conforma_context_ops
 import resolve_release_context as mod
 
 
+@pytest.fixture(autouse=True)
+def auto_jira_target_version_fixture(monkeypatch):
+    """Keep extended release-context tests off the live Jira network."""
+    monkeypatch.setattr(mod.conforma_jira_ops, "resolve_target_version", lambda release: f"{release} GA RELEASE")
+
+
 class TestListVersionDirs:
     """Tests for list_version_dirs — GitLab tree pagination."""
 

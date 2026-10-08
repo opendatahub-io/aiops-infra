@@ -47,6 +47,26 @@
           "type": "array",
           "items": {"type": "string"}
         },
+        "target_version": {"type": "string"},
+        "confirmation": {
+          "type": "object",
+          "properties": {
+            "target_version": {"type": "string"},
+            "conforma_violation_jira_url": {"type": "string"},
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {"type": "string"},
+                  "value": {"type": "string"}
+                },
+                "required": ["label", "value"]
+              }
+            }
+          },
+          "required": ["target_version", "conforma_violation_jira_url"]
+        },
         "end_of_support": {"type": ["string", "null"]},
         "upcoming_release_date": {"type": ["string", "null"]},
         "code_freeze_date": {"type": ["string", "null"]},

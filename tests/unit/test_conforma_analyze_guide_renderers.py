@@ -128,12 +128,14 @@ def test_guide_renderer_direct_field_and_resolution_renderers():
         "2026-09-29",
         source_sha="abc123",
         confirmation_display=confirmation,
+        target_version="3.6 GA RHOAI RELEASE",
     )
     assert "Generated" in confirmed
     assert (
         "[conforma-violations-report.csv](https://github.com/red-hat-data-services/conforma-reporter/blob/abc123/report.csv)"
         in confirmed
     )
+    assert "conforma-violation JIRAs for this release" in confirmed
     assert "Generated" in renderers.render_metadata_header(
         "rhoai-3.5", "report.csv", "", confirmation_display="| Field | Value |\n|---|---|\n"
     )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import runpy
+from types import SimpleNamespace
 
 import pytest
 
@@ -833,3 +834,30 @@ class TestMain:
         monkeypatch.setattr("conforma_jira_ticket_ops.discover_conforma_tickets", lambda **kw: [])
         runpy.run_module("conforma_jira_ops", run_name="__main__")
         assert json.loads(capsys.readouterr().out) == {"r1": []}
+
+
+class TestResolveTargetVersion:
+    def test_resolves_exact_live_target_version(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_client",
+            lambda: SimpleNamespace(project_versions=lambda project: [SimpleNamespace(name="3.6 GA RHOAI RELEASE")]),
+        )
+        assert mod.resolve_target_version("rhoai-3.6") == "3.6 GA RHOAI RELEASE"
+
+    def test_returns_none_for_empty_release(self):
+        assert mod.resolve_target_version("") is None
+
+    def test_rejects_missing_versions(self, monkeypatch):
+        monkeypatch.setattr(mod.jira_ops, "get_client", lambda: SimpleNamespace(project_versions=lambda project: []))
+        with pytest.raises(RuntimeError, match="no numeric Target Version"):
+            mod.resolve_target_version("rhoai-3.6")
+
+    def test_rejects_ambiguous_versions(self, monkeypatch):
+        versions = [
+            SimpleNamespace(name="3.6 GA RHOAI RELEASE"),
+            SimpleNamespace(name="3.6 GA RHOAI HOTFIX"),
+        ]
+        monkeypatch.setattr(mod.jira_ops, "get_client", lambda: SimpleNamespace(project_versions=lambda project: versions))
+        with pytest.raises(RuntimeError, match="Multiple Jira Target Version"):
+            mod.resolve_target_version("rhoai-3.6")

@@ -215,6 +215,7 @@ def generate_resolution_guide(
     primary_csv_path: str | None = None,
     latest_build_csv_path: str | None = None,
     comparison_metadata: dict | None = None,
+    target_version: str = "",
 ) -> str:
     """Generate the full resolution guide markdown content.
 
@@ -341,6 +342,7 @@ def generate_resolution_guide(
         total_violations=counts.violations,
         source_csv_rows=effective_source_csv_rows,
         ai_model=ai_model,
+        target_version=target_version,
     )
     key_takeaways = _render_key_takeaways(
         coverage_data,
@@ -414,6 +416,7 @@ def generate_resolution_guide(
                 total_violations=counts.violations,
                 source_csv_rows=effective_source_csv_rows,
                 ai_model=ai_model,
+                target_version=target_version,
             )
             existing_content = analysis_path.read_text(encoding="utf-8")
             existing_lines = existing_content.split("\n")
@@ -621,6 +624,7 @@ def main() -> int:
 
     environment = conforma_context_ops.get(run_dir, "environment", "") if context else ""
     confirmation_display = conforma_context_ops.get(run_dir, "resolve.confirmation_display", "") if context else ""
+    target_version = conforma_context_ops.get(run_dir, "resolve.target_version", "") if context else ""
     requires_fetched_metadata = NOT_YET_AVAILABLE_SOURCE_CSV_NOTE in confirmation_display
     try:
         if requires_fetched_metadata and not metadata_file:
@@ -796,6 +800,7 @@ def main() -> int:
             primary_csv_path=primary_csv_path,
             latest_build_csv_path=latest_build_csv_path,
             comparison_metadata=comparison_metadata,
+            target_version=target_version,
         )
     except (FileNotFoundError, ValueError) as e:
         print(f"ERROR: {e}", file=sys.stderr)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
@@ -496,6 +497,18 @@ def _context_result(status: str = "resolved") -> dict:
         "confirmation_display": "### Context\n\n| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |",
     }
     if status == "resolved":
+        result.update(
+            {
+                "target_version": "3.6 GA RHOAI RELEASE",
+                "confirmation": {
+                    "conforma_violation_jira_url": "https://jira.example/search",
+                },
+            }
+        )
+        result["confirmation_display"] += (
+            "\n| **conforma-violation JIRAs for this release** | "
+            "[search](https://jira.example/search) |"
+        )
         result.update({"release": "rhoai-3.6", "version_dir": "v3.6", "environment": "prod"})
     if status in {"resolved", "ambiguous", "list"}:
         result["question_text"] = "Select or confirm this context."
@@ -557,6 +570,24 @@ def test_present_context_confirmation_rejects_stale_empty_list_question(tmp_path
 
     with pytest.raises(ValueError, match="empty list result must not contain a question"):
         mod.present_context_confirmation(_context_run(tmp_path, result))
+
+
+def test_present_context_confirmation_rejects_missing_jira_row(tmp_path: Path):
+    result = _context_result()
+    result["confirmation_display"] = result["confirmation_display"].split(
+        "\n| **conforma-violation JIRAs for this release**", 1
+    )[0]
+    with pytest.raises(ValueError, match="Conforma violation Jira row"):
+        mod.present_context_confirmation(_context_run(tmp_path, result))
+
+
+def test_module_entry_point(tmp_path: Path, monkeypatch, capsys):
+    run_dir = _context_run(tmp_path, _context_result("list"))
+    monkeypatch.setattr("sys.argv", ["present_conforma_output.py", "context-confirmation", "--run-dir", str(run_dir)])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module("present_conforma_output", run_name="__main__")
+    assert exit_info.value.code == 0
+    assert mod.BEGIN_CONTEXT_MARKER in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

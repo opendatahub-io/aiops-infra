@@ -23,7 +23,9 @@ from datetime import date, datetime
 from pathlib import Path
 
 import conforma_context_ops
+import conforma_context_confirmation_ops
 import conforma_release_component_ops
+import conforma_jira_ops
 import gitlab_ops
 import konflux_environment
 import release_dates
@@ -227,6 +229,7 @@ def _format_resolved(
     eos_source: str = "",
     current_date: date | None = None,
     source_csv_urls: list[str] | None = None,
+    target_version: str | None = None,
 ) -> str:
     release = version_to_release(version_dir)
     app = version_to_konflux_app(version_dir)
@@ -285,6 +288,15 @@ def _format_resolved(
         f"| **User requested** | {query} |",
         f"| **Release branch** | {release} |",
         f"| **Environment** | {environment} |",
+        *(
+            [
+                f"| **{conforma_context_confirmation_ops.JIRA_ROW_LABEL}** | "
+                f"[{conforma_context_confirmation_ops.JIRA_ROW_LABEL}]"
+                f"({conforma_context_confirmation_ops.build_conforma_violation_jira_url(target_version)}) |"
+            ]
+            if target_version
+            else []
+        ),
         f"| **{ROW_LABEL_SOURCE_CSV_SUPPORTED_LOCATIONS}** | {supported_source_links} |",
         f"| **{ROW_LABEL_SOURCE_CSV}** | {NOT_YET_AVAILABLE_SOURCE_CSV_NOTE} |",
         f"| **{ROW_LABEL_SOURCE_CSV_GENERATED}** | {NOT_YET_AVAILABLE_SOURCE_CSV_GENERATED_NOTE} |",
@@ -310,7 +322,7 @@ def _format_resolved(
             status = "today"
         else:
             status = "upcoming"
-        cf_source_text = f" based on {code_freeze_source}," if code_freeze_source else ""
+        cf_source_text = f" based on {code_freeze_source or release_dates.RELEASE_DATA_LINK},"
         lines.append(
             f"| **Code freeze ({version_label})** | {code_freeze_date} — {status}{cf_source_text} "
             f"verify on [Product Pages]({product_pages_url}) |"
@@ -322,7 +334,10 @@ def _format_resolved(
         )
         if code_freeze_reason and "rhai-release-data.yaml" not in code_freeze_reason:
             reason = f"{code_freeze_reason} in [rhai-release-data.yaml]({release_dates.RELEASE_DATA_LINK})"
-        lines.append(f"| **Code freeze ({version_label})** | Unknown — {reason} |")
+        lines.append(
+            f"| **Code freeze ({version_label})** | Unknown — {reason}; "
+            f"source: {release_dates.RELEASE_DATA_LINK} |"
+        )
     if upcoming_release_date:
         upcoming_source_text = f" based on {upcoming_release_source}," if upcoming_release_source else ""
         lines.append(
@@ -428,6 +443,14 @@ def validate_resolved_context(result: dict) -> list[str]:
         )
 
     display = result.get("confirmation_display") or ""
+    target_version = result.get("target_version")
+    jira_url = (result.get("confirmation") or {}).get("conforma_violation_jira_url")
+    if not target_version or not jira_url:
+        errors.append("Resolved context is missing the canonical Jira Target Version or Conforma violation Jira URL")
+    else:
+        jira_row = f"| **{conforma_context_confirmation_ops.JIRA_ROW_LABEL}** | [{conforma_context_confirmation_ops.JIRA_ROW_LABEL}]({jira_url}) |"
+        if jira_row not in display.splitlines():
+            errors.append("Confirmation display is missing the Conforma violation Jira search row")
     required_display_fields = (
         ("Conforma policy files", policy_files, "policy_files", ""),
         ("Conforma self-service exception files", self_service_files, "self_service_exception_files", "exceptions/"),
@@ -557,6 +580,20 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
         code_freeze_date, code_freeze_source, code_freeze_reason = release_dates.get_code_freeze_date_with_details(
             release_branch
         )
+        try:
+            target_version = conforma_jira_ops.resolve_target_version(release_branch)
+        except Exception as exc:
+            display = _format_error(
+                [
+                    f"Jira Target Version resolution failed: {exc}",
+                    "",
+                    "Check Jira authentication and available Target Version values in ~/.conforma/.env.",
+                ]
+            )
+            return {"status": "error", "confirmation_display": display}
+        if not target_version:
+            display = _format_error([f"Jira Target Version resolution returned no value for {release_branch}"])
+            return {"status": "error", "confirmation_display": display}
         links = _build_links(
             cluster_domain,
             policy_dir,
@@ -584,6 +621,7 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             upcoming_release_date=upcoming_release_date,
             upcoming_release_source=upcoming_release_source,
             eos_source=eos_source,
+            target_version=target_version,
         )
         result = {
             "status": "resolved",
@@ -596,6 +634,13 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             "conforma_policy_dir": policy_dir,
             "policy_files": relevant_policy,
             "environment": environment,
+            "target_version": target_version,
+            "confirmation": {
+                "target_version": target_version,
+                "conforma_violation_jira_url": conforma_context_confirmation_ops.build_conforma_violation_jira_url(
+                    target_version
+                ),
+            },
             "end_of_support": eos_date,
             "upcoming_release_date": upcoming_release_date,
             "upcoming_release_reason": upcoming_release_reason,

@@ -2870,13 +2870,13 @@ class TestRemainingCoveragePaths:
         monkeypatch.setattr(
             mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
         )
-        monkeypatch.setattr(mod, "_canonical_target_version", lambda value, include_product=True: str(value))
+        monkeypatch.setattr(mod.conforma_jira_ops, "_canonical_target_version", lambda value, include_product=True: str(value))
 
         class SameScore:
             def ratio(self):
                 return 0.95
 
-        monkeypatch.setattr(mod, "SequenceMatcher", lambda *args, **kwargs: SameScore())
+        monkeypatch.setattr(mod.conforma_jira_ops, "SequenceMatcher", lambda *args, **kwargs: SameScore())
         with pytest.raises(RuntimeError, match="Multiple Jira Target Version values fuzzy-match"):
             mod.resolve_target_version("rhoai-3.6-ea.2")
 

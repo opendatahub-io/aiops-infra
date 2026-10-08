@@ -216,6 +216,20 @@ class TestMatchVersions:
 
 
 @pytest.fixture
+def jira_target_version_fixture(monkeypatch):
+    monkeypatch.setattr(
+        mod.conforma_jira_ops,
+        "resolve_target_version",
+        lambda release: "3.6 GA RHOAI RELEASE" if release.startswith("rhoai-3.6") else f"{release} GA RELEASE",
+    )
+
+
+@pytest.fixture(autouse=True)
+def auto_jira_target_version_fixture(jira_target_version_fixture):
+    """Keep release-context tests off the live Jira network."""
+
+
+@pytest.fixture
 def mock_env(monkeypatch):
     monkeypatch.setenv("KONFLUX_CLUSTER_DOMAIN", "stone-stg-p01.hjvn.p1")
     monkeypatch.setenv("KONFLUX_TENANT", "rhoai-tenant")
@@ -290,6 +304,27 @@ class TestResolve:
         assert result["tenant"] == "rhoai-tenant"
         assert result["environment"] == "prod"
         assert "Context Confirmation" in result["confirmation_display"]
+        assert result["target_version"] == "rhoai-3.5-ea.1 GA RELEASE"
+        assert result["confirmation"]["conforma_violation_jira_url"].startswith(
+            "https://redhat.atlassian.net/issues?"
+        )
+        assert "conforma-violation JIRAs for this release" in result["confirmation_display"]
+
+    @pytest.mark.parametrize("target_result", [None, RuntimeError("Jira unavailable")])
+    def test_target_version_resolution_failure_stops_workflow(self, mock_env, target_result):
+        with (
+            patch.object(mod, "list_version_dirs", return_value=["v3.5-ea.1"]),
+            patch.object(
+                mod.conforma_jira_ops,
+                "resolve_target_version",
+                side_effect=target_result if isinstance(target_result, Exception) else None,
+                return_value=target_result,
+            ),
+        ):
+            result = mod.resolve("3.5-ea.1")
+
+        assert result["status"] == "error"
+        assert "Jira Target Version" in result["confirmation_display"]
 
     def test_resolved_stage_environment(self, mock_env):
         with patch.object(mod, "list_version_dirs", return_value=["v3.5-ea.2"]):
@@ -482,6 +517,16 @@ class TestConfirmationDisplay:
         )
         errors = mod.validate_resolved_context(result)
         assert "Confirmation display is missing the Conforma policy files row" in errors
+
+    def test_context_validator_rejects_omitted_jira_row(self, mock_env):
+        with patch.object(mod, "list_version_dirs", return_value=["v3.5-ea.1"]):
+            result = mod.resolve("3.5-ea.1")
+
+        result["confirmation_display"] = result["confirmation_display"].replace(
+            "conforma-violation JIRAs for this release", "omitted Jira search"
+        )
+        errors = mod.validate_resolved_context(result)
+        assert "Confirmation display is missing the Conforma violation Jira search row" in errors
 
     def test_context_validator_reports_incomplete_required_metadata(self):
         errors = mod.validate_resolved_context(

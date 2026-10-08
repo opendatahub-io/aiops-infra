@@ -18,6 +18,7 @@ from pathlib import Path
 import _setup_env  # noqa: F401
 import conforma_context_ops
 import yaml
+import conforma_context_confirmation_ops
 from submit_resolution_guide import build_submission_prompt
 from violation_section_ledger import SECTION_PRESENTATION_RULES
 
@@ -278,6 +279,15 @@ def validate_context_result(result: object) -> list[str]:
         for field in ("release", "version_dir", "environment"):
             if not isinstance(result.get(field), str) or not result[field]:
                 errors.append(f"resolved result requires a non-empty {field}")
+        target_version = result.get("target_version")
+        confirmation = result.get("confirmation")
+        jira_url = confirmation.get("conforma_violation_jira_url") if isinstance(confirmation, dict) else None
+        if not isinstance(target_version, str) or not target_version:
+            errors.append("resolved result requires a non-empty target_version")
+        if not isinstance(confirmation, dict) or not isinstance(jira_url, str) or not jira_url:
+            errors.append("resolved result requires confirmation.conforma_violation_jira_url")
+        elif f"**{conforma_context_confirmation_ops.JIRA_ROW_LABEL}**" not in display:
+            errors.append("confirmation_display must contain the Conforma violation Jira row")
     if status_kind == "ambiguous":
         candidates = result.get("candidates")
         if not isinstance(candidates, list) or not candidates:

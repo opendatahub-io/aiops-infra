@@ -1011,6 +1011,7 @@ class TestResolveReleaseContextEos:
         with (
             patch.object(ctx, "list_version_dirs", return_value=["v3.4"]),
             patch.object(mod, "_fetch_release_data", return_value=_REMOTE_EOS_FIXTURE),
+            patch.object(ctx.conforma_jira_ops, "resolve_target_version", return_value="3.4 GA RELEASE"),
         ):
             result = ctx.resolve("rhoai-3.4")
 
@@ -1031,6 +1032,7 @@ class TestResolveReleaseContextEos:
         with (
             patch.object(ctx, "list_version_dirs", return_value=["v3.4"]),
             patch.object(mod, "_fetch_release_data", return_value=_REMOTE_EOS_FIXTURE),
+            patch.object(ctx.conforma_jira_ops, "resolve_target_version", return_value="3.4 GA RELEASE"),
         ):
             result = ctx.resolve("rhoai-3.4")
 
@@ -1053,6 +1055,7 @@ class TestResolveReleaseContextEos:
         with (
             patch.object(ctx, "list_version_dirs", return_value=["v9.9"]),
             patch.object(mod, "_fetch_release_data", return_value=_REMOTE_EOS_FIXTURE),
+            patch.object(ctx.conforma_jira_ops, "resolve_target_version", return_value="9.9 GA RELEASE"),
         ):
             result = ctx.resolve("9.9")
 
