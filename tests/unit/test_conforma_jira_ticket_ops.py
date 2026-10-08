@@ -18,6 +18,11 @@ import pytest
 JIRA_BASE = "https://redhat.atlassian.net"
 
 
+@pytest.fixture(autouse=True)
+def successful_refinement_transition(monkeypatch):
+    monkeypatch.setattr(mod.jira_ops, "transition_issue", lambda key, name: {"ok": True})
+
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
@@ -824,18 +829,19 @@ class TestBuildTicketDescription:
 class TestBuildCreateFields:
     def test_with_components_and_target_version(self):
         fields = mod.build_create_fields("r.x", ["a"], ["JComp"], "rhoai-3.6", "desc")
-        assert fields["project"] == {"key": "RHOAIENG"}
+        assert fields["project"] == {"key": "RHAI"}
         assert fields["issuetype"] == {"name": "Task"}
         assert fields["labels"] == ["conforma", "conforma-violation"]
         assert fields["priority"] == {"name": "Blocker"}
-        assert fields["components"] == [{"name": "DevOps"}, {"name": "JComp"}]
+        assert fields["components"] == [{"name": "JComp"}]
         assert fields[mod.TARGET_VERSION_FIELD] == [{"name": "rhoai-3.6"}]
         assert fields["summary"] == "Conforma violation: r.x in a"
         assert fields["description"] == "desc"
 
     def test_without_components_and_target_version(self):
         fields = mod.build_create_fields("r.x", ["a"], [], None, "desc")
-        assert fields["components"] == [{"name": "DevOps"}]
+        assert "components" not in fields
+        assert fields[mod.TEAM_FIELD] == {"id": mod.TEAM_ID}
         assert mod.TARGET_VERSION_FIELD not in fields
 
 
@@ -844,17 +850,17 @@ class TestBuildPrefillUrl:
         url = mod.build_prefill_url("10350", "r.x", ["a", "b"], ["J Comp"], "rhoai-3.6", "line1\nline2")
         assert url.startswith(f"{JIRA_BASE}/secure/CreateIssueDetails!init.jspa?")
         assert "pid=10350" in url
-        assert "issuetype=10001" in url
+        assert "issuetype=10014" in url
         assert "priority=Blocker" in url
         assert "labels=conforma%2Cconforma-violation" in url
-        assert "components=DevOps%2CJ+Comp" in url
+        assert "components=J+Comp" in url
         assert "customfield_10855=rhoai-3.6" in url
         assert "Conforma+violation" in url
         assert "%0A" in url
 
     def test_omits_optional_params(self):
         url = mod.build_prefill_url("10350", "r.x", ["a"], [], None, "desc")
-        assert "components=DevOps" in url
+        assert "components" not in url
         assert "customfield_10855" not in url
 
     def test_uses_unique_label_when_release_is_known(self):
@@ -871,7 +877,7 @@ class TestUniqueViolationLabels:
 
     def test_related_search_url_uses_exact_label(self):
         url = mod.build_related_search_url("conforma-rhoai-3-6-odh-vllm-hermetic-task-hermetic")
-        assert "project%20%3D%20RHOAIENG" in url
+        assert "project%20%3D%20RHAI" in url
         assert "labels%20%3D%20%22conforma-rhoai-3-6-odh-vllm-hermetic-task-hermetic%22" in url
 
 
@@ -1345,7 +1351,7 @@ class TestIndependentLabelling:
 
 class TestCreateViolationTicket:
     def test_creates_with_target_version_and_verifies(self, monkeypatch):
-        created_mock = {"key": "RHOAIENG-90000", "url": f"{JIRA_BASE}/browse/RHOAIENG-90000"}
+        created_mock = {"key": "RHAI-90000", "url": f"{JIRA_BASE}/browse/RHAI-90000"}
         create_calls = {}
 
         def fake_create(**kwargs):
@@ -1365,19 +1371,48 @@ class TestCreateViolationTicket:
             },
         )
         result = mod.create_violation_ticket("r.x", ["odh-ogx-core"], ["AI-Guardrails"], "rhoai-3.6", "desc")
-        assert result["created"]["key"] == "RHOAIENG-90000"
+        assert result["created"]["key"] == "RHAI-90000"
         assert result["created"]["labels_ok"] is True
         assert result["created"]["priority_ok"] is True
         assert result["created"]["security_ok"] is True
         assert result["created"]["assignee_ok"] is True
         assert result["created"]["components"] == ["AI-Guardrails"]
+        assert result["created"]["team_ok"] is True
+        assert result["created"]["status_ok"] is True
+        assert result["created"]["observed_team"] == {"id": mod.TEAM_ID}
+        assert result["created"]["observed_status"] == "Refinement"
         assert create_calls["extra_fields"] == {
             mod.TARGET_VERSION_FIELD: [{"name": "rhoai-3.6"}],
             "security": {"name": mod.CONFORMA_JIRA_SECURITY_LEVEL},
             "assignee": None,
+            mod.TEAM_FIELD: {"id": mod.TEAM_ID},
         }
         assert create_calls["priority"] == "Blocker"
         assert create_calls["labels"] == ["conforma", "conforma-violation"]
+
+    def test_team_or_status_verification_failure_preserves_created_identity(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **kwargs: {"key": "RHAI-90001", "url": f"{JIRA_BASE}/browse/RHAI-90001"},
+        )
+        monkeypatch.setattr(mod.jira_ops, "transition_issue", lambda key, name: {"error": "transition denied"})
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "key": key,
+                "status": "New",
+                mod.TEAM_FIELD: {"id": "different-team"},
+            },
+        )
+
+        result = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+
+        assert result["created"]["key"] == "RHAI-90001"
+        assert result["created"]["team_ok"] is False
+        assert result["created"]["status_ok"] is False
+        assert "transition denied" in result["verification_error"]
 
     def test_no_target_version_omits_extra_fields(self, monkeypatch):
         create_calls = {}
@@ -1392,6 +1427,7 @@ class TestCreateViolationTicket:
         assert create_calls["extra_fields"] == {
             "security": {"name": mod.CONFORMA_JIRA_SECURITY_LEVEL},
             "assignee": None,
+            mod.TEAM_FIELD: {"id": mod.TEAM_ID},
         }
         assert result["created"]["labels_ok"] is False
 
@@ -1431,7 +1467,7 @@ class TestCreateViolationTicket:
         assert result["created"]["labels_ok"] is True
         assert result["created"]["priority_ok"] is False
         assert result["verification_error"] == (
-            "Jira create verification did not confirm labels, priority, security level, and unassigned state"
+            "Jira create verification did not confirm labels, priority, security level, unassigned state, Team, and Refinement status"
         )
 
 
@@ -1796,7 +1832,7 @@ def _patch_sync_env(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CA
     return run_dir
 
 
-def _mock_create_success(monkeypatch, key="RHOAIENG-90000"):
+def _mock_create_success(monkeypatch, key="RHAI-90000"):
     monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kw: {"key": key, "url": f"{JIRA_BASE}/browse/{key}"})
     monkeypatch.setattr(
         mod.jira_ops,
@@ -1929,12 +1965,12 @@ class TestSync:
         assert out["release"] == "rhoai-3.6"
         assert out["environment"] == "prod"
         group = out["violations"][0]["groups"][0]
-        assert group["created"]["key"] == "RHOAIENG-90000"
-        assert any(a.startswith("created RHOAIENG-90000") for a in out["actions"])
+        assert group["created"]["key"] == "RHAI-90000"
+        assert any(a.startswith("created RHAI-90000") for a in out["actions"])
         sync_file = tmp_path / "run" / "jira_sync.json"
         assert sync_file.is_file()
         written = json.loads(sync_file.read_text())
-        assert written["violations"][0]["groups"][0]["created"]["key"] == "RHOAIENG-90000"
+        assert written["violations"][0]["groups"][0]["created"]["key"] == "RHAI-90000"
         assert any(item["status"] == "jira_creation_completed" for item in updates)
 
     def test_dry_run_plans_no_writes(self, monkeypatch, tmp_path):
@@ -2025,7 +2061,7 @@ class TestSync:
             },
         )
         out = mod.sync()
-        assert any(a.startswith("created RHOAIENG-90000") for a in out["actions"])
+        assert any(a.startswith("created RHAI-90000") for a in out["actions"])
         assert links == []
         assert out["violations"][0]["groups"][0]["prior_issues"][0]["key"] == "RHOAIENG-70681"
 
@@ -2099,6 +2135,13 @@ class TestDefaultJiraCreationContract:
         assert fully_covered_result["status"] == "fully_covered"
         assert len(result["proposed_creations"]) == 2
         assert len({item["group_id"] for item in result["proposed_creations"]}) == 2
+        proposal = result["proposed_creations"][0]
+        assert proposal["project"] == "RHAI"
+        assert proposal["issue_type"] == "Task"
+        assert proposal["team_field"] == mod.TEAM_FIELD
+        assert proposal["team"] == mod.TEAM_DISPLAY_NAME
+        assert proposal["intended_status"] == "Refinement"
+        assert proposal["jira_components"]
         pending = next(item for item in updates if item["status"] == "jira_creation_pending_confirmation")
         assert pending["step"] == "jira_sync"
         assert pending["outputs"]["preview"]["proposed_creations"] == result["proposed_creations"]
@@ -2154,7 +2197,7 @@ class TestDefaultJiraCreationContract:
 
         def create_issue(**fields):
             create_calls.append(fields)
-            return {"key": "RHOAIENG-91001", "url": f"{JIRA_BASE}/browse/RHOAIENG-91001"}
+            return {"key": "RHAI-91001", "url": f"{JIRA_BASE}/browse/RHAI-91001"}
 
         monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
         monkeypatch.setattr(
@@ -2177,7 +2220,7 @@ class TestDefaultJiraCreationContract:
         assert {"conforma", "conforma-violation"} <= set(create_calls[0]["labels"])
         assert result["status"] == "jira_creation_completed"
         assert result["skipped"][0]["reason"] == "existing_open_ticket"
-        assert result["created"][0]["key"] == "RHOAIENG-91001"
+        assert result["created"][0]["key"] == "RHAI-91001"
 
     def test_confirmed_single_group_success_has_completed_status(self, monkeypatch, tmp_path):
         _run_dir, _preview, _context, _updates = _run_preview(
@@ -2190,7 +2233,7 @@ class TestDefaultJiraCreationContract:
         monkeypatch.setattr(
             mod.jira_ops,
             "create_issue",
-            lambda **fields: {"key": "RHOAIENG-91004", "url": f"{JIRA_BASE}/browse/RHOAIENG-91004"},
+            lambda **fields: {"key": "RHAI-91004", "url": f"{JIRA_BASE}/browse/RHAI-91004"},
         )
         monkeypatch.setattr(
             mod.jira_ops,
@@ -2249,7 +2292,7 @@ class TestDefaultJiraCreationContract:
             calls.append(fields)
             if len(calls) == 1:
                 return {"key": None, "url": None, "error": "invalid component", "retryable": False}
-            return {"key": "RHOAIENG-91002", "url": f"{JIRA_BASE}/browse/RHOAIENG-91002"}
+            return {"key": "RHAI-91002", "url": f"{JIRA_BASE}/browse/RHAI-91002"}
 
         monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
         monkeypatch.setattr(
@@ -2270,7 +2313,7 @@ class TestDefaultJiraCreationContract:
         assert result["status"] == "jira_creation_partial_failure"
         assert len(result["failed"]) == 1
         assert result["failed"][0]["attempts"] == 1
-        assert result["created"][0]["key"] == "RHOAIENG-91002"
+        assert result["created"][0]["key"] == "RHAI-91002"
         assert result["attempts"][result["failed"][0]["group_id"]] == 1
 
 

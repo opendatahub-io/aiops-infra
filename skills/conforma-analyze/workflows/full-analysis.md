@@ -314,7 +314,7 @@ The Jira discovery can take several minutes, so run it through the deterministic
 
 Do not run the presenter until the Jira dry-run has completed successfully. If the long-task status is `failed`, read its log, report the exact error, and stop under the Script Failure Policy.
 
-   The script reads release, environment, coverage violations, and output path from `context.yaml` automatically. The dry-run preview is persisted in `context.yaml` with status `jira_creation_pending_confirmation`; `jira_sync.json` is not written. The standard sync step creates new tickets only after confirmation. It does not update labels on existing tickets, extend existing tickets, or create related-ticket links. Initial labels on a newly created ticket are part of that ticket creation.
+   The script reads release, environment, coverage violations, and output path from `context.yaml` automatically. The dry-run preview is persisted in `context.yaml` with status `jira_creation_pending_confirmation`; `jira_sync.json` is not written. The standard sync step creates new tickets only after confirmation. New tickets are created in `RHAI`, assigned the Team value `Rakesh's Team+`, and transitioned to `Refinement`; their Jira Components remain the discovered Konflux-component-to-Jira-component mapping. Existing tickets remain discoverable through the configured multi-project query scope, including `RHOAIENG`. The step does not update fields on existing tickets, extend existing tickets, or create related-ticket links during the default creation path. label updates, extensions, and links are separate operations. initial labels on new tickets are part of ticket creation, along with the required fields.
 
    **Mandatory presentation gate:** In a separate tool call immediately after the dry-run, run:
 
@@ -334,7 +334,7 @@ Do not run the presenter until the Jira dry-run has completed successfully. If t
 ~/.conforma/bin/conforma_run.sh scripts/conforma_jira_ticket_ops.py create-jiras-for-conforma-violations
 ```
 
-   the standard sync performs ticket creation only. label updates, extensions, and links are separate operations, and initial labels on new tickets are part of ticket creation. The confirmed result writes `jira_sync.json`; the dry-run does not. `jira_sync.json` is authoritative only after the confirmed write run.
+   the standard sync performs ticket creation only. New tickets must be verified in `RHAI`, with Team `Rakesh's Team+`, status `Refinement`, and the discovered Jira Components mapping. If creation succeeds but status or Team verification fails, the created key is recorded as uncertain for reconciliation and is not created again. Label updates, extensions, and links are separate operations, and initial labels and required fields on new tickets are part of ticket creation. The confirmed result writes `jira_sync.json`; the dry-run does not. `jira_sync.json` is authoritative only after the confirmed write run.
 
 10. **Resolution Guide**: The resolution guide is generated deterministically by script and saved to a file. The complete **TODO and DONE preview** is presented in the chat — the full guide is submitted to GitHub. See step 11 for the generation command and presentation rules.
 

@@ -1,6 +1,6 @@
 # Create Conforma Jira tickets in RHAI with Refinement status and Rakesh's Team+
 
-Status: **NOT STARTED**
+Status: **IN PROGRESS — PHASES 1 AND 2 IMPLEMENTATION**
 
 Jira: [RHAIENG-7627 — Show released versions by default in ORG Pulse](https://redhat.atlassian.net/browse/RHAIENG-7627)
 
@@ -23,12 +23,12 @@ Plan: [`.agents/plans/2026-10-08-conforma-analyze-rhai-jira-creation-plan.md`](.
 
 ## Checklist
 
-- [ ] Separate creation-project configuration from discovery/coverage configuration.
-- [ ] Update target-version resolution and prefilled create URLs for `RHAI`.
-- [ ] Add and verify the RHAI team field without changing the discovered Jira Components field.
-- [ ] Transition and verify new tickets as `Refinement`.
-- [ ] Preserve existing confirmation, retry, ambiguity, and no-duplicate behavior.
-- [ ] Add focused tests and pass strict coverage requirements.
+- [x] Separate creation-project configuration from discovery/coverage configuration.
+- [x] Update target-version resolution and prefilled create URLs for `RHAI`.
+- [x] Add and verify the RHAI team field without changing the discovered Jira Components field.
+- [x] Transition and verify new tickets as `Refinement`.
+- [x] Preserve existing confirmation, retry, ambiguity, and no-duplicate behavior.
+- [x] Add focused tests for the implementation slice.
 - [ ] Validate the documented workflow and archive this record under `done/`.
 
 ## Implementation Phases
@@ -53,6 +53,16 @@ Files: `scripts/conforma_jira_ticket_ops.py`, with `tests/unit/test_conforma_jir
 - If creation succeeds but transition or verification fails, preserve the created key as uncertain, stop duplicate creation, and expose deterministic reconciliation details.
 
 Before implementation, record these live RHAI metadata values here: project ID, Task issue-type ID, Team custom-field ID, exact Team value shape, `Refinement` transition name or ID, and required Jira permissions.
+
+Live metadata confirmed on 2026-10-08:
+
+- Project ID: `14071` (`RHAI`).
+- Task issue-type ID: `10014`.
+- Team field: `customfield_10001` (`Team`).
+- Team value: `{ "id": "f83ff8e4-68bf-4ad3-8450-c0b1abcad7fb" }`, displayed by Jira as `RHAI Rakesh's Team+`.
+- Reference issue: `RHAI-6499` is a `Task` in `Refinement`.
+- `Refinement` transition: name `Refinement`, ID `3`.
+- Create/update permissions remain to be confirmed by mocked transition tests and the first authorized dry-run/create workflow.
 
 The persisted result contract is:
 
@@ -82,3 +92,11 @@ The implementation phases, exact files, test expectations, Mermaid flow, review 
 ## Validation record
 
 To be completed after implementation with the exact Jira field identifier, test commands, results, and any live Jira permission limitations. This record stays in `todo/` until the user confirms completion; only then may it move to `done/`.
+
+## Current Progress Handover
+
+- Code changed: `scripts/conforma_jira_ticket_ops.py`, `scripts/jira_ops.py`.
+- Tests changed: `tests/unit/test_conforma_jira_ticket_ops.py`, `tests/unit/test_jira_ops.py`.
+- Focused validation: `python3 -m pytest tests/unit/test_conforma_jira_ticket_ops.py tests/unit/test_jira_ops.py -q` — 327 passed.
+- Remaining validation: full suite, strict script ownership/coverage, path references, workflow determinism, and documentation updates.
+- Known unrelated runtime state: `.local/` remains untracked and was not included in the plan commit.

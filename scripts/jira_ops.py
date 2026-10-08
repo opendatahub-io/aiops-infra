@@ -86,6 +86,21 @@ def verify_auth(url: str | None = None) -> dict:
         return {"ok": False, "user": None, "error": str(exc)}
 
 
+def _serialize_custom_field(value):
+    """Serialize Jira custom-field values into JSON-safe id/name mappings."""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [_serialize_custom_field(item) for item in value]
+    result = {}
+    for attribute in ("id", "name", "value", "key"):
+        if hasattr(value, attribute):
+            attribute_value = getattr(value, attribute)
+            if attribute_value is not None:
+                result[attribute] = str(attribute_value)
+    return result or value
+
+
 def get_issue(issue_key: str, fields: list[str] | None = None) -> dict:
     """Get issue details.
 
@@ -94,7 +109,8 @@ def get_issue(issue_key: str, fields: list[str] | None = None) -> dict:
         fields: Optional list of fields to return. Supported values:
             key, summary, status, issue_type, assignee (always included),
             description, labels, created, creator, reporter, components,
-            fix_versions, priority, resolution, security, url.
+            fix_versions, priority, resolution, security, url, and arbitrary
+            Jira custom field IDs such as ``customfield_10001``.
             If None, returns the base set (key/summary/status/issue_type/assignee).
     """
     extra = set(fields or [])
@@ -137,6 +153,14 @@ def get_issue(issue_key: str, fields: list[str] | None = None) -> dict:
                 result["security"] = getattr(security, "name", None) if security else None
             if "url" in extra:
                 result["url"] = _issue_url(client, issue.key)
+            for field_name in sorted(extra):
+                if field_name.startswith("customfield_"):
+                    missing = object()
+                    value = getattr(issue.fields, field_name, missing)
+                    if value is missing:
+                        result.setdefault("field_errors", []).append(f"{field_name} unavailable")
+                    else:
+                        result[field_name] = _serialize_custom_field(value)
         return result
     except JIRAError as exc:
         return {"key": issue_key, "error": str(exc)}

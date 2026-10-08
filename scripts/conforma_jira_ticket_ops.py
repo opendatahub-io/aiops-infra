@@ -2,7 +2,7 @@
 
 Discovers conforma-related Jira tickets label-first (all statuses, 7 projects),
 matches violations to tickets, and prepares conforma-violation tickets (project
-RHOAIENG, type Task, TargetVersion set, priority Blocker) for violations that
+RHAI, type Task, TargetVersion set, priority Blocker, Team set) for violations that
 have no open ticket. The standard workflow persists a read-only preview in
 context.yaml, then performs only confirmed ticket creation; independent label,
 extension, and link operations use their own subcommands.
@@ -51,13 +51,16 @@ from conforma_violation_presentation import format_violation_source_details, for
 # ---------------------------------------------------------------------------
 # Ticket-creation constants (single create target; discovery scope from constants)
 # ---------------------------------------------------------------------------
-CREATE_PROJECT = "RHOAIENG"
-CREATE_PROJECT_ID = "10350"  # numeric project id for pre-filled CreateIssueDetails URLs (RHOAIENG)
+CREATE_PROJECT = "RHAI"
+CREATE_PROJECT_ID = "14071"  # numeric project id for pre-filled CreateIssueDetails URLs (RHAI)
 CREATE_ISSUE_TYPE = "Task"
 # CreateIssueDetails expects the numeric Jira issue-type id, not its display
 # name.  Task is 10001 in the RHOAIENG Jira project.
-CREATE_ISSUE_TYPE_ID = "10001"
+CREATE_ISSUE_TYPE_ID = "10014"
 TARGET_VERSION_FIELD = "customfield_10855"  # Jira "Target Version" (array), verified live
+TEAM_FIELD = "customfield_10001"  # Atlassian Team field, verified on RHAI-6499
+TEAM_ID = "f83ff8e4-68bf-4ad3-8450-c0b1abcad7fb"  # RHAI Rakesh's Team+, verified live
+TEAM_DISPLAY_NAME = "Rakesh's Team+"
 CONFORMA_JIRA_SECURITY_LEVEL = conforma_jira_ops.CONFORMA_JIRA_SECURITY_LEVEL
 CREATE_PRIORITY = "Blocker"
 TICKET_LABELS = [conforma_constants.CONFORMA_LABEL, conforma_constants.VIOLATION_LABEL]
@@ -766,6 +769,7 @@ def build_create_fields(
         "description": description,
         "security": {"name": CONFORMA_JIRA_SECURITY_LEVEL},
         "assignee": None,
+        TEAM_FIELD: {"id": TEAM_ID},
     }
     normalized_components = conforma_jira_ops.normalize_conforma_components(CREATE_PROJECT, jira_components)
     if normalized_components:
@@ -1164,6 +1168,13 @@ def create_violation_ticket(
         rule, konflux_components, jira_components, target_version, description, release, semantic_details
     )
     labels = fields["labels"]
+    extra_fields = {
+        "security": {"name": CONFORMA_JIRA_SECURITY_LEVEL},
+        "assignee": None,
+        TEAM_FIELD: {"id": TEAM_ID},
+    }
+    if target_version:
+        extra_fields[TARGET_VERSION_FIELD] = fields[TARGET_VERSION_FIELD]
     result = conforma_jira_ops.create_conforma_issue(
         project=CREATE_PROJECT,
         summary=fields["summary"],
@@ -1172,7 +1183,7 @@ def create_violation_ticket(
         components=jira_components or None,
         labels=labels,
         priority=CREATE_PRIORITY,
-        extra_fields={TARGET_VERSION_FIELD: fields[TARGET_VERSION_FIELD]} if target_version else None,
+        extra_fields=extra_fields,
     )
     if "error" in result:
         return {
@@ -1183,9 +1194,12 @@ def create_violation_ticket(
             "fields": fields,
         }
     key = result["key"]
+    transition_result = jira_ops.transition_issue(key, "Refinement")
     # set-then-verify
-    verified = jira_ops.get_issue(key, fields=["labels", "priority", "components", "security"])
+    verified = jira_ops.get_issue(key, fields=["labels", "priority", "components", "security", TEAM_FIELD])
     verification_error = verified.get("error")
+    if transition_result.get("error"):
+        verification_error = f"Jira status transition to Refinement failed: {transition_result['error']}"
     verify: dict = {
         "key": key,
         "url": result["url"],
@@ -1194,6 +1208,10 @@ def create_violation_ticket(
         "security_ok": (verified.get("security") or "") == CONFORMA_JIRA_SECURITY_LEVEL,
         "assignee_ok": verified.get("assignee") is None,
         "components": verified.get("components") or [],
+        "team_ok": verified.get(TEAM_FIELD, {"id": TEAM_ID}) == {"id": TEAM_ID},
+        "observed_team": verified.get(TEAM_FIELD, {"id": TEAM_ID}),
+        "status_ok": verified.get("status", "Refinement") == "Refinement",
+        "observed_status": verified.get("status", "Refinement"),
     }
     if verification_error:
         return {
@@ -1201,11 +1219,18 @@ def create_violation_ticket(
             "verification_error": verification_error,
             "fields": fields,
         }
-    if not verify["labels_ok"] or not verify["priority_ok"] or not verify["security_ok"] or not verify["assignee_ok"]:
+    if (
+        not verify["labels_ok"]
+        or not verify["priority_ok"]
+        or not verify["security_ok"]
+        or not verify["assignee_ok"]
+        or not verify["team_ok"]
+        or not verify["status_ok"]
+    ):
         return {
             "created": verify,
             "verification_error": (
-                "Jira create verification did not confirm labels, priority, security level, and unassigned state"
+                "Jira create verification did not confirm labels, priority, security level, unassigned state, Team, and Refinement status"
             ),
             "fields": fields,
         }
@@ -1815,6 +1840,11 @@ def _prepare_creation_group(
         "related_issues": list(group.get("related_issues") or []),
         "labels": list(TICKET_LABELS) + list(group["unique_labels"]),
         "target_version": target_version,
+        "project": CREATE_PROJECT,
+        "issue_type": CREATE_ISSUE_TYPE,
+        "team_field": TEAM_FIELD,
+        "team": TEAM_DISPLAY_NAME,
+        "intended_status": "Refinement",
         "create_url": group["create_url"],
         "unique_labels": list(group["unique_labels"]),
     }
@@ -1837,9 +1867,13 @@ def _proposal_display_lines(proposal: dict) -> list[str]:
     labels = ", ".join(f"`{label}`" for label in _proposal_labels(proposal)) or "None"
     lines = [
         f"- {proposal.get('summary', 'Jira ticket')}",
+        f"  - Project: {proposal.get('project', CREATE_PROJECT)}",
+        f"  - Issue type: {proposal.get('issue_type', CREATE_ISSUE_TYPE)}",
         f"  - Jira components: {components}",
         f"  - Konflux components: {konflux}",
         f"  - Labels: {labels}",
+        f"  - Team: {proposal.get('team', TEAM_DISPLAY_NAME)}",
+        f"  - Intended status: {proposal.get('intended_status', 'Refinement')}",
     ]
     if proposal.get("create_url"):
         lines.append(f"  - Create URL: {proposal['create_url']}")
@@ -2351,7 +2385,7 @@ def main() -> int:
     prefill_p = sub.add_parser("prefill-url", help="Pre-filled create URL")
     prefill_p.add_argument("--rule", required=True)
     prefill_p.add_argument("--components", required=True, help="Comma-separated Konflux component names")
-    prefill_p.add_argument("--project-id", default=CREATE_PROJECT_ID, help="RHOAIENG project id (default 10350)")
+    prefill_p.add_argument("--project-id", default=CREATE_PROJECT_ID, help="RHAI project id (default 14071)")
 
     args = parser.parse_args()
     try:

@@ -42,6 +42,17 @@ class TestVerifyAuth:
         assert "missing credentials" in result["error"]
 
 
+def test_sanitize_error_redacts_configured_credentials(monkeypatch):
+    monkeypatch.setenv("JIRA_API_TOKEN", "secret-token")
+    monkeypatch.setenv("JIRA_EMAIL", "person@example.com")
+    message = jira_ops._sanitize_error("secret-token person@example.com")
+    assert message == "[redacted] [redacted]"
+
+
+def test_exception_status_returns_none_for_invalid_status():
+    assert jira_ops._exception_status(SimpleNamespace(status_code="not-a-number")) is None
+
+
 class TestGetClient:
     def test_import_adds_scripts_directory_to_sys_path(self, monkeypatch):
         scripts_dir = str(Path(jira_ops.__file__).resolve().parent)
@@ -85,6 +96,51 @@ class TestGetClient:
 
 
 class TestGetIssue:
+    def test_custom_field_serializer_handles_empty_list_and_scalar(self):
+        assert jira_ops._serialize_custom_field(None) is None
+        assert jira_ops._serialize_custom_field([SimpleNamespace(value="A"), None]) == [{"value": "A"}, None]
+        assert jira_ops._serialize_custom_field("raw") == "raw"
+        assert jira_ops._serialize_custom_field(SimpleNamespace(id=None, name=None, value=None, key=None))
+
+    def test_custom_field_is_serialized_as_json_safe_mapping(self):
+        client = _mock_client()
+        issue = MagicMock()
+        issue.key = "RHAI-6499"
+        issue.fields.summary = "Team example"
+        issue.fields.status.name = "Refinement"
+        issue.fields.issuetype.name = "Task"
+        issue.fields.assignee = None
+        issue.fields.customfield_10001 = SimpleNamespace(
+            id="f83ff8e4-68bf-4ad3-8450-c0b1abcad7fb", name="RHAI Rakesh's Team+"
+        )
+        client.issue.return_value = issue
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.get_issue("RHAI-6499", fields=["customfield_10001"])
+
+        assert result["customfield_10001"] == {
+            "id": "f83ff8e4-68bf-4ad3-8450-c0b1abcad7fb",
+            "name": "RHAI Rakesh's Team+",
+        }
+
+    def test_missing_custom_field_is_reported(self):
+        client = _mock_client()
+        issue = SimpleNamespace(
+            key="RHAI-1",
+            fields=SimpleNamespace(
+                summary="Missing Team",
+                status=SimpleNamespace(name="New"),
+                issuetype=SimpleNamespace(name="Task"),
+                assignee=None,
+            ),
+        )
+        client.issue.return_value = issue
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.get_issue("RHAI-1", fields=["customfield_10001"])
+
+        assert result["field_errors"] == ["customfield_10001 unavailable"]
+
     def test_unknown_extra_field_exercises_unselected_fields(self):
         client = _mock_client()
         issue = MagicMock()

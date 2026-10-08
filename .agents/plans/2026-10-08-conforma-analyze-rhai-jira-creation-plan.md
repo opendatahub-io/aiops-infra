@@ -35,11 +35,11 @@ flowchart TD
 
 | Phase and step | Status |
 |---|---|
-| [Phase 1.1 — Separate creation and discovery configuration](#phase-11--separate-creation-and-discovery-configuration) | NOT STARTED |
-| [Phase 1.2 — Preserve RHOAIENG query and coverage behavior](#phase-12--preserve-rhoai-eng-query-and-coverage-behavior) | NOT STARTED |
-| [Phase 2.1 — Confirm and add the RHAI Team field](#phase-21--confirm-and-add-the-rhai-team-field) | NOT STARTED |
-| [Phase 2.2 — Transition and verify Refinement status](#phase-22--transition-and-verify-refinement-status) | NOT STARTED |
-| [Phase 3.1 — Update workflow documentation and TODO handover](#phase-31--update-workflow-documentation-and-todo-handover) | NOT STARTED |
+| [Phase 1.1 — Separate creation and discovery configuration](#phase-11--separate-creation-and-discovery-configuration) | DONE |
+| [Phase 1.2 — Preserve RHOAIENG query and coverage behavior](#phase-12--preserve-rhoai-eng-query-and-coverage-behavior) | DONE |
+| [Phase 2.1 — Confirm and add the RHAI Team field](#phase-21--confirm-and-add-the-rhai-team-field) | DONE |
+| [Phase 2.2 — Transition and verify Refinement status](#phase-22--transition-and-verify-refinement-status) | DONE |
+| [Phase 3.1 — Update workflow documentation and TODO handover](#phase-31--update-workflow-documentation-and-todo-handover) | IN PROGRESS |
 | [Phase 3.2 — Run complete validation and archive the TODO](#phase-32--run-complete-validation-and-archive-the-todo) | NOT STARTED |
 
 ## Global Constraints
@@ -175,4 +175,4 @@ flowchart TD
 - The plan intentionally does not change historical tickets in `RHOAIENG`.
 - Existing-ticket relationship links remain allowed under the current workflow; the change must not update existing ticket fields, labels, status, team, or descriptions.
 - The Jira web page for `RHAI-6499` was inaccessible to the planning tool; implementation must inspect Jira metadata or an authenticated issue response before choosing the team custom-field identifier.
-- No implementation files were changed while creating this plan.
+- Implementation is in progress. The current implementation slice modifies `scripts/conforma_jira_ticket_ops.py`, `scripts/jira_ops.py`, their owner tests, and the Conforma Analyze workflow documentation; the TODO file is the canonical execution handover.
