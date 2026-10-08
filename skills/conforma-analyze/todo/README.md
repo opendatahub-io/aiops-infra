@@ -29,6 +29,7 @@ contains only active and outstanding work.
 | [conforma-jira-security-and-triage.md](conforma-jira-security-and-triage.md) | Enforce Red Hat Employee security, unassigned triage, and project-scoped DevOps ownership | PLAN READY — AWAITING IMPLEMENTATION | Shared Conforma Jira creation and current-release repair |
 | [jira-ticket-provenance-links.md](jira-ticket-provenance-links.md) | Add commit-pinned source CSV and resolution-guide links to Conforma Jira descriptions | NOT STARTED | Fetch metadata, Jira creation, and resolution-guide submission |
 | [conforma-violation-jiras-context-confirmation.md](conforma-violation-jiras-context-confirmation.md) | Add a release-specific Jira JQL link for Conforma-violation tickets to context confirmation | NOT STARTED | Existing context confirmation renderer and release Target Version resolution |
+| [conforma-jira-creation-project-status-team.md](conforma-jira-creation-project-status-team.md) | Create new Conforma Jira tickets in `RHAI`, status `Refinement`, team `Rakesh's Team+`, while retaining `RHOAIENG` for discovery and coverage | NOT STARTED | Existing confirmed Jira creation workflow; live RHAI team-field metadata |
 
 ## Execution order
 
