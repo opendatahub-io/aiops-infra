@@ -28,6 +28,7 @@ contains only active and outstanding work.
 | [conforma-jira-violation-identity.md](conforma-jira-violation-identity.md) | Align Conforma Jira grouping, labels, Target Version, reopening, and append-only DevOps ownership | PLAN READY — AWAITING IMPLEMENTATION | C13/C14 Jira discovery and ticket workflows |
 | [conforma-jira-security-and-triage.md](conforma-jira-security-and-triage.md) | Enforce Red Hat Employee security, unassigned triage, and project-scoped DevOps ownership | PLAN READY — AWAITING IMPLEMENTATION | Shared Conforma Jira creation and current-release repair |
 | [jira-ticket-provenance-links.md](jira-ticket-provenance-links.md) | Add commit-pinned source CSV and resolution-guide links to Conforma Jira descriptions | NOT STARTED | Fetch metadata, Jira creation, and resolution-guide submission |
+| [conforma-violation-jiras-context-confirmation.md](conforma-violation-jiras-context-confirmation.md) | Add a release-specific Jira JQL link for Conforma-violation tickets to context confirmation | NOT STARTED | Existing context confirmation renderer and release Target Version resolution |
 
 ## Execution order
 

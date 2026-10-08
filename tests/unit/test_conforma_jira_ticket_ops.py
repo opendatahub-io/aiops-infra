@@ -128,6 +128,92 @@ class TestBuildTicketSummary:
         assert "[conforma]" not in title
         assert "(openssl-1.1)" in title
 
+    def test_compacts_long_component_summary_under_jira_limit(self):
+        components = [f"component-{index}-with-a-long-name-v3-6" for index in range(10)]
+        summary = mod.build_ticket_summary(
+            "sbom_spdx.allowed_package_sources", components, ["https://example.com/" * 20]
+        )
+        assert len(summary) <= mod.MAX_JIRA_SUMMARY_LENGTH
+        assert summary.startswith("Conforma violation: sbom_spdx.allowed_package_sources in component-0")
+        assert "+9 components" in summary
+
+    def test_raises_when_rule_cannot_fit_summary_limit(self):
+        with pytest.raises(mod.JiraSummaryError, match="cannot fit"):
+            mod.build_ticket_summary("r" * mod.MAX_JIRA_SUMMARY_LENGTH, ["component"])
+
+    def test_compacts_an_individually_long_component(self):
+        summary = mod.build_ticket_summary("rule", ["x" * 500])
+        assert len(summary) <= mod.MAX_JIRA_SUMMARY_LENGTH
+        assert summary.endswith("…")
+
+    def test_summary_boundaries_are_deterministic(self):
+        prefix = "Conforma violation: rule in "
+        for target_length in (254, 255):
+            component = "x" * (target_length - len(prefix))
+            summary = mod.build_ticket_summary("rule", [component])
+            assert len(summary) == target_length
+        over_limit = "x" * (256 - len(prefix))
+        compacted = mod.build_ticket_summary("rule", [over_limit])
+        assert len(compacted) <= mod.MAX_JIRA_SUMMARY_LENGTH
+
+    def test_compacted_proposal_description_preserves_all_details(self, monkeypatch):
+        components = [f"component-{index}-v3-6" for index in range(10)]
+        details = ["https://example.com/package-a", "https://example.com/package-b"]
+        prepared = {"rule": "sbom_spdx.allowed_package_sources"}
+        group = {
+            "group_id": "group",
+            "jira_component": "DevOps",
+            "team": None,
+            "konflux_components": components,
+            "prior_issues": [],
+            "unique_labels": ["label"],
+        }
+        violation = {
+            "semantic_details": details,
+            "descriptions": ["description"],
+            "messages": ["message"],
+            "solution": "solution",
+        }
+        monkeypatch.setattr(mod.conforma_jira_ops, "normalize_conforma_components", lambda *_: ["DevOps"])
+        result = mod._prepare_creation_group(prepared, group, violation, "rhoai-3.6", "prod", "3.6 GA")
+        assert result["creation"]["summary_compacted"] is True
+        assert all(component in result["creation"]["description"] for component in components)
+        assert all(detail in result["creation"]["description"] for detail in details)
+
+    def test_summary_metadata_is_stable_and_records_compaction(self):
+        metadata = mod.build_ticket_summary_metadata("rule", ["a", "b"])
+        assert metadata == {"summary": "Conforma violation: rule in a, b", "compacted": False, "original_length": 32}
+        long_metadata = mod.build_ticket_summary_metadata("rule", ["x" * 500])
+        assert long_metadata["compacted"] is True
+        assert long_metadata["original_length"] > mod.MAX_JIRA_SUMMARY_LENGTH
+
+
+class TestRelatedLinkType:
+    def test_selects_preferred_supported_name_case_insensitively(self):
+        assert mod.select_related_link_type(["Blocks", "relates to"]) == "relates to"
+
+    def test_returns_none_without_supported_name(self):
+        assert mod.select_related_link_type(["Blocks", "Duplicates"]) is None
+
+    def test_discovery_failure_is_structured_warning(self, monkeypatch):
+        monkeypatch.setattr(mod.jira_ops, "get_issue_link_types", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+        selected, warning = mod.resolve_related_link_type()
+        assert selected is None
+        assert "Could not discover" in warning
+
+    def test_discovery_without_supported_type_is_structured_warning(self, monkeypatch):
+        monkeypatch.setattr(mod.jira_ops, "get_issue_link_types", lambda: ["Blocks"])
+        selected, warning = mod.resolve_related_link_type()
+        assert selected is None
+        assert "No supported" in warning
+
+    def test_discovery_selects_supported_type(self, monkeypatch):
+        monkeypatch.setattr(mod.jira_ops, "get_issue_link_types", lambda: ["Blocks", "Relates to"])
+        assert mod.resolve_related_link_type() == ("Relates to", None)
+
+    def test_strict_rule_match_rejects_empty_rule(self):
+        assert mod.strict_rule_matches({"summary": "anything"}, "") is False
+
 
 class TestStripVersionSuffix:
     def test_strips_suffix(self):
@@ -192,6 +278,19 @@ class TestRuleMatches:
     def test_no_match(self):
         ticket = {"summary": "completely unrelated", "description": ""}
         assert mod.rule_matches(ticket, "hermetic_task.hermetic") is False
+
+    def test_tfa_failed_test_text_is_not_strict_conforma_rule_evidence(self):
+        ticket = {
+            "key": "RHOAIENG-99067",
+            "summary": "[testops] Failed test: test_cluster_node_healthy",
+            "description": (
+                "TFA Sign-Off workflow failed for RHOAI 3.6.0-ea.2. The test test_cluster_node_healthy failed."
+            ),
+            "comments": [],
+            "history": [],
+        }
+        assert mod.rule_matches(ticket, "test.no_failed_tests") is True
+        assert mod.strict_rule_matches(ticket, "test.no_failed_tests") is False
 
 
 class TestMatchViolationToTickets:
@@ -824,11 +923,27 @@ class TestPlanSelfHealLabels:
                 "key": "K-1",
                 "labels": [],
                 "summary": "Conforma violation: r in a",
-                "c14_evidence": [{"classification": "confirmed_conforma_violation"}],
+                "c14_evidence": [{"classification": "confirmed_conforma_violation", "strict_rule_match": True}],
             }
         ]
         plan = mod.plan_self_heal_labels(tickets, confirmed_only=True)
         assert plan[0]["add"] == ["conforma", "conforma-violation"]
+
+    def test_confirmed_only_requires_strict_rule_evidence(self):
+        tickets = [
+            {
+                "key": "RHOAIENG-98977",
+                "labels": [],
+                "summary": "[Training Kubeflow] Failed test: test_data_science_cluster_healthy",
+                "c14_evidence": [
+                    {
+                        "classification": "confirmed_conforma_violation",
+                        "strict_rule_match": False,
+                    }
+                ],
+            }
+        ]
+        assert mod.plan_self_heal_labels(tickets, confirmed_only=True) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1000,6 +1115,67 @@ class TestSelfHealLabels:
 
 
 class TestIndependentLabelling:
+    def test_label_step_requires_strict_current_violation_evidence(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            mod,
+            "_load_context",
+            lambda: (tmp_path, {"application": {"release": "rhoai-3.6"}, "environment": "prod"}),
+        )
+        (tmp_path / "coverage.json").write_text("{}")
+        monkeypatch.setattr(mod, "_load_coverage_violations", lambda run_dir: [_violation()])
+        confirmed = {
+            **OPEN_TICKET,
+            "labels": [],
+        }
+        unrelated_tfa_tickets = [
+            {
+                "key": "RHOAIENG-99067",
+                "summary": "[testops] Failed test: test_cluster_node_healthy",
+                "description": "TFA Sign-Off workflow failed for RHOAI 3.6.0-ea.2.",
+                "labels": ["test-failed"],
+                "components": ["TestOps"],
+                "target_versions": [],
+            },
+            {
+                "key": "RHOAIENG-98977",
+                "summary": "[Training Kubeflow] Failed test: test_data_science_cluster_healthy",
+                "description": "TFA Sign-Off workflow failed for RHOAI 3.6.0.",
+                "labels": ["test-failed"],
+                "components": ["Training Kubeflow"],
+                "target_versions": [],
+            },
+            {
+                "key": "RHOAIENG-98976",
+                "summary": "[Serving Orchestration] Failed test: test_data_science_cluster_healthy",
+                "description": "TFA Sign-Off workflow failed for RHOAI 3.6.0.",
+                "labels": ["test-failed"],
+                "components": ["Serving Orchestration"],
+                "target_versions": [],
+            },
+        ]
+        monkeypatch.setattr(
+            mod,
+            "discover_conforma_tickets",
+            lambda **kwargs: [confirmed, *unrelated_tfa_tickets],
+        )
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+
+        result = mod.label_conforma_tickets()
+
+        assert [action["key"] for action in result["actions"]] == ["RHOAIENG-80001"]
+        assert {record["key"] for record in result["discovery"]} == {
+            "RHOAIENG-80001",
+            "RHOAIENG-99067",
+            "RHOAIENG-98977",
+            "RHOAIENG-98976",
+        }
+        assert all(
+            not any(action["key"] == key for action in result["actions"])
+            for key in ("RHOAIENG-99067", "RHOAIENG-98977", "RHOAIENG-98976")
+        )
+        saved = json.loads((tmp_path / "jira_labelling.json").read_text())
+        assert saved["discovery"] == result["discovery"]
+
     def test_zero_label_updates_complete_without_confirmation(self, monkeypatch, tmp_path):
         monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {}))
         monkeypatch.setattr(
@@ -1692,6 +1868,7 @@ def _creation_context():
 
 def _run_preview(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CATALOG):
     _patch_two_group_catalog(monkeypatch)
+    monkeypatch.setattr(mod, "resolve_related_link_type", lambda: ("Relates to", None))
     context = _creation_context()
     run_dir = _patch_sync_env(
         monkeypatch,
@@ -2242,6 +2419,18 @@ class TestDefaultJiraCreationRetries:
 
 
 class TestPreviewValidation:
+    def test_rejects_invalid_context_shapes(self, tmp_path):
+        with pytest.raises(mod.JiraCreationPreviewError, match="must be a mapping"):
+            mod.validate_jira_creation_preview(tmp_path, None)
+        with pytest.raises(mod.JiraCreationPreviewError, match="steps must be a mapping"):
+            mod.validate_jira_creation_preview(tmp_path, {"steps": []})
+        with pytest.raises(mod.JiraCreationPreviewError, match="jira_sync must be a mapping"):
+            mod.validate_jira_creation_preview(tmp_path, {"steps": {"jira_sync": []}})
+
+    def test_rejects_non_pending_status(self, tmp_path):
+        with pytest.raises(mod.JiraCreationPreviewError, match="requires a current"):
+            mod.validate_jira_creation_preview(tmp_path, {"steps": {"jira_sync": {"status": "completed"}}})
+
     def test_persisting_a_new_preview_clears_prior_creation_progress(self, monkeypatch, tmp_path):
         updates = []
         monkeypatch.setattr(
@@ -2818,6 +3007,19 @@ class TestMain:
         assert mod.main() == 1
         assert "ERROR: no active run" in capsys.readouterr().err
 
+    def test_summary_error_returns_structured_json(self, monkeypatch, capsys):
+        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations", "--dry-run")
+        monkeypatch.setattr(
+            mod,
+            "sync",
+            lambda dry_run=False: (_ for _ in ()).throw(mod.JiraSummaryError("summary cannot fit")),
+        )
+        assert mod.main() == 1
+        assert json.loads(capsys.readouterr().err) == {
+            "error": "jira_summary_invalid",
+            "message": "summary cannot fit",
+        }
+
 
 class TestRemainingCoveragePaths:
     def test_components_overlap_matches_nested_component_stem(self, monkeypatch):
@@ -2870,7 +3072,9 @@ class TestRemainingCoveragePaths:
         monkeypatch.setattr(
             mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
         )
-        monkeypatch.setattr(mod.conforma_jira_ops, "_canonical_target_version", lambda value, include_product=True: str(value))
+        monkeypatch.setattr(
+            mod.conforma_jira_ops, "_canonical_target_version", lambda value, include_product=True: str(value)
+        )
 
         class SameScore:
             def ratio(self):
@@ -2934,8 +3138,31 @@ class TestRemainingCoveragePaths:
             },
         )
         monkeypatch.setattr(mod.jira_ops, "link_issues", lambda *args, **kwargs: {"linked": True})
+        monkeypatch.setattr(mod, "resolve_related_link_type", lambda: ("Relates to", None))
         result = mod._apply_preview(_run_dir, pending_context, preview)
-        assert result["created"][0]["related_links"] == [{"key": "RHOAIENG-1", "status": "linked"}]
+        assert result["created"][0]["related_links"] == [
+            {"key": "RHOAIENG-1", "status": "linked", "link_type": "Relates to"}
+        ]
+
+    def test_apply_records_link_warning_without_failing_creation(self, monkeypatch, tmp_path):
+        _run_dir, preview, pending_context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[], violations=[_violation()]
+        )
+        preview["proposed_creations"][0]["related_issues"] = [{"key": "RHOAIENG-1"}]
+        monkeypatch.setattr(mod, "resolve_related_link_type", lambda: (None, "unsupported link type"))
+        monkeypatch.setattr(
+            mod,
+            "create_violation_ticket_with_retries",
+            lambda *args, **kwargs: {
+                "status": "created",
+                "attempts": 1,
+                "created": {"key": "RHOAIENG-90000", "url": f"{JIRA_BASE}/browse/RHOAIENG-90000"},
+            },
+        )
+        result = mod._apply_preview(tmp_path, pending_context, preview)
+        assert result["status"] == mod.LINK_WARNING_STATUS
+        assert result["related_link_warnings"] == ["unsupported link type"]
+        assert result["created"][0]["related_links"][0]["status"] == "warning"
 
     def test_proposal_labels_fallback_and_security_repair_errors(self, monkeypatch):
         assert mod._proposal_labels({"unique_labels": ["canonical"]}) == [

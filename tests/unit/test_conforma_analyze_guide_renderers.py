@@ -152,7 +152,11 @@ def test_guide_renderer_direct_jira_and_tooling_paths():
                         "konflux_components": ["component"],
                         "existing": {"key": "JIRA-1", "url": "https://jira"},
                         "prior_issues": [{"key": "JIRA-2", "url": "https://jira/2"}],
-                        "created": {"key": "JIRA-3", "url": "https://jira/3"},
+                        "created": {
+                            "key": "JIRA-3",
+                            "url": "https://jira/3",
+                            "link_warnings": [{"key": "JIRA-2", "error": "unsupported link type"}],
+                        },
                     }
                 ],
             }
@@ -162,6 +166,8 @@ def test_guide_renderer_direct_jira_and_tooling_paths():
     lines: list[str] = []
     renderers.render_jira_tickets(lines, {"rule": "rule"}, sync)
     assert "JIRA-1" in "\n".join(lines)
+    assert "Related-ticket link warnings" in "\n".join(lines)
+    assert "unsupported link type" in "\n".join(lines)
     result = analysis.AnalysisResult(
         upcoming_violations=[object()],
         upcoming_by_code={

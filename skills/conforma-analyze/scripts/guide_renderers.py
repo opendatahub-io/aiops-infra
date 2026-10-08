@@ -399,6 +399,7 @@ def _compute_violation_buckets(
                     "component": comp,
                     "violation_count": _violation_count(rule, comp, by_component_rule),
                     "mr": _find_covering_mr(mrs, comp),
+                    "open_jira_tickets": v.get("open_jira_tickets", []),
                 }
             )
 
@@ -753,21 +754,24 @@ def render_key_takeaways(
     # entry is represented by an em dash in the cell.
     jira_cell_active = True
 
-    def _jira_cell(rule: str, comp: str, covering_mr: dict | None = None) -> str:
+    def _jira_cell(
+        rule: str,
+        comp: str,
+        covering_mr: dict | None = None,
+        open_jira_tickets: list[dict] | None = None,
+    ) -> str:
         sync_entry = _jira_sync_entry(jira_sync, rule)
         refs, create_url, related_search_url, related_label = _sync_component_cells(sync_entry, comp)
         mr_refs = _jira_refs_from_merge_request(covering_mr)
-        existing_keys = {ref.get("key") for ref in refs}
-        refs.extend(ref for ref in mr_refs if ref.get("key") not in existing_keys)
-        if not refs and not create_url:
-            cell = "—"
-        elif refs:
-            cell = ", ".join(f"[{r['key']}]({r['url']})" if r.get("url") else r["key"] for r in refs)
-        else:
-            cell = f"[Create]({create_url})"
-        if related_search_url:
-            cell += f", [Search related Jira (label: `{related_label}`)]({related_search_url})"
-        return cell
+        jira_by_stem, unscoped_jiras = _group_jira_tickets_by_component(open_jira_tickets or [])
+        return _build_jira_cell(
+            jira_by_stem.get(_component_stem(comp), []),
+            unscoped_jiras,
+            [*refs, *mr_refs],
+            create_url,
+            related_search_url,
+            related_label,
+        )
 
     def _detail_continuation_rows_jira(rule: str, comp: str, trailing_empty: int) -> list[str]:
         """Detail continuation rows with an empty Jira cell when the column is active."""
@@ -911,7 +915,11 @@ def render_key_takeaways(
         for row_num, entry in enumerate(no_mr_entries, 1):
             violation_cell = _format_violation_cell(entry["rule"], entry["component"])
             row = f"| {row_num} | {violation_cell} | {_format_component_cell(entry['component'])} | {entry['violation_count']} |"
-            row += f" {_jira_cell(entry['rule'], entry['component'], entry.get('mr'))} |" if jira_cell_active else " |"
+            row += (
+                f" {_jira_cell(entry['rule'], entry['component'], entry.get('mr'), entry.get('open_jira_tickets'))} |"
+                if jira_cell_active
+                else " |"
+            )
             no_mr_body.append(row)
             no_mr_body.extend(_detail_continuation_rows_jira(entry["rule"], entry["component"], 2))
     else:
@@ -1676,6 +1684,23 @@ def _jira_sync_entry(jira_sync: dict | None, rule: str) -> dict | None:
     return None
 
 
+def _group_jira_tickets_by_component(tickets: list[dict]) -> tuple[dict[str, list[dict]], list[dict]]:
+    """Group coverage Jira tickets by component stem and retain unscoped tickets."""
+    tickets_by_stem: dict[str, list[dict]] = {}
+    unscoped_tickets: list[dict] = []
+    for ticket in tickets:
+        stems = ticket.get("matched_component_stems", [])
+        if not stems:
+            legacy = ticket.get("matched_component_stem") or ""
+            stems = [legacy] if legacy else []
+        if stems:
+            for stem in stems:
+                tickets_by_stem.setdefault(stem, []).append(ticket)
+        else:
+            unscoped_tickets.append(ticket)
+    return tickets_by_stem, unscoped_tickets
+
+
 def _sync_component_cells(
     sync_entry: dict | None, component: str
 ) -> tuple[list[dict], str | None, str | None, str | None]:
@@ -1852,6 +1877,12 @@ def render_jira_tickets(lines: list[str], violation: dict, jira_sync: dict | Non
         lines.append("- **Created this run:**")
         for c in created_tickets:
             lines.append(f"  - [{c['key']}]({c.get('url') or ''})")
+        link_warnings = [warning for ticket in created_tickets for warning in ticket.get("link_warnings") or []]
+        if link_warnings:
+            lines.append("- **Related-ticket link warnings:**")
+            for warning in link_warnings:
+                detail = warning.get("error") or "Related-ticket link was not created"
+                lines.append(f"  - {warning.get('key')}: {detail}")
     if skipped_groups:
         lines.append("- **Skipped:**")
         for skipped in skipped_groups:
@@ -2160,18 +2191,7 @@ def render_components_table(
             if not any((e.get("mr_iid") or e.get("iid")) == mr_id for e in existing):
                 existing.append(mr)
 
-    jira_by_stem: dict[str, list[dict]] = {}
-    unscoped_jiras: list[dict] = []
-    for jira in violation.get("open_jira_tickets", []):
-        stems = jira.get("matched_component_stems", [])
-        if not stems:
-            legacy = jira.get("matched_component_stem") or ""
-            stems = [legacy] if legacy else []
-        if stems:
-            for stem in stems:
-                jira_by_stem.setdefault(stem, []).append(jira)
-        else:
-            unscoped_jiras.append(jira)
+    jira_by_stem, unscoped_jiras = _group_jira_tickets_by_component(violation.get("open_jira_tickets", []))
 
     include_slack = slack_threads is not None
     if include_slack:

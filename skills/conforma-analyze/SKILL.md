@@ -1,6 +1,6 @@
 ---
 name: conforma-analyze
-description: Fetch and expose RHOAI Conforma violation report data from conforma-reporter. Trace when specific violations appeared or disappeared via CSV git history. Knows about violations only -- not exceptions, policy files, Jira, or GitLab Merge Requests.
+description: Fetch and expose RHOAI Conforma violation report data from conforma-reporter. Trace when specific violations appeared or disappeared via CSV git history. Handles violation analysis and deterministic report cross-reference with Jira and GitLab Merge Requests, but not policy exception management.
 allowed-tools: Bash(python3:*,bash:*,git:*)
 user-invocable: true
 ---
@@ -27,7 +27,7 @@ Prohibited actions — the agent MUST NEVER:
 
 **Output presentation**: See [script-output-presentation.md](../references/script-output-presentation.md). In short: plain-text output goes in a code block (copy-to-clipboard), markdown output is rendered directly. Content is always verbatim — no LLM interpretation. If output is not informative enough, the fix belongs in the script.
 
-**Presentation gate**: Use `present_conforma_output.py context-confirmation` immediately after release-context resolution and `present_conforma_output.py todo-done` after resolution-guide generation. These are the only scripts that add presentation markers or relay-envelope instructions. Relay their complete marked output verbatim; never relay resolver JSON, stop after the TODO group, omit DONE sections, reconstruct, summarize, or replace any generated table with prose.
+**Presentation gate**: Use `present_conforma_output.py context-confirmation` immediately after release-context resolution, `present_conforma_output.py jira-creation` immediately after the Jira dry-run, and `present_conforma_output.py todo-done` after resolution-guide generation. These presenter modes are the only scripts that add presentation markers or relay-envelope instructions. Relay their complete marked output verbatim; never relay resolver JSON, skip the Jira creation question, stop after the TODO group, omit DONE sections, reconstruct, summarize, or replace any generated table with prose. For Jira creation, use only the emitted `question_text` and `question_options`; the exact positive option is `Yes, create Jira tickets`.
 
 If the user only asks "does a report exist?" — answer the existence question (branch check + fetch attempt) and then **ask** whether to run the full analysis. Never produce partial analysis output as a substitute for the full workflow.
 
@@ -51,7 +51,7 @@ The prerequisite command returns a JSON object even when it exits with status 1.
 
 ---
 
-This skill knows about **violations** only. It has no knowledge of exceptions, policy files, Jira tickets, or GitLab Merge Requests. For exception management, see the `conforma-exception` skill. Output from this skill is consumed by `conforma-exception`'s `--assess-expired` mode -- see the "Managing Expired Exceptions" section in `conforma-exception`'s SKILL.md for the full cross-skill workflow.
+This skill analyzes **violations** and performs the report workflow's deterministic cross-reference with Enterprise Contract coverage, Merge Requests, Jira tickets, and Slack. It does not manage policy exceptions; for exception management, see the `conforma-exception` skill. Output from this skill is consumed by `conforma-exception`'s `--assess-expired` mode -- see the "Managing Expired Exceptions" section in `conforma-exception`'s SKILL.md for the full cross-skill workflow.
 
 ## Violations-First Philosophy
 

@@ -533,6 +533,16 @@ def link_issues(from_key: str, to_key: str, link_type: str = "Related") -> dict:
         }
 
 
+def get_issue_link_types() -> list[str]:
+    """Return the available Jira issue-link type names in API order."""
+    client = get_client()
+    link_types = client.issue_link_types()
+    names = [
+        str(getattr(link_type, "name", "")).strip() for link_type in link_types if getattr(link_type, "name", None)
+    ]
+    return [name for name in names if name]
+
+
 def delete_issue_link(link_id: str) -> dict:
     """Delete an issue link by ID.
 

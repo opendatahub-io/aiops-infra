@@ -7,6 +7,7 @@ import importlib
 import runpy
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1093,6 +1094,20 @@ class TestLinkIssuesErrors:
             result = jira_ops.link_issues("A-1", "B-2")
         assert result["ok"] is False
         assert result["error"] == "boom"
+
+
+class TestIssueLinkTypes:
+    def test_returns_nonempty_link_type_names(self):
+        client = _mock_client()
+        client.issue_link_types.return_value = [SimpleNamespace(name="Relates to"), SimpleNamespace(name="Blocks")]
+        with patch.object(jira_ops, "get_client", return_value=client):
+            assert jira_ops.get_issue_link_types() == ["Relates to", "Blocks"]
+
+    def test_omits_link_types_without_names(self):
+        client = _mock_client()
+        client.issue_link_types.return_value = [SimpleNamespace(name=""), SimpleNamespace(name=None)]
+        with patch.object(jira_ops, "get_client", return_value=client):
+            assert jira_ops.get_issue_link_types() == []
 
 
 class TestDeleteIssueLink:

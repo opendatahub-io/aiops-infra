@@ -11,9 +11,13 @@ active and outstanding work.
 | Doc | Item | Status | Depends on |
 |---|---|---|---|
 | [slack-channel-typo-rhoai-conforma.md](slack-channel-typo-rhoai-conforma.md) | Fix the `#conforma` / `#rhoai-conforma` channel typo across scripts, skills, and other files; establish a single source of truth for the channel name | NOT STARTED | Verify the actual report-notification channel |
+| [conforma-tool-execution-bridge-max-output-tokens.md](conforma-tool-execution-bridge-max-output-tokens.md) | Investigate and fix the global tool-execution bridge rejection of `max_output_tokens` during Conforma commands | NOT STARTED | Access to the platform execution-bridge implementation and tests |
+| [conforma-jira-ticket-environment-prefixes.md](conforma-jira-ticket-environment-prefixes.md) | Prefix Conforma-created Jira ticket summaries with `[prod]` or `[stage/rc]` based on the report-run environment | NOT STARTED | Identify the authoritative report-run environment field |
 
 ## Execution order
 
 ```
 slack-channel-typo-rhoai-conforma (independent)
+conforma-tool-execution-bridge-max-output-tokens (independent)
+conforma-jira-ticket-environment-prefixes (independent)
 ```

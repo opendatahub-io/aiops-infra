@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import runpy
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -108,6 +109,10 @@ def _api_response(runs, status_code=200):
 
 
 class TestClassifyHealth:
+    @staticmethod
+    def _now():
+        return datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
+
     def test_healthy_latest_success(self):
         runs = [
             check_tooling_health._parse_run(_make_run(1, conclusion="success")),
@@ -169,6 +174,84 @@ class TestClassifyHealth:
             {"status": "completed", "conclusion": "success"},
         ]
         assert check_tooling_health._count_consecutive_failures(runs) == 1
+
+    def test_recent_completed_run_is_fresh_at_72_hour_boundary(self):
+        now = self._now()
+        run = check_tooling_health._parse_run(
+            _make_run(1, updated=(now - timedelta(hours=72)).isoformat().replace("+00:00", "Z"))
+        )
+
+        health = check_tooling_health._classify_health([run], now=now)
+
+        assert health["status"] == "healthy"
+        assert health["recent_run_within_window"] is True
+        assert health["recent_run_cutoff"] == "2026-06-17T12:00:00Z"
+
+    def test_completed_run_older_than_72_hours_is_stale(self):
+        now = self._now()
+        run = check_tooling_health._parse_run(
+            _make_run(1, updated=(now - timedelta(hours=72, seconds=1)).isoformat().replace("+00:00", "Z"))
+        )
+
+        health = check_tooling_health._classify_health([run], now=now)
+
+        assert health["recent_run_within_window"] is False
+
+    def test_recent_in_progress_run_uses_created_timestamp(self):
+        now = self._now()
+        run = check_tooling_health._parse_run(
+            _make_run(
+                1,
+                status="in_progress",
+                conclusion=None,
+                created=(now - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+                updated="",
+            )
+        )
+
+        health = check_tooling_health._classify_health([run], now=now)
+
+        assert health["status"] == "in_progress"
+        assert health["recent_run_within_window"] is True
+
+    def test_old_in_progress_run_is_stale_even_with_recent_update(self):
+        now = self._now()
+        run = check_tooling_health._parse_run(
+            _make_run(
+                1,
+                status="in_progress",
+                conclusion=None,
+                created=(now - timedelta(hours=72, seconds=1)).isoformat().replace("+00:00", "Z"),
+                updated=(now - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+            )
+        )
+
+        health = check_tooling_health._classify_health([run], now=now)
+
+        assert health["status"] == "in_progress"
+        assert health["recent_run_within_window"] is False
+
+    def test_invalid_run_timestamp_is_stale(self):
+        run = check_tooling_health._parse_run(_make_run(1, updated="not-a-timestamp"))
+
+        health = check_tooling_health._classify_health([run], now=self._now())
+
+        assert health["recent_run_within_window"] is False
+
+    def test_missing_run_timestamp_is_stale(self):
+        assert check_tooling_health._run_is_recent({}, self._now(), timedelta(days=3)) is False
+
+    def test_non_string_run_timestamp_is_stale(self):
+        run = {"status": "completed", "updated_at": 12345}
+
+        assert check_tooling_health._run_is_recent(run, self._now(), timedelta(days=3)) is False
+
+    def test_naive_run_timestamp_is_treated_as_utc(self):
+        run = check_tooling_health._parse_run(_make_run(1, updated="2026-06-20T11:00:00"))
+
+        health = check_tooling_health._classify_health([run], now=self._now())
+
+        assert health["recent_run_within_window"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -398,6 +481,94 @@ class TestCheckAllTools:
         tool = result["tools"][0]
         assert tool["health"]["status"] == "unhealthy"
         assert tool["health"]["consecutive_failures"] == 2
+
+    @patch("check_tooling_health.github_ops.get_token")
+    @patch("check_tooling_health.requests.get")
+    def test_recent_unhealthy_result_does_not_ask_for_confirmation(self, mock_get, mock_token):
+        mock_token.return_value = "ghp_test123"
+        now = datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
+        runs = [
+            _make_run(
+                3,
+                conclusion="failure",
+                updated=(now - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+            )
+        ]
+        mock_get.return_value = _api_response(runs)
+
+        with patch("check_tooling_health.load_catalog", return_value=SAMPLE_CATALOG):
+            result = check_tooling_health.check_all_tools("rhoai-3.5-ea.1", environment="prod", now=now)
+
+        assert result["overall_health"] == "unhealthy"
+        assert result["tools"][0]["health"]["recent_run_within_window"] is True
+        assert "question_text" not in result
+
+    @patch("check_tooling_health.github_ops.get_token")
+    @patch("check_tooling_health.requests.get")
+    def test_stale_unhealthy_result_still_asks_for_confirmation(self, mock_get, mock_token):
+        mock_token.return_value = "ghp_test123"
+        now = datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
+        runs = [
+            _make_run(
+                3,
+                conclusion="failure",
+                updated=(now - timedelta(hours=72, seconds=1)).isoformat().replace("+00:00", "Z"),
+            )
+        ]
+        mock_get.return_value = _api_response(runs)
+
+        with patch("check_tooling_health.load_catalog", return_value=SAMPLE_CATALOG):
+            result = check_tooling_health.check_all_tools("rhoai-3.5-ea.1", environment="prod", now=now)
+
+        assert result["overall_health"] == "unhealthy"
+        assert result["tools"][0]["health"]["recent_run_within_window"] is False
+        assert "question_text" in result
+
+    @patch("check_tooling_health.github_ops.get_token")
+    @patch("check_tooling_health.requests.get")
+    def test_recent_in_progress_result_does_not_ask_for_confirmation(self, mock_get, mock_token):
+        mock_token.return_value = "ghp_test123"
+        now = datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
+        runs = [
+            _make_run(
+                2,
+                status="in_progress",
+                conclusion=None,
+                created=(now - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+                updated="",
+            )
+        ]
+        mock_get.return_value = _api_response(runs)
+
+        with patch("check_tooling_health.load_catalog", return_value=SAMPLE_CATALOG):
+            result = check_tooling_health.check_all_tools("rhoai-3.5-ea.1", environment="prod", now=now)
+
+        assert result["overall_health"] == "in_progress"
+        assert result["tools"][0]["health"]["recent_run_within_window"] is True
+        assert "question_text" not in result
+
+    @patch("check_tooling_health.github_ops.get_token")
+    @patch("check_tooling_health.requests.get")
+    def test_stale_in_progress_result_still_asks_for_confirmation(self, mock_get, mock_token):
+        mock_token.return_value = "ghp_test123"
+        now = datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
+        runs = [
+            _make_run(
+                2,
+                status="in_progress",
+                conclusion=None,
+                created=(now - timedelta(hours=72, seconds=1)).isoformat().replace("+00:00", "Z"),
+                updated=(now - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+            )
+        ]
+        mock_get.return_value = _api_response(runs)
+
+        with patch("check_tooling_health.load_catalog", return_value=SAMPLE_CATALOG):
+            result = check_tooling_health.check_all_tools("rhoai-3.5-ea.1", environment="prod", now=now)
+
+        assert result["overall_health"] == "in_progress"
+        assert result["tools"][0]["health"]["recent_run_within_window"] is False
+        assert "question_text" in result
 
     @patch("check_tooling_health.github_ops.get_token")
     def test_no_token(self, mock_token):

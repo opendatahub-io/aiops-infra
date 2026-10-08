@@ -300,15 +300,33 @@ python3 scripts/bootstrap_conforma_runtime.py
 
    If the user declines, continue with the remaining analysis. Label planning and application errors must be reported independently and must not prevent the Jira ticket step from running.
 
-9. **Preview and, after confirmation, create Jira tickets for Conforma violations**: Use Bash description: `"Preview or create Jira tickets for Conforma violations"`. After the independent labelling action, run the Jira ticket step with `--dry-run`. This performs read-only discovery and matches tickets independently for every Jira-component group. The dry-run output must list the complete list of Jira tickets that would be created, including each deterministic summary, Jira component, Konflux components, and pre-filled Create URL. Relay that complete list before asking the user to confirm Jira creation, then relay the generated confirmation question from `user_question.question_text` and `user_question.question_options` verbatim.
+9. **Preview and, after confirmation, create Jira tickets for Conforma violations**: Use Bash description: `"Preview or create Jira tickets for Conforma violations"`. After the independent labelling action, run the Jira ticket step with `--dry-run`. This performs read-only discovery and matches tickets independently for every Jira-component group. The dry-run persists the complete preview and its tool-generated `user_question` in `context.yaml`.
+
+The Jira discovery can take several minutes, so run it through the deterministic long-task runner. Launch it first, then run each emitted `next_command` verbatim until the status is `done` or `failed`; if the status is `running`, continue with the newly emitted wait command:
 
 ```bash
-~/.conforma/bin/conforma_run.sh scripts/conforma_jira_ticket_ops.py create-jiras-for-conforma-violations --dry-run
+~/.conforma/bin/conforma_run.sh scripts/run_long_task.py launch jira-creation-preview scripts/conforma_jira_ticket_ops.py -- create-jiras-for-conforma-violations --dry-run
 ```
 
-   The script reads release, environment, coverage violations, and output path from `context.yaml` automatically. The dry-run output contains the complete list of Jira tickets that would be created and the generated confirmation question. The dry-run preview is persisted in `context.yaml` with status `jira_creation_pending_confirmation`; `jira_sync.json` is not written. The standard sync step creates new tickets only after confirmation. It does not update labels on existing tickets, extend existing tickets, or create related-ticket links. Initial labels on a newly created ticket are part of that ticket creation.
+```bash
+~/.conforma/bin/conforma_run.sh scripts/run_long_task.py wait jira-creation-preview --seq 1 --timeout 25
+```
 
-   After the user confirms, run the same command without `--dry-run` in a separate turn. It consumes the exact persisted preview and rejects a missing, stale, or changed preview rather than silently rediscovering work. Creation retries each independent group up to three total attempts, reconciles an ambiguous response before retrying, and continues independent groups after retryable or terminal per-group failures. Authentication and permission failures remain hard stops.
+Do not run the presenter until the Jira dry-run has completed successfully. If the long-task status is `failed`, read its log, report the exact error, and stop under the Script Failure Policy.
+
+   The script reads release, environment, coverage violations, and output path from `context.yaml` automatically. The dry-run preview is persisted in `context.yaml` with status `jira_creation_pending_confirmation`; `jira_sync.json` is not written. The standard sync step creates new tickets only after confirmation. It does not update labels on existing tickets, extend existing tickets, or create related-ticket links. Initial labels on a newly created ticket are part of that ticket creation.
+
+   **Mandatory presentation gate:** In a separate tool call immediately after the dry-run, run:
+
+```bash
+~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py jira-creation
+```
+
+   Relay the presenter output completely and verbatim before asking the user anything. The presenter reads the persisted dry-run preview and emits `pending_confirmation` plus the exact `user_question.question_text` and `user_question.question_options` from the tool output. Do not compose or paraphrase the Jira question. The emitted positive option is exactly `Yes, create Jira tickets`; any other answer skips creation. When the presenter emits `no_action_required`, there are no proposed tickets and the workflow continues without a question. If the presenter exits non-zero or emits an error, stop the workflow and do not run the write command.
+
+   Pass the emitted `question_text` and `question_options` verbatim to AskQuestion. If the user selects any option other than `Yes, create Jira tickets`, do not run the write command.
+
+   After the user selects the exact emitted positive option, run the same command without `--dry-run` in a separate turn. It consumes the exact persisted preview and rejects a missing, stale, or changed preview rather than silently rediscovering work. Creation retries each independent group up to three total attempts, reconciles an ambiguous response before retrying, and continues independent groups after retryable or terminal per-group failures. Authentication and permission failures remain hard stops.
 
    Only a positive response permits the second invocation:
 

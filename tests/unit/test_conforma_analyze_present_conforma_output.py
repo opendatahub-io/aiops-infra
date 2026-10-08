@@ -11,6 +11,7 @@ import pytest
 
 import analyze_csv_report as analysis
 import conforma_context_ops
+import conforma_jira_ticket_ops as jira_ops
 import guide_renderers
 import present_conforma_output as mod
 
@@ -43,8 +44,7 @@ def _preview(
     body: str | None = None,
 ) -> str:
     context = (
-        "### Conforma Workflow — Context Confirmation\n\n"
-        "| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |\n\n"
+        "### Conforma Workflow — Context Confirmation\n\n| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |\n\n"
     )
     todo_numbers = todo_numbers or tuple(range(len(todo_kinds)))
     done_numbers = done_numbers or tuple(range(len(done_kinds)))
@@ -90,10 +90,14 @@ def _preview(
         ]
     )
     source_count = len(todo_kinds) + len(done_kinds)
-    return context + (
-        f"<!-- conforma-violation-accounting: source={source_count}; "
-        f"todo={len(todo_kinds)}; done={len(done_kinds)} -->\n\n"
-    ) + "\n".join(sections)
+    return (
+        context
+        + (
+            f"<!-- conforma-violation-accounting: source={source_count}; "
+            f"todo={len(todo_kinds)}; done={len(done_kinds)} -->\n\n"
+        )
+        + "\n".join(sections)
+    )
 
 
 def test_validate_accepts_complete_mixed_inventory():
@@ -110,12 +114,8 @@ def test_validate_accepts_policy_changed_done_section_without_table():
 
 
 def test_validate_rejects_table_in_prose_only_policy_changed_section():
-    content = _preview().replace(
-        "These violations were resolved by a recent policy change.", _table(), 1
-    )
-    assert "must remain prose-only" in "\n".join(
-        mod.validate_todo_content(content)
-    )
+    content = _preview().replace("These violations were resolved by a recent policy change.", _table(), 1)
+    assert "must remain prose-only" in "\n".join(mod.validate_todo_content(content))
 
 
 def test_validate_accepts_latest_build_missing_section_with_renderer_table():
@@ -150,8 +150,7 @@ def test_rendered_latest_build_missing_section_validates_end_to_end():
     )
     content = (
         "### Conforma Workflow — Context Confirmation\n\n"
-        "| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |\n\n"
-        + rendered
+        "| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |\n\n" + rendered
     )
 
     assert "<!-- conforma-section: latest-build-missing-violations -->" in content
@@ -201,9 +200,7 @@ def test_validate_rejects_warnings_before_done():
     done_start = content.index("## DONE")
     content = content[:done_start] + warnings + content[done_start:]
 
-    assert "WARNINGS section must appear after the DONE section" in "\n".join(
-        mod.validate_todo_content(content)
-    )
+    assert "WARNINGS section must appear after the DONE section" in "\n".join(mod.validate_todo_content(content))
 
 
 def test_validate_rejects_empty_done_body():
@@ -370,8 +367,14 @@ def test_validate_rejects_marker_with_blank_line_before_heading():
     ("content", "expected"),
     [
         ("", "TODO preview is empty"),
-        (_preview().replace("<!-- conforma-violation-accounting:", "<!-- wrong-accounting:"), "exactly one violation accounting marker"),
-        (_preview().replace("source=11; todo=1; done=10", "source=12; todo=1; done=10"), "Violation accounting gate failed"),
+        (
+            _preview().replace("<!-- conforma-violation-accounting:", "<!-- wrong-accounting:"),
+            "exactly one violation accounting marker",
+        ),
+        (
+            _preview().replace("source=11; todo=1; done=10", "source=12; todo=1; done=10"),
+            "Violation accounting gate failed",
+        ),
         (_preview().replace("## TODO", "BEGIN_VERBATIM_TODO_AND_DONE\n## TODO", 1), "presentation markers"),
     ],
 )
@@ -413,13 +416,9 @@ def test_validate_rejects_context_table_without_separator():
 
 
 def test_validate_rejects_context_confirmation_without_table():
-    content = _preview().replace(
-        "| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |", "Context is present."
-    )
+    content = _preview().replace("| Field | Value |\n|---|---|\n| Release | rhoai-3.6 |", "Context is present.")
 
-    assert mod.validate_todo_content(content) == [
-        "Context confirmation section is missing its Markdown table"
-    ]
+    assert mod.validate_todo_content(content) == ["Context confirmation section is missing its Markdown table"]
 
 
 @pytest.mark.parametrize(
@@ -432,9 +431,29 @@ def test_validate_rejects_context_confirmation_without_table():
         {"status": "list", "confirmation_display": "display"},
         {"status": "list", "versions": [], "confirmation_display": "display", "question_text": "q"},
         {"status": "error", "confirmation_display": "display", "question_text": "q"},
-        {"status": "resolved", "confirmation_display": "display", "release": "r", "version_dir": "v", "environment": "e", "question_text": "q", "question_options": []},
-        {"status": "ambiguous", "confirmation_display": "display", "candidates": [{}], "question_text": "q", "question_options": ["yes"]},
-        {"status": "list", "confirmation_display": "display", "versions": [{}], "question_text": "q", "question_options": ["yes"]},
+        {
+            "status": "resolved",
+            "confirmation_display": "display",
+            "release": "r",
+            "version_dir": "v",
+            "environment": "e",
+            "question_text": "q",
+            "question_options": [],
+        },
+        {
+            "status": "ambiguous",
+            "confirmation_display": "display",
+            "candidates": [{}],
+            "question_text": "q",
+            "question_options": ["yes"],
+        },
+        {
+            "status": "list",
+            "confirmation_display": "display",
+            "versions": [{}],
+            "question_text": "q",
+            "question_options": ["yes"],
+        },
         {"status": "error", "confirmation_display": "display", "validation_errors": [""]},
         {"status": "error", "confirmation_display": "BEGIN_CONTEXT_CONFIRMATION_STATUS"},
     ],
@@ -447,7 +466,12 @@ def test_resolve_context_result_rejects_malformed_context_files(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     context = run_dir / "context.yaml"
-    for value, expected in (("[]\n", "root"), ("steps: []\n", "steps"), ("steps:\n  resolve: []\n", "steps.resolve"), ("steps:\n  resolve: {}\n", "result")):
+    for value, expected in (
+        ("[]\n", "root"),
+        ("steps: []\n", "steps"),
+        ("steps:\n  resolve: []\n", "steps.resolve"),
+        ("steps:\n  resolve: {}\n", "result"),
+    ):
         context.write_text(value, encoding="utf-8")
         with pytest.raises(ValueError, match=expected):
             mod.resolve_context_result(run_dir)
@@ -506,8 +530,7 @@ def _context_result(status: str = "resolved") -> dict:
             }
         )
         result["confirmation_display"] += (
-            "\n| **conforma-violation JIRAs for this release** | "
-            "[search](https://jira.example/search) |"
+            "\n| **conforma-violation JIRAs for this release** | [search](https://jira.example/search) |"
         )
         result.update({"release": "rhoai-3.6", "version_dir": "v3.6", "environment": "prod"})
     if status in {"resolved", "ambiguous", "list"}:
@@ -598,7 +621,10 @@ def test_module_entry_point(tmp_path: Path, monkeypatch, capsys):
         ({"status": "error"}, "confirmation_display"),
         ([], "must be a mapping"),
         ({"status": [], "confirmation_display": "display"}, "status must be a non-empty string"),
-        ({"status": "error", "confirmation_display": "display", "question_text": "unexpected"}, "must not contain a question"),
+        (
+            {"status": "error", "confirmation_display": "display", "question_text": "unexpected"},
+            "must not contain a question",
+        ),
     ],
 )
 def test_present_context_confirmation_rejects_invalid_result(tmp_path: Path, result: object, message: str):
@@ -627,3 +653,219 @@ def test_help_exposes_both_presentation_modes(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "context-confirmation" in output
     assert "todo-done" in output
+
+
+def _jira_creation_run(
+    tmp_path: Path,
+    *,
+    proposals: list[dict] | None = None,
+    status: str = jira_ops.DRY_RUN_STATUS,
+    include_question: bool = True,
+    jira_step: dict | None = None,
+) -> Path:
+    run_dir = tmp_path / "jira-run"
+    run_dir.mkdir()
+    (run_dir / "coverage.json").write_text("{}\n", encoding="utf-8")
+    context = {
+        "run": {"id": run_dir.name},
+        "application": {"release": "rhoai-3.6"},
+        "environment": "prod",
+    }
+    preview = {
+        "status": jira_ops.DRY_RUN_STATUS,
+        "release": "rhoai-3.6",
+        "environment": "prod",
+        "generated_at": "2026-10-07T00:00:00Z",
+        "projects_searched": [],
+        "discovered": [],
+        "violations": [],
+        "actions": [],
+        "dry_run": True,
+        "proposed_creations": proposals if proposals is not None else [{"summary": "ticket"}],
+        "created": [],
+        "skipped": [],
+        "failed": [],
+        "uncertain": [],
+        "attempts": {},
+        "progress": [],
+    }
+    metadata = jira_ops._preview_metadata(
+        run_dir,
+        context,
+        "rhoai-3.6",
+        "prod",
+        [],
+        [],
+        [],
+    )
+    preview["preview_metadata"] = metadata
+    preview["preview_id"] = metadata["preview_id"]
+    if include_question:
+        preview["user_question"] = {
+            "question_text": (
+                "Create these 1 Jira ticket(s) with the labels shown below?\n"
+                "| Ticket | labels |\n"
+                "|---|---|\n"
+                "| one | conforma |\n"
+                "Second line stays unchanged."
+            ),
+            "question_options": ["Yes, create Jira tickets", "No, do not create Jira tickets"],
+        }
+    preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
+    context["steps"] = {"jira_sync": jira_step or {"status": status, "preview": preview}}
+    conforma_context_ops.create(run_dir, context)
+    return run_dir
+
+
+def test_present_jira_creation_relays_persisted_question_verbatim(tmp_path: Path):
+    run_dir = _jira_creation_run(tmp_path)
+
+    output = mod.present_jira_creation(run_dir)
+
+    assert output == (
+        "BEGIN_JIRA_CREATION_STATUS\n"
+        "pending_confirmation\n"
+        "END_JIRA_CREATION_STATUS\n"
+        "BEGIN_JIRA_CREATION_QUESTION\n"
+        "Create these 1 Jira ticket(s) with the labels shown below?\n"
+        "| Ticket | labels |\n"
+        "|---|---|\n"
+        "| one | conforma |\n"
+        "Second line stays unchanged.\n\n"
+        "- Yes, create Jira tickets\n"
+        "- No, do not create Jira tickets\n"
+        "END_JIRA_CREATION_QUESTION\n"
+    )
+
+
+def test_present_jira_creation_reports_no_action_when_no_proposals(tmp_path: Path):
+    run_dir = _jira_creation_run(tmp_path, proposals=[], include_question=False)
+
+    output = mod.present_jira_creation(run_dir)
+
+    assert output == ("BEGIN_JIRA_CREATION_STATUS\nno_action_required\nEND_JIRA_CREATION_STATUS\n")
+    assert "BEGIN_JIRA_CREATION_QUESTION" not in output
+
+
+def test_present_jira_creation_fails_when_preview_has_no_question(tmp_path: Path):
+    run_dir = _jira_creation_run(tmp_path, include_question=False)
+
+    with pytest.raises(jira_ops.JiraCreationPreviewError, match="user_question"):
+        mod.present_jira_creation(run_dir)
+
+
+@pytest.mark.parametrize(
+    "question_update",
+    [
+        {"question_text": ""},
+        {"question_options": ["Yes, create Jira tickets"]},
+        {"question_options": ["Create", "Skip"]},
+    ],
+)
+def test_present_jira_creation_rejects_invalid_question_fields(tmp_path: Path, question_update: dict):
+    run_dir = _jira_creation_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["jira_sync"]["preview"]["user_question"].update(question_update)
+    preview = context["steps"]["jira_sync"]["preview"]
+    preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
+    conforma_context_ops.create(run_dir, context)
+
+    with pytest.raises(jira_ops.JiraCreationPreviewError, match="question"):
+        mod.present_jira_creation(run_dir)
+
+
+def test_present_jira_creation_fails_when_preview_status_is_not_pending(tmp_path: Path):
+    run_dir = _jira_creation_run(tmp_path, status="jira_creation_completed")
+
+    with pytest.raises(jira_ops.JiraCreationPreviewError, match="current dry-run preview"):
+        mod.present_jira_creation(run_dir)
+
+
+@pytest.mark.parametrize(
+    ("context_mutation", "message"),
+    [
+        (lambda context: context.update(steps=[]), "steps must be a mapping"),
+        (lambda context: context["steps"].update(jira_sync=[]), "steps.jira_sync must be a mapping"),
+        (lambda context: context.pop("steps"), "current dry-run preview"),
+        (lambda context: context["steps"].pop("jira_sync"), "current dry-run preview"),
+        (lambda context: context["steps"]["jira_sync"].update(preview=[]), "malformed"),
+        (
+            lambda context: (
+                context["steps"]["jira_sync"]["preview"].update(proposed_creations={}),
+                context["steps"]["jira_sync"]["preview"].update(
+                    preview_fingerprint=jira_ops._preview_fingerprint(context["steps"]["jira_sync"]["preview"])
+                ),
+            ),
+            "proposed_creations",
+        ),
+    ],
+)
+def test_present_jira_creation_rejects_malformed_context(tmp_path: Path, context_mutation, message: str):
+    run_dir = _jira_creation_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context_mutation(context)
+    conforma_context_ops.create(run_dir, context)
+
+    with pytest.raises(jira_ops.JiraCreationPreviewError, match=message):
+        mod.present_jira_creation(run_dir)
+
+
+def test_validate_jira_creation_preview_rejects_non_mapping_context(tmp_path: Path):
+    run_dir = _jira_creation_run(tmp_path)
+
+    with pytest.raises(jira_ops.JiraCreationPreviewError, match="context must be a mapping"):
+        jira_ops.validate_jira_creation_preview(run_dir, [])
+
+
+def test_main_dispatches_jira_creation_mode(tmp_path: Path, monkeypatch, capsys):
+    run_dir = _jira_creation_run(tmp_path)
+    expected = "presented jira output\n"
+    calls = []
+
+    def present_jira_creation(path):
+        calls.append(path)
+        return expected
+
+    monkeypatch.setattr(mod, "present_jira_creation", present_jira_creation)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["present_conforma_output.py", "jira-creation", "--run-dir", str(run_dir)],
+    )
+
+    assert mod.main() == 0
+    assert calls == [run_dir]
+    assert capsys.readouterr().out == expected
+
+
+def test_jira_creation_mode_help_and_failure_are_deterministic(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["present_conforma_output.py", "--help"])
+    with pytest.raises(SystemExit, match="0"):
+        mod.main()
+    assert "jira-creation" in capsys.readouterr().out
+
+    run_dir = tmp_path / "invalid-run"
+    run_dir.mkdir()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["present_conforma_output.py", "jira-creation", "--run-dir", str(run_dir)],
+    )
+    assert mod.main() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err
+
+
+def test_script_entrypoint_dispatches_main(tmp_path: Path, monkeypatch, capsys):
+    run_dir = _jira_creation_run(tmp_path, proposals=[], include_question=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["present_conforma_output.py", "jira-creation", "--run-dir", str(run_dir)],
+    )
+
+    with pytest.raises(SystemExit, match="0"):
+        runpy.run_path(mod.__file__, run_name="__main__")
+
+    assert "no_action_required" in capsys.readouterr().out

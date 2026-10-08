@@ -11,7 +11,14 @@ WORKFLOW = REPO_ROOT / "skills" / "conforma-analyze" / "workflows" / "full-analy
 JIRA_CREATION_COMMAND = (
     "~/.conforma/bin/conforma_run.sh scripts/conforma_jira_ticket_ops.py create-jiras-for-conforma-violations"
 )
-JIRA_CREATION_DRY_RUN_COMMAND = f"{JIRA_CREATION_COMMAND} --dry-run"
+JIRA_CREATION_LONG_TASK_COMMAND = (
+    "~/.conforma/bin/conforma_run.sh scripts/run_long_task.py launch jira-creation-preview "
+    "scripts/conforma_jira_ticket_ops.py -- create-jiras-for-conforma-violations --dry-run"
+)
+JIRA_CREATION_DRY_RUN_COMMAND = JIRA_CREATION_LONG_TASK_COMMAND
+JIRA_CREATION_PRESENTER_COMMAND = (
+    "~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py jira-creation"
+)
 
 
 def _workflow_text() -> str:
@@ -78,15 +85,62 @@ def test_workflow_previews_jira_creation_before_confirmation_and_default_creatio
     text = WORKFLOW.read_text(encoding="utf-8")
 
     dry_run_position = text.index(JIRA_CREATION_DRY_RUN_COMMAND)
-    proposed_output_position = text.index("complete list of Jira tickets that would be created", dry_run_position)
-    question_position = text.index("generated confirmation question", proposed_output_position)
+    presenter_position = text.index(JIRA_CREATION_PRESENTER_COMMAND, dry_run_position)
     confirmation_boundary_position = text.index(
-        "Only a positive response permits the second invocation", question_position
+        "Only a positive response permits the second invocation", presenter_position
     )
     default_command_position = text.index(JIRA_CREATION_COMMAND, confirmation_boundary_position)
 
-    assert dry_run_position < proposed_output_position < question_position
-    assert question_position < confirmation_boundary_position < default_command_position
+    assert dry_run_position < presenter_position
+    assert presenter_position < confirmation_boundary_position < default_command_position
+
+
+def test_workflow_runs_jira_dry_run_to_completion_before_presenting_it():
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    launch_position = text.index(JIRA_CREATION_LONG_TASK_COMMAND)
+    wait_position = text.index("wait jira-creation-preview --seq 1 --timeout 25", launch_position)
+    presenter_position = text.index(JIRA_CREATION_PRESENTER_COMMAND, wait_position)
+
+    assert launch_position < wait_position < presenter_position
+    assert "until the status is `done` or `failed`" in text
+    assert "if the status is `running`, continue with the newly emitted wait command" in text
+    assert "Do not run the presenter until the Jira dry-run has completed successfully" in text
+
+
+def test_workflow_relays_jira_question_fields_verbatim_from_presenter():
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "Relay the presenter output completely and verbatim" in text
+    assert "exact `user_question.question_text` and `user_question.question_options` from the tool output" in text
+    assert "Do not compose or paraphrase the Jira question" in text
+    assert "The emitted positive option is exactly `Yes, create Jira tickets`" in text
+    assert "Pass the emitted `question_text` and `question_options` verbatim to AskQuestion" in text
+    assert "If the user selects any option other than `Yes, create Jira tickets`, do not run the write command" in text
+
+
+def test_workflow_treats_jira_presenter_errors_as_terminal():
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "If the presenter exits non-zero or emits an error, stop the workflow" in text
+    assert "do not run the write command" in text
+
+
+def test_workflow_documents_no_action_required_jira_outcome():
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "When the presenter emits `no_action_required`" in text
+    assert "there are no proposed tickets and the workflow continues without a question" in text
+
+
+def test_workflow_removes_contradictory_jira_exclusion_wording():
+    text = _workflow_text()
+
+    assert "not exceptions, policy files, Jira, or GitLab Merge Requests" not in text
+    assert (
+        "This skill knows about **violations** only. It has no knowledge of exceptions, policy files, Jira tickets, or GitLab Merge Requests."
+        not in text
+    )
 
 
 def test_workflow_declares_creation_only_jira_scope():

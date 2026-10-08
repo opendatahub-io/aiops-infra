@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -148,19 +148,50 @@ HEALTH_PRIORITY = {
     "no_runs": 3,
     "healthy": 4,
 }
+REPORT_FRESHNESS_WINDOW = timedelta(days=3)
 
 
-def _classify_health(runs: list[dict]) -> dict:
+def _run_is_recent(run: dict, now: datetime, freshness_window: timedelta) -> bool:
+    """Return whether a workflow run timestamp is within the freshness window."""
+    if run.get("status") == "completed":
+        timestamp_text = run.get("updated_at") or run.get("created_at") or ""
+    else:
+        timestamp_text = run.get("created_at") or ""
+    if not timestamp_text:
+        return False
+    if not isinstance(timestamp_text, str):
+        return False
+
+    try:
+        timestamp = datetime.fromisoformat(timestamp_text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return timestamp >= now - freshness_window
+
+
+def _classify_health(
+    runs: list[dict], now: datetime | None = None, freshness_window: timedelta = REPORT_FRESHNESS_WINDOW
+) -> dict:
     """Classify health status from a list of parsed runs.
 
     Returns a health dict with status, reason, consecutive_failures, last_success.
     """
+    reference_time = now or datetime.now(timezone.utc)
+    freshness = {
+        "recent_run_within_window": any(_run_is_recent(run, reference_time, freshness_window) for run in runs),
+        "recent_run_cutoff": (reference_time - freshness_window).isoformat().replace("+00:00", "Z"),
+    }
+
     if not runs:
         return {
             "status": "no_runs",
             "reason": "No workflow runs found for this branch",
             "consecutive_failures": 0,
             "last_success": None,
+            **freshness,
         }
 
     latest = runs[0]
@@ -177,6 +208,7 @@ def _classify_health(runs: list[dict]) -> dict:
                 "created_at": latest["created_at"],
                 "url": latest["url"],
             },
+            **freshness,
         }
 
     if latest["conclusion"] == "success":
@@ -189,6 +221,7 @@ def _classify_health(runs: list[dict]) -> dict:
                 "completed_at": latest["updated_at"],
                 "url": latest["url"],
             },
+            **freshness,
         }
 
     consecutive = _count_consecutive_failures(runs)
@@ -203,6 +236,7 @@ def _classify_health(runs: list[dict]) -> dict:
         "reason": reason,
         "consecutive_failures": consecutive,
         "last_success": last_success,
+        **freshness,
     }
 
 
@@ -271,6 +305,7 @@ def check_tool_health(
     token: str,
     catalog: dict,
     environment: str,
+    now: datetime | None = None,
 ) -> dict:
     """Check health for a single tool. Returns a tool status dict."""
     tool_config = _get_tool_config(catalog, tool_id) or {}
@@ -298,7 +333,7 @@ def check_tool_health(
 
     raw_runs = result["runs"]
     parsed_runs = [_parse_run(r) for r in raw_runs]
-    health = _classify_health(parsed_runs)
+    health = _classify_health(parsed_runs, now=now)
 
     tool_result = {
         "name": tool_id,
@@ -371,7 +406,13 @@ def _render_display(tools_results: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def check_all_tools(release: str, environment: str, max_runs: int = 5, catalog_path: Path | None = None) -> dict:
+def check_all_tools(
+    release: str,
+    environment: str,
+    max_runs: int = 5,
+    catalog_path: Path | None = None,
+    now: datetime | None = None,
+) -> dict:
     """Check health for all tools defined in the catalog.
 
     Returns the full tooling-health JSON structure.
@@ -399,6 +440,7 @@ def check_all_tools(release: str, environment: str, max_runs: int = 5, catalog_p
             token=token,
             catalog=catalog,
             environment=environment,
+            now=now,
         )
         tools_results.append(tool_result)
 
@@ -412,7 +454,14 @@ def check_all_tools(release: str, environment: str, max_runs: int = 5, catalog_p
         "display": _render_display(tools_results),
     }
 
-    if overall in ("unhealthy", "error"):
+    problematic_tools = [
+        tool for tool in tools_results if tool.get("health", {}).get("status") in ("unhealthy", "error", "in_progress")
+    ]
+    has_stale_problematic_tool = any(
+        not tool.get("health", {}).get("recent_run_within_window", False) for tool in problematic_tools
+    )
+
+    if overall in ("unhealthy", "error") and has_stale_problematic_tool:
         unhealthy = [t for t in tools_results if t.get("health", {}).get("status") in ("unhealthy", "error")]
         parts = []
         for t in unhealthy:
@@ -428,7 +477,7 @@ def check_all_tools(release: str, environment: str, max_runs: int = 5, catalog_p
             "The violation report may be stale or incomplete. Proceed with analysis anyway?"
         )
         result["question_options"] = ["Yes, continue", "No, stop here"]
-    elif overall == "in_progress":
+    elif overall == "in_progress" and has_stale_problematic_tool:
         in_progress = [t for t in tools_results if t.get("health", {}).get("status") == "in_progress"]
         parts = []
         for t in in_progress:

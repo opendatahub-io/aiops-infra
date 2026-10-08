@@ -68,9 +68,21 @@ VIOLATION_LABEL = conforma_constants.VIOLATION_LABEL
 DRY_RUN_STATUS = "jira_creation_pending_confirmation"
 IN_PROGRESS_STATUS = "jira_creation_in_progress"
 COMPLETED_STATUS = "jira_creation_completed"
+LINK_WARNING_STATUS = "jira_creation_completed_with_link_warnings"
 PARTIAL_FAILURE_STATUS = "jira_creation_partial_failure"
 FAILED_STATUS = "jira_creation_failed"
 MAX_CREATE_ATTEMPTS = 3
+MAX_JIRA_SUMMARY_LENGTH = 255
+RELATED_LINK_TYPE_PREFERENCE = ("Relates to", "Related", "Relates")
+
+
+class JiraCreationPreviewError(RuntimeError):
+    """Raised when a Jira creation preview is missing, stale, or malformed."""
+
+
+class JiraSummaryError(RuntimeError):
+    """Raised when a Conforma Jira summary cannot satisfy Jira's constraints."""
+
 
 # Terminal/closed status names (case-insensitive). Anything else counts as open.
 CLOSED_STATUS_NAMES = conforma_constants.CLOSED_STATUS_NAMES
@@ -102,10 +114,55 @@ def is_open(status: str | None) -> bool:
 
 
 def build_ticket_summary(rule: str, konflux_components: list[str], semantic_details: list[str] | None = None) -> str:
-    """Deterministic Jira title with the mandatory Conforma prefix."""
-    comps = ", ".join(konflux_components)
+    """Build a deterministic Jira summary that satisfies Jira's length limit."""
+    return build_ticket_summary_metadata(rule, konflux_components, semantic_details)["summary"]
+
+
+def build_ticket_summary_metadata(
+    rule: str, konflux_components: list[str], semantic_details: list[str] | None = None
+) -> dict:
+    """Build a bounded Jira summary and persistable compaction metadata."""
+    components = [str(component) for component in konflux_components if str(component)] or ["unknown component"]
     title = format_violation_title(rule, semantic_details or [])
-    return f"Conforma violation: {title} in {comps}"
+    preferred = f"Conforma violation: {title} in {', '.join(components)}"
+    if len(preferred) <= MAX_JIRA_SUMMARY_LENGTH:
+        return {"summary": preferred, "compacted": False, "original_length": len(preferred)}
+
+    prefix = f"Conforma violation: {rule} in "
+    component_count = len(components)
+    count_suffix = f" (+{component_count - 1} components)" if component_count > 1 else ""
+    available = MAX_JIRA_SUMMARY_LENGTH - len(prefix) - len(count_suffix)
+    if available < 1:
+        raise JiraSummaryError(f"Conforma rule cannot fit in a Jira summary: {rule}")
+    first_component = components[0]
+    if len(first_component) > available:
+        first_component = first_component[: max(1, available - 1)].rstrip() + "…"
+    return {
+        "summary": f"{prefix}{first_component}{count_suffix}",
+        "compacted": True,
+        "original_length": len(preferred),
+    }
+
+
+def select_related_link_type(available_types: list[str]) -> str | None:
+    """Select a supported related-ticket link type deterministically."""
+    normalized = {str(name).strip().casefold(): str(name).strip() for name in available_types if str(name).strip()}
+    for preferred in RELATED_LINK_TYPE_PREFERENCE:
+        if preferred.casefold() in normalized:
+            return normalized[preferred.casefold()]
+    return None
+
+
+def resolve_related_link_type() -> tuple[str | None, str | None]:
+    """Discover a supported related-ticket link type or return an explicit warning."""
+    try:
+        available_types = jira_ops.get_issue_link_types()
+    except Exception as exc:  # noqa: BLE001 - retain creation result and expose discovery failure
+        return None, f"Could not discover Jira issue-link types: {exc}"
+    selected = select_related_link_type(available_types)
+    if selected is None:
+        return None, f"No supported related-ticket link type found; available types: {available_types}"
+    return selected, None
 
 
 def _label_part(value: str) -> str:
@@ -200,6 +257,31 @@ def rule_matches(ticket: dict, rule: str) -> bool:
     if rule and rule.lower() in text.lower():
         return True
     return conforma_jira_ops._infer_rule_from_text(text, rule) == "confirmed"
+
+
+def strict_rule_matches(ticket: dict, rule: str) -> bool:
+    """Return true only when the exact Conforma rule code is present.
+
+    Generic rule-family inference is useful for finding related Jira tickets,
+    but phrases such as ``Failed test`` are not sufficient evidence to label a
+    ticket as a current Conforma violation.  Label self-healing therefore uses
+    this exact-code check instead of the broader related-ticket matcher.
+    """
+    if not rule:
+        return False
+    comments = " ".join(str(comment.get("body", "")) for comment in ticket.get("comments") or [])
+    history = " ".join(
+        str(item.get("to", "")) for change in ticket.get("history") or [] for item in change.get("items", [])
+    )
+    text = " ".join(
+        [
+            ticket.get("summary", "") or "",
+            ticket.get("description", "") or "",
+            comments,
+            history,
+        ]
+    )
+    return re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(rule)}(?![A-Za-z0-9_.-])", text, re.IGNORECASE) is not None
 
 
 def _version_values(ticket: dict) -> list[tuple[str, str]]:
@@ -323,10 +405,11 @@ def classify_ticket_evidence(ticket: dict, violation: dict, analyzed_release: st
             component_match = True
             component_evidence.append({"field": "jira_components", "value": sorted(jira_components & requested_jira)})
     rule_match = rule_matches(ticket, violation["rule"])
+    strict_rule_match = strict_rule_matches(ticket, violation["rule"])
     labels = set(ticket.get("labels") or [])
     label_match = bool(labels & {CONFORMA_LABEL, VIOLATION_LABEL, LEGACY_EXCEPTION_LABEL})
     mapping_available = ticket.get("jira_field_mapping_status", "available") == "available"
-    if rule_match and component_match and version_match and mapping_available:
+    if strict_rule_match and component_match and version_match and mapping_available:
         classification = "confirmed_conforma_violation"
     elif rule_match or label_match or component_match:
         classification = "possible_conforma_related"
@@ -347,6 +430,7 @@ def classify_ticket_evidence(ticket: dict, violation: dict, analyzed_release: st
         "component_match": component_match,
         "version_match": version_match,
         "rule_match": rule_match,
+        "strict_rule_match": strict_rule_match,
         "label_match": label_match,
         "release_relevance": (
             "targets_current" if version_match else "targets_future" if version_evidence else "no_target_version"
@@ -665,6 +749,7 @@ def build_create_fields(
     target_version: str | None,
     description: str,
     release: str = "",
+    semantic_details: list[str] | None = None,
 ) -> dict:
     """Pure builder for the create-issue payload (shared source of truth for the
     actually-created ticket and the pre-filled URL).
@@ -673,7 +758,7 @@ def build_create_fields(
     """
     fields: dict = {
         "project": {"key": CREATE_PROJECT},
-        "summary": build_ticket_summary(rule, konflux_components),
+        "summary": build_ticket_summary(rule, konflux_components, semantic_details),
         "issuetype": {"name": CREATE_ISSUE_TYPE},
         "labels": list(TICKET_LABELS)
         + ([build_violation_label(release, component, rule) for component in konflux_components] if release else []),
@@ -698,6 +783,7 @@ def build_prefill_url(
     target_version: str | None,
     description: str,
     release: str = "",
+    semantic_details: list[str] | None = None,
 ) -> str:
     """Pure builder for the Jira CreateIssueDetails pre-filled URL.
 
@@ -708,7 +794,7 @@ def build_prefill_url(
     params = {
         "pid": project_id,
         "issuetype": CREATE_ISSUE_TYPE_ID,
-        "summary": build_ticket_summary(rule, konflux_components),
+        "summary": build_ticket_summary(rule, konflux_components, semantic_details),
         "labels": ",".join(
             list(TICKET_LABELS)
             + ([build_violation_label(release, component, rule) for component in konflux_components] if release else [])
@@ -748,7 +834,10 @@ def plan_self_heal_labels(tickets: list[dict], confirmed_only: bool = False) -> 
     for ticket in tickets:
         if confirmed_only and "c14_evidence" in ticket:
             evidence = ticket.get("c14_evidence") or []
-            if not any(item.get("classification") == "confirmed_conforma_violation" for item in evidence):
+            if not any(
+                item.get("classification") == "confirmed_conforma_violation" and item.get("strict_rule_match") is True
+                for item in evidence
+            ):
                 continue
         current = list(ticket.get("labels") or [])
         add: list[str] = []
@@ -1024,6 +1113,14 @@ def label_conforma_tickets(apply: bool = False) -> dict:
         "actions": actions,
         "apply": apply,
         "release": release,
+        "discovery": [
+            {
+                "key": ticket.get("key"),
+                "match_sources": ticket.get("match_sources") or [],
+                "c14_evidence": ticket.get("c14_evidence") or [],
+            }
+            for ticket in tickets
+        ],
     }
     if not apply:
         proposed_lines = [
@@ -1060,9 +1157,12 @@ def create_violation_ticket(
     target_version: str | None,
     description: str,
     release: str = "",
+    semantic_details: list[str] | None = None,
 ) -> dict:
     """Create the conforma-violation ticket (TargetVersion, Blocker). Set-then-verify."""
-    fields = build_create_fields(rule, konflux_components, jira_components, target_version, description, release)
+    fields = build_create_fields(
+        rule, konflux_components, jira_components, target_version, description, release, semantic_details
+    )
     labels = fields["labels"]
     result = conforma_jira_ops.create_conforma_issue(
         project=CREATE_PROJECT,
@@ -1158,9 +1258,10 @@ def create_violation_ticket_with_retries(
     *,
     max_attempts: int = MAX_CREATE_ATTEMPTS,
     sleep_fn=time.sleep,
+    semantic_details: list[str] | None = None,
 ) -> dict:
     """Create one ticket with reconciliation and a bounded three-attempt policy."""
-    summary = build_ticket_summary(rule, konflux_components)
+    summary = build_ticket_summary(rule, konflux_components, semantic_details)
     group = {
         "summary": summary,
         "unique_labels": [build_violation_label(release, component, rule) for component in konflux_components],
@@ -1188,6 +1289,7 @@ def create_violation_ticket_with_retries(
             target_version,
             description,
             release,
+            semantic_details,
         )
         if result.get("created"):
             created = result["created"]
@@ -1508,35 +1610,52 @@ def _preview_metadata(
     return {**identity, "preview_id": _json_digest(identity)}
 
 
-def _pending_preview(run_dir: Path, context: dict) -> dict:
-    """Load and validate the exact dry-run preview required before writes."""
-    step = (context.get("steps") or {}).get("jira_sync") or {}
-    if step.get("status") not in (DRY_RUN_STATUS, IN_PROGRESS_STATUS):
-        raise RuntimeError(
+def validate_jira_creation_preview(run_dir: Path, context: dict, *, allow_in_progress: bool = True) -> dict:
+    """Load and validate the exact dry-run preview required before Jira writes or presentation."""
+    if not isinstance(context, dict):
+        raise JiraCreationPreviewError("Jira creation context must be a mapping")
+    steps = context.get("steps")
+    if not isinstance(steps, dict):
+        raise JiraCreationPreviewError(
+            "Jira creation context steps must be a mapping; current dry-run preview is unavailable"
+        )
+    step = steps.get("jira_sync")
+    if not isinstance(step, dict):
+        raise JiraCreationPreviewError(
+            "Jira creation context steps.jira_sync must be a mapping; current dry-run preview is unavailable"
+        )
+    allowed_statuses = (DRY_RUN_STATUS, IN_PROGRESS_STATUS) if allow_in_progress else (DRY_RUN_STATUS,)
+    if step.get("status") not in allowed_statuses:
+        raise JiraCreationPreviewError(
             "Jira creation requires a current dry-run preview. "
             "Run create-jiras-for-conforma-violations --dry-run first, then confirm it."
         )
     preview = step.get("preview")
     metadata = (preview or {}).get("preview_metadata") if isinstance(preview, dict) else None
     if not isinstance(preview, dict) or not isinstance(metadata, dict):
-        raise RuntimeError("Jira creation preview is missing or malformed; rerun the Jira dry-run")
+        raise JiraCreationPreviewError("Jira creation preview is missing or malformed; rerun the Jira dry-run")
     if metadata.get("run_id") != run_dir.name:
-        raise RuntimeError("Jira creation preview belongs to a different Conforma run")
+        raise JiraCreationPreviewError("Jira creation preview belongs to a different Conforma run")
     metadata_identity = {key: value for key, value in metadata.items() if key != "preview_id"}
     if metadata.get("preview_id") != _json_digest(metadata_identity) or preview.get("preview_id") != metadata.get(
         "preview_id"
     ):
-        raise RuntimeError("Jira creation preview fingerprint is invalid; rerun the Jira dry-run")
+        raise JiraCreationPreviewError("Jira creation preview fingerprint is invalid; rerun the Jira dry-run")
     if preview.get("preview_fingerprint") != _preview_fingerprint(preview):
-        raise RuntimeError("Jira creation preview payload fingerprint is invalid; rerun the Jira dry-run")
+        raise JiraCreationPreviewError("Jira creation preview payload fingerprint is invalid; rerun the Jira dry-run")
     release = _release_from_context(context)
     environment = context.get("environment", "prod")
     if metadata.get("release") != release or metadata.get("environment") != environment:
-        raise RuntimeError("Jira creation preview does not match the current release or environment")
+        raise JiraCreationPreviewError("Jira creation preview does not match the current release or environment")
     coverage_path = run_dir / "coverage.json"
     if not coverage_path.is_file() or metadata.get("coverage_sha256") != _file_digest(coverage_path):
-        raise RuntimeError("Jira creation preview is stale; rerun the Jira dry-run")
+        raise JiraCreationPreviewError("Jira creation preview is stale; rerun the Jira dry-run")
     return preview
+
+
+def _pending_preview(run_dir: Path, context: dict) -> dict:
+    """Load and validate the exact dry-run preview required before writes."""
+    return validate_jira_creation_preview(run_dir, context)
 
 
 def _persist_preview(run_dir: Path, preview: dict) -> None:
@@ -1664,9 +1783,10 @@ def _prepare_creation_group(
         prior_issues=group.get("prior_issues") or [],
         semantic_details=violation.get("semantic_details", []),
     )
-    group["summary"] = build_ticket_summary(
+    summary_metadata = build_ticket_summary_metadata(
         prepared["rule"], group["konflux_components"], violation.get("semantic_details", [])
     )
+    group["summary"] = summary_metadata["summary"]
     group["description"] = description
     group["target_version"] = target_version
     group["jira_components"] = conforma_jira_ops.normalize_conforma_components(CREATE_PROJECT, [jc] if jc else [])
@@ -1678,6 +1798,7 @@ def _prepare_creation_group(
         target_version,
         description,
         release,
+        violation.get("semantic_details", []),
     )
     group["related_search_url"] = build_related_search_url(group["unique_labels"][0])
     group["creation"] = {
@@ -1686,6 +1807,9 @@ def _prepare_creation_group(
         "jira_component": jc,
         "konflux_components": list(group["konflux_components"]),
         "summary": group["summary"],
+        "summary_compacted": summary_metadata["compacted"],
+        "summary_original_length": summary_metadata["original_length"],
+        "semantic_details": list(violation.get("semantic_details", [])),
         "description": description,
         "jira_components": list(group["jira_components"]),
         "related_issues": list(group.get("related_issues") or []),
@@ -1858,6 +1982,10 @@ def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
         }
     )
     _persist_progress(run_dir, output, IN_PROGRESS_STATUS)
+    related_link_type, related_link_warning = resolve_related_link_type()
+    output["related_link_type"] = related_link_type
+    if related_link_warning:
+        output["related_link_warnings"] = [related_link_warning]
     prior_progress = ((context.get("steps") or {}).get("jira_sync") or {}).get("progress") or []
     for progress in prior_progress:
         if progress.get("status") == "created":
@@ -1881,6 +2009,7 @@ def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
             item.get("target_version"),
             item["description"],
             output["release"],
+            semantic_details=item.get("semantic_details") or [],
         )
         output["attempts"][group_id] = result.get("attempts", 0)
         if result["status"] == "created":
@@ -1897,15 +2026,26 @@ def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
                 related_key = related.get("key")
                 if not related_key:
                     continue
-                link_result = jira_ops.link_issues(created["key"], related_key, link_type="Relates")
+                if not related_link_type:
+                    related_links.append(
+                        {
+                            "key": related_key,
+                            "status": "warning",
+                            "error": related_link_warning or "No related-ticket link type is available",
+                        }
+                    )
+                    continue
+                link_result = jira_ops.link_issues(created["key"], related_key, link_type=related_link_type)
                 related_links.append(
                     {
                         "key": related_key,
-                        "status": "linked" if "error" not in link_result else "failed",
+                        "status": "linked" if link_result.get("ok") or link_result.get("linked") else "warning",
+                        "link_type": related_link_type,
                         **({"error": link_result["error"]} if "error" in link_result else {}),
                     }
                 )
             created["related_links"] = related_links
+            created["link_warnings"] = [link for link in related_links if link["status"] == "warning"]
             output["created"].append(created)
             progress = {
                 "group_id": group_id,
@@ -1947,8 +2087,11 @@ def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
         output["progress"].append(progress)
         _persist_progress(run_dir, output, IN_PROGRESS_STATUS)
 
+    has_link_warnings = any(item.get("link_warnings") for item in output["created"])
     if output["failed"] or output["uncertain"]:
         output["status"] = PARTIAL_FAILURE_STATUS if output["created"] or output["skipped"] else FAILED_STATUS
+    elif has_link_warnings:
+        output["status"] = LINK_WARNING_STATUS
     else:
         output["status"] = COMPLETED_STATUS
     output["actions"] = [f"created {item['key']}" for item in output["created"]]
@@ -2236,6 +2379,9 @@ def main() -> int:
             return cmd_prefill_url(args.rule, args.components, args.project_id)
     except jira_ops.JiraSearchError as exc:
         print(json.dumps(exc.to_dict()), file=sys.stderr)
+        return 1
+    except JiraSummaryError as exc:
+        print(json.dumps({"error": "jira_summary_invalid", "message": str(exc)}), file=sys.stderr)
         return 1
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

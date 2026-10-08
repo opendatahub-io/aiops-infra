@@ -3902,6 +3902,67 @@ class TestComputeViolationBuckets:
 
         assert "[RHOAIENG-88509](https://redhat.atlassian.net/browse/RHOAIENG-88509)" in output
 
+    def test_todo_jira_column_uses_coverage_tickets(self):
+        ticket = {
+            "key": "RHOAIENG-98978",
+            "url": "https://redhat.atlassian.net/browse/RHOAIENG-98978",
+            "matched_component_stems": ["comp-a"],
+        }
+        violation = _uncovered_violation("hermetic_task.hermetic", ["comp-a"])
+        violation["open_jira_tickets"] = [ticket]
+        coverage = _make_coverage_data(violations=[violation])
+
+        output = render_key_takeaways(
+            coverage,
+            _make_analysis_result(total_violations=1),
+            {("hermetic_task.hermetic", "comp-a"): 1},
+        )
+
+        todo_one = output.split("### TODO #1", 1)[1].split("\n\n---", 1)[0]
+        assert "[RHOAIENG-98978](https://redhat.atlassian.net/browse/RHOAIENG-98978)" in todo_one
+
+    def test_todo_jira_column_marks_unscoped_tickets_as_possibly_related(self):
+        ticket = {
+            "key": "RHOAIENG-98979",
+            "url": "https://redhat.atlassian.net/browse/RHOAIENG-98979",
+            "matched_component_stems": [],
+        }
+        violation = _uncovered_violation("hermetic_task.hermetic", ["comp-a"])
+        violation["open_jira_tickets"] = [ticket]
+        coverage = _make_coverage_data(violations=[violation])
+
+        output = render_key_takeaways(
+            coverage,
+            _make_analysis_result(total_violations=1),
+            {("hermetic_task.hermetic", "comp-a"): 1},
+        )
+
+        todo_one = output.split("### TODO #1", 1)[1].split("\n\n---", 1)[0]
+        assert "[RHOAIENG-98979](https://redhat.atlassian.net/browse/RHOAIENG-98979) (possibly related)" in todo_one
+
+    def test_todo_jira_column_deduplicates_coverage_and_sync_tickets(self):
+        ticket = {
+            "key": "RHOAIENG-98980",
+            "url": "https://redhat.atlassian.net/browse/RHOAIENG-98980",
+            "matched_component_stems": ["comp-a"],
+        }
+        violation = _uncovered_violation("hermetic_task.hermetic", ["comp-a"])
+        violation["open_jira_tickets"] = [ticket]
+        coverage = _make_coverage_data(violations=[violation])
+        sync = _jira_sync_with_created(
+            "hermetic_task.hermetic", ["comp-a"], "RHOAIENG-98980", "https://redhat.atlassian.net/browse/RHOAIENG-98980"
+        )
+
+        output = render_key_takeaways(
+            coverage,
+            _make_analysis_result(total_violations=1),
+            {("hermetic_task.hermetic", "comp-a"): 1},
+            jira_sync=sync,
+        )
+
+        todo_one = output.split("### TODO #1", 1)[1].split("\n\n---", 1)[0]
+        assert todo_one.count("[RHOAIENG-98980]") == 1
+
     def test_buckets_expiring_tiers(self):
         mr_insuf = _mr(200, "https://example.com/200", ["comp-a"], effective_until="2026-07-01")
         mr_suf = _mr(201, "https://example.com/201", ["comp-b"], effective_until="2026-09-01")

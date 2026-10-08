@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import _setup_env  # noqa: F401
+import conforma_jira_ticket_ops
 import conforma_context_ops
 import yaml
 import conforma_context_confirmation_ops
@@ -32,6 +33,10 @@ BEGIN_CONTEXT_MARKER = "BEGIN_VERBATIM_CONTEXT_CONFIRMATION"
 END_CONTEXT_MARKER = "END_VERBATIM_CONTEXT_CONFIRMATION"
 BEGIN_CONTEXT_QUESTION_MARKER = "BEGIN_CONTEXT_CONFIRMATION_QUESTION"
 END_CONTEXT_QUESTION_MARKER = "END_CONTEXT_CONFIRMATION_QUESTION"
+BEGIN_JIRA_STATUS_MARKER = "BEGIN_JIRA_CREATION_STATUS"
+END_JIRA_STATUS_MARKER = "END_JIRA_CREATION_STATUS"
+BEGIN_JIRA_QUESTION_MARKER = "BEGIN_JIRA_CREATION_QUESTION"
+END_JIRA_QUESTION_MARKER = "END_JIRA_CREATION_QUESTION"
 CONTEXT_CONFIRMATION_HEADING = "### Conforma Workflow — Context Confirmation"
 CONTEXT_STATUSES = {"resolved", "ambiguous", "list", "not_found", "error"}
 QUESTION_STATUSES = {"resolved", "ambiguous", "list"}
@@ -64,9 +69,7 @@ def _section_groups(content: str) -> dict[str, list[tuple[int, str, str, str]]]:
         if warnings_start != -1:
             end = min(end, warnings_start)
         status, number, title = heading.group(1), int(heading.group(2)), heading.group(3)
-        groups.setdefault(status, []).append(
-            (number, title, content[heading.end() : end], marker.group(1))
-        )
+        groups.setdefault(status, []).append((number, title, content[heading.end() : end], marker.group(1)))
     return groups
 
 
@@ -122,10 +125,7 @@ def validate_todo_content(content: str) -> list[str]:
             errors.append("Context confirmation section is missing its Markdown table separator")
 
     groups = _section_groups(content)
-    marked_ranges = {
-        marker.start(): marker.end()
-        for marker in SECTION_MARKER_RE.finditer(content)
-    }
+    marked_ranges = {marker.start(): marker.end() for marker in SECTION_MARKER_RE.finditer(content)}
     for heading in SECTION_HEADING_RE.finditer(content):
         preceding_marker = content.rfind("<!-- conforma-section:", 0, heading.start())
         if preceding_marker not in marked_ranges or content[marked_ranges[preceding_marker] : heading.start()].strip():
@@ -161,11 +161,7 @@ def validate_todo_content(content: str) -> list[str]:
             elif rule is not None and rule.get("prose_only", False) and TABLE_HEADER_RE.search(body):
                 errors.append(f"{status} #{number} must remain prose-only")
 
-    missing = {
-        kind
-        for kind, rule in SECTION_PRESENTATION_RULES.items()
-        if rule["required"] and kind not in seen_kinds
-    }
+    missing = {kind for kind, rule in SECTION_PRESENTATION_RULES.items() if rule["required"] and kind not in seen_kinds}
     for kind in sorted(missing):
         errors.append(f"TODO/DONE section inventory is missing: {kind}")
     if "tooling" not in seen_kinds:
@@ -267,12 +263,19 @@ def validate_context_result(result: object) -> list[str]:
         if not isinstance(question, str) or not question:
             errors.append(f"{status} result requires a non-empty question_text")
         options = result.get("question_options")
-        if not isinstance(options, list) or not options or any(not isinstance(option, str) or not option for option in options):
+        if (
+            not isinstance(options, list)
+            or not options
+            or any(not isinstance(option, str) or not option for option in options)
+        ):
             errors.append(f"{status} result requires a non-empty question_options list of strings")
     elif status_kind in {"not_found", "error"} and ("question_text" in result or "question_options" in result):
         errors.append(f"{status} result must not contain a question")
-    elif status_kind == "list" and isinstance(versions, list) and not versions and (
-        "question_text" in result or "question_options" in result
+    elif (
+        status_kind == "list"
+        and isinstance(versions, list)
+        and not versions
+        and ("question_text" in result or "question_options" in result)
     ):
         errors.append("empty list result must not contain a question")
     if status_kind == "resolved":
@@ -339,10 +342,7 @@ def present_context_confirmation(run_dir: Path) -> str:
     result = resolve_context_result(run_dir)
     status = result["status"]
     display = result["confirmation_display"]
-    output = (
-        f"{BEGIN_CONTEXT_STATUS_MARKER}\n{status}\n{END_CONTEXT_STATUS_MARKER}\n"
-        f"{BEGIN_CONTEXT_MARKER}\n{display}"
-    )
+    output = f"{BEGIN_CONTEXT_STATUS_MARKER}\n{status}\n{END_CONTEXT_STATUS_MARKER}\n{BEGIN_CONTEXT_MARKER}\n{display}"
     if not display.endswith("\n"):
         output += "\n"
     output += f"{END_CONTEXT_MARKER}\n"
@@ -351,6 +351,45 @@ def present_context_confirmation(run_dir: Path) -> str:
         options = "\n".join(f"- {option}" for option in result["question_options"])
         output += f"{BEGIN_CONTEXT_QUESTION_MARKER}\n{question}\n\n{options}\n{END_CONTEXT_QUESTION_MARKER}\n"
     return output
+
+
+def present_jira_creation(run_dir: Path) -> str:
+    """Present the persisted Jira creation question without reconstructing it."""
+    context = conforma_context_ops.load(run_dir)
+    preview = conforma_jira_ticket_ops.validate_jira_creation_preview(
+        run_dir,
+        context,
+        allow_in_progress=False,
+    )
+    proposals = preview.get("proposed_creations")
+    if not isinstance(proposals, list):
+        raise conforma_jira_ticket_ops.JiraCreationPreviewError(
+            "Jira creation preview proposed_creations must be a list"
+        )
+    if not proposals:
+        return f"{BEGIN_JIRA_STATUS_MARKER}\nno_action_required\n{END_JIRA_STATUS_MARKER}\n"
+
+    question = preview.get("user_question")
+    if not isinstance(question, dict):
+        raise conforma_jira_ticket_ops.JiraCreationPreviewError(
+            "Jira creation preview user_question is required when tickets are proposed"
+        )
+    question_text = question.get("question_text")
+    options = question.get("question_options")
+    if not isinstance(question_text, str) or not question_text:
+        raise conforma_jira_ticket_ops.JiraCreationPreviewError(
+            "Jira creation preview question_text must be a non-empty string"
+        )
+    if options != ["Yes, create Jira tickets", "No, do not create Jira tickets"]:
+        raise conforma_jira_ticket_ops.JiraCreationPreviewError(
+            "Jira creation preview question_options must contain the exact creation choices"
+        )
+    rendered_options = "\n".join(f"- {option}" for option in options)
+    return (
+        f"{BEGIN_JIRA_STATUS_MARKER}\npending_confirmation\n{END_JIRA_STATUS_MARKER}\n"
+        f"{BEGIN_JIRA_QUESTION_MARKER}\n{question_text}\n\n{rendered_options}\n"
+        f"{END_JIRA_QUESTION_MARKER}\n"
+    )
 
 
 def main() -> int:
@@ -374,16 +413,35 @@ def main() -> int:
         default=None,
         help="Path to the run directory; auto-discovered from .conforma-active when omitted",
     )
+    jira_parser = subparsers.add_parser(
+        "jira-creation",
+        help="Present the persisted Jira creation question from a dry-run preview",
+    )
+    jira_parser.add_argument(
+        "--run-dir",
+        default=None,
+        help="Path to the run directory; auto-discovered from .conforma-active when omitted",
+    )
     args = parser.parse_args()
 
     try:
         run_dir = conforma_context_ops.discover_run_dir(args.run_dir)
         if args.mode == "context-confirmation":
             output = present_context_confirmation(run_dir)
+        elif args.mode == "jira-creation":
+            output = present_jira_creation(run_dir)
         else:
             todo_path = resolve_todo_path(run_dir)
             output = present_todo(todo_path, run_dir)
-    except (FileNotFoundError, KeyError, OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+    except (
+        FileNotFoundError,
+        KeyError,
+        OSError,
+        ValueError,
+        TypeError,
+        yaml.YAMLError,
+        conforma_jira_ticket_ops.JiraCreationPreviewError,
+    ) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
