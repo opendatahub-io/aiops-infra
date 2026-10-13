@@ -139,6 +139,18 @@ def test_guide_renderer_direct_field_and_resolution_renderers():
     assert "Generated" in renderers.render_metadata_header(
         "rhoai-3.5", "report.csv", "", confirmation_display="| Field | Value |\n|---|---|\n"
     )
+    assert "conforma-violation JIRAs for this release" in renderers.render_metadata_header(
+        "rhoai-3.5", "", "2026-09-29", target_version="3.6 GA RHOAI RELEASE"
+    )
+    no_source_path = renderers.render_metadata_header(
+        "rhoai-3.5",
+        "",
+        "2026-09-29",
+        confirmation_display="| Field | Value |\n|---|---|\n",
+        source_csv_rows=3,
+        total_violations=2,
+    )
+    assert "3" in no_source_path and "2" in no_source_path
 
 
 def test_guide_renderer_direct_jira_and_tooling_paths():
@@ -354,6 +366,13 @@ def test_pending_jira_preview_is_pending_and_not_created():
     assert "https://jira/create-pending" in rendered
     assert "created this run" not in rendered.lower()
 
+    resolution = renderers.render_resolution_guide(
+        {"violations": []},
+        {"violations": []},
+        jira_sync=pending,
+    )
+    assert "Pending proposed Jira summary" in resolution
+
 
 def test_jira_creation_outcomes_render_for_every_violation():
     result = _jira_creation_result_with_all_outcomes()
@@ -468,9 +487,53 @@ def test_tooling_and_detail_fallback_branches_render():
         {("rule", "component"): 1},
         tooling_health_data={"tools": [{"name": "tool", "health": {"status": "error"}}]},
         violations_yaml_data=detail_data,
+        component_link_base="https://konflux.example/components",
     )
     assert "+1 more details" in rendered
     assert "Next steps" in rendered
+
+    fifteen_detail_data = {
+        "violation_data": {
+            "violations_by_rule": {
+                "rule": {
+                    "violation_code": "rule",
+                    "detail_label": "detail",
+                    "semantic_violations": [
+                        {"detail": f"detail-{index}", "components": ["component"]} for index in range(15)
+                    ],
+                }
+            }
+        }
+    }
+    assert "+1 more details" not in renderers.render_key_takeaways(
+        coverage,
+        analysis.AnalysisResult(total_violations=1),
+        {("rule", "component"): 1},
+        violations_yaml_data=fifteen_detail_data,
+    )
+
+    class _FalseOnThirdCheck(dict):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._truthiness = iter((True, True, False))
+
+        def __bool__(self):
+            return next(self._truthiness)
+
+    problem_without_health_details = renderers.render_key_takeaways(
+        coverage,
+        analysis.AnalysisResult(total_violations=1),
+        {("rule", "component"): 1},
+        tooling_health_data=_FalseOnThirdCheck({"tools": [{"name": "tool", "health": {"status": "error"}}]}),
+        violations_yaml_data=detail_data,
+    )
+    assert "workflow is failing" in problem_without_health_details
+    resolution = renderers.render_resolution_guide(
+        coverage,
+        {"violations": []},
+        detail_lookup={("rule", "component"): [f"detail-{index}" for index in range(15)]},
+    )
+    assert "detail-14" in resolution and "+0 more" not in resolution
 
     class _TruthinessSequenceDict(dict):
         def __init__(self, *args, **kwargs):

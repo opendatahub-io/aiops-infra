@@ -10,9 +10,12 @@ from urllib.parse import quote
 from datetime import datetime, timezone
 from pathlib import Path
 import conforma_counting  # noqa: E402
-from conforma_violation_presentation import format_violation_source_details, format_violation_title  # noqa: E402
+from conforma_violation_presentation import (  # noqa: E402
+    build_semantic_detail_lookup,
+    format_violation_source_details,
+    format_violation_title,
+)
 import release_dates  # noqa: E402
-from parse_violations import build_semantic_detail_lookup  # noqa: E402
 import analyze_csv_report as analysis  # noqa: E402
 import conforma_release_component_ops  # noqa: E402
 import konflux_environment  # noqa: E402

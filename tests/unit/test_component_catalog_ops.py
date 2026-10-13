@@ -346,7 +346,9 @@ class TestRepositoryOperations:
     def test_ensure_software_catalog_reports_auth_and_layout_errors(self, tmp_path, monkeypatch):
         import gitlab_ops
 
-        monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: (_ for _ in ()).throw(ValueError("missing auth")))
+        monkeypatch.setattr(
+            gitlab_ops, "authenticated_clone_url", lambda _: (_ for _ in ()).throw(ValueError("missing auth"))
+        )
         with pytest.raises(RuntimeError, match="Cannot clone software-catalog: missing auth"):
             mod._ensure_software_catalog(tmp_path)
 
@@ -404,7 +406,9 @@ class TestRepositoryOperations:
         monkeypatch.setenv("GITLAB_HOST", "gitlab.example")
         target = tmp_path / "catalog"
         if setup == "auth":
-            monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: (_ for _ in ()).throw(ValueError("missing auth")))
+            monkeypatch.setattr(
+                gitlab_ops, "authenticated_clone_url", lambda _: (_ for _ in ()).throw(ValueError("missing auth"))
+            )
         else:
             monkeypatch.setattr(gitlab_ops, "authenticated_clone_url", lambda _: "url")
             error = {
@@ -438,7 +442,9 @@ class TestCatalogLoadingAndResolutionEdges:
         monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: result)
         assert mod._run_query(tmp_path / "query.py", "downstream") == [{"name": "one"}]
 
-        monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=2, stdout="", stderr="broken"))
+        monkeypatch.setattr(
+            mod.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=2, stdout="", stderr="broken")
+        )
         with pytest.raises(RuntimeError, match="exit 2"):
             mod._run_query(tmp_path / "query.py", "downstream")
 
@@ -453,7 +459,10 @@ class TestCatalogLoadingAndResolutionEdges:
         query = tmp_path / mod._QUERY_SKILL_SUBPATH
         query.parent.mkdir(parents=True)
         query.write_text("# query")
-        values = {"downstream": [{"name": "same", "tier": "down"}, {"name": ""}], "midstream": [{"name": "same", "tier": "mid"}, {"name": "other"}]}
+        values = {
+            "downstream": [{"name": "same", "tier": "down"}, {"name": ""}],
+            "midstream": [{"name": "same", "tier": "mid"}, {"name": "other"}],
+        }
         monkeypatch.setattr(mod, "_run_query", lambda _path, tier: values[tier])
         assert mod.load_catalog(tmp_path) == [{"name": "same", "tier": "down"}, {"name": "other"}]
 
@@ -489,13 +498,32 @@ class TestJiraAuditAndCli:
     def test_audit_reports_updates_and_unmapped_names(self, monkeypatch):
         import jira_ops
 
-        issues = [
-            self._issue("RHOAIENG-1", "x" * 100, [], ["Exception-rule:odh-dashboard-rhel9"], None),
-            self._issue("RHOAIENG-2", "already", ["Dashboard"], [], None),
-            self._issue("RHOAIENG-3", "unmapped", ["Existing"], ["Exception-rule:unknown-rhel9"], None),
-        ]
-        client = SimpleNamespace(search_issues=lambda *args, **kwargs: issues)
-        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+        issues = {
+            "issues": [
+                {
+                    "key": "RHOAIENG-1",
+                    "summary": "x" * 100,
+                    "components": [],
+                    "labels": ["Exception-rule:odh-dashboard-rhel9"],
+                    "description": None,
+                },
+                {
+                    "key": "RHOAIENG-2",
+                    "summary": "already",
+                    "components": ["Dashboard"],
+                    "labels": [],
+                    "description": None,
+                },
+                {
+                    "key": "RHOAIENG-3",
+                    "summary": "unmapped",
+                    "components": ["Existing"],
+                    "labels": ["Exception-rule:unknown-rhel9"],
+                    "description": None,
+                },
+            ]
+        }
+        monkeypatch.setattr(jira_ops, "search_issues", lambda *args, **kwargs: issues)
         result = mod.audit_jira_components(MOCK_CATALOG, jql="project = TEST")
         assert result[0]["needs_update"] is True
         assert result[0]["summary"] == "x" * 80
@@ -512,15 +540,29 @@ class TestJiraAuditAndCli:
         monkeypatch.setenv("JIRA_EMAIL", "user@example.com")
         monkeypatch.setenv("JIRA_API_TOKEN", "token")
         captured = {}
-        monkeypatch.setattr(requests, "put", lambda url, **kwargs: captured.update(url=url, kwargs=kwargs) or SimpleNamespace(status_code=rest_status))
+        monkeypatch.setattr(
+            requests,
+            "put",
+            lambda url, **kwargs: captured.update(url=url, kwargs=kwargs) or SimpleNamespace(status_code=rest_status),
+        )
         assert mod._apply_jira_components_rest("RHOAIENG-1", ["Dashboard", "Serving"]) is expected
         assert captured["kwargs"]["auth"] == ("user@example.com", "token")
 
     def test_audit_fix_records_success_and_failure(self, monkeypatch):
         import jira_ops
 
-        issue = self._issue("RHOAIENG-1", "summary", [], ["Exception-rule:odh-dashboard-rhel9"], None)
-        monkeypatch.setattr(jira_ops, "get_client", lambda: SimpleNamespace(search_issues=lambda *a, **k: [issue]))
+        issues = {
+            "issues": [
+                {
+                    "key": "RHOAIENG-1",
+                    "summary": "summary",
+                    "components": [],
+                    "labels": ["Exception-rule:odh-dashboard-rhel9"],
+                    "description": None,
+                }
+            ]
+        }
+        monkeypatch.setattr(jira_ops, "search_issues", lambda *a, **k: issues)
         outcomes = iter([True, False])
         monkeypatch.setattr(mod, "_apply_jira_components_rest", lambda *a: next(outcomes))
         first = mod.audit_jira_components(MOCK_CATALOG, fix=True)
@@ -529,6 +571,17 @@ class TestJiraAuditAndCli:
         assert second[0]["updated"] is False
         assert second[0]["final_components"] == []
 
+    def test_audit_rejects_incomplete_shared_search_result(self, monkeypatch):
+        import jira_ops
+
+        monkeypatch.setattr(
+            jira_ops,
+            "search_issues",
+            lambda *a, **k: {"issues": [{"key": "RHOAIENG-1", "field_errors": ["labels unavailable"]}]},
+        )
+        with pytest.raises(jira_ops.JiraSearchError, match="labels unavailable"):
+            mod.audit_jira_components(MOCK_CATALOG)
+
     def test_main_dispatches_all_commands(self, monkeypatch, capsys, tmp_path):
         monkeypatch.setattr(mod, "ensure_catalog_repo", lambda: {"ok": True, "path": "x", "error": None})
         monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py", "ensure-repo"])
@@ -536,7 +589,9 @@ class TestJiraAuditAndCli:
         assert '"ok": true' in capsys.readouterr().out
 
         monkeypatch.setattr(mod, "load_catalog", lambda: MOCK_CATALOG)
-        monkeypatch.setattr(sys, "argv", ["component_catalog_ops.py", "resolve", "--components", "odh-dashboard-rhel9,unknown"])
+        monkeypatch.setattr(
+            sys, "argv", ["component_catalog_ops.py", "resolve", "--components", "odh-dashboard-rhel9,unknown"]
+        )
         assert mod.main() == 1
         assert "unknown" in capsys.readouterr().out
 

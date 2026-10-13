@@ -666,10 +666,13 @@ def _jira_creation_run(
     run_dir = tmp_path / "jira-run"
     run_dir.mkdir()
     (run_dir / "coverage.json").write_text("{}\n", encoding="utf-8")
+    source_yaml = run_dir / "violations.yaml"
+    source_yaml.write_text("violation_data:\n  violations_by_rule: {}\n", encoding="utf-8")
     context = {
         "run": {"id": run_dir.name},
         "application": {"release": "rhoai-3.6"},
         "environment": "prod",
+        "steps": {"parse": {"violations_yaml": "violations.yaml"}},
     }
     preview = {
         "status": jira_ops.DRY_RUN_STATUS,
@@ -697,6 +700,7 @@ def _jira_creation_run(
         [],
         [],
         [],
+        source_yaml_sha256=jira_ops._file_digest(source_yaml),
     )
     preview["preview_metadata"] = metadata
     preview["preview_id"] = metadata["preview_id"]
@@ -712,7 +716,7 @@ def _jira_creation_run(
             "question_options": ["Yes, create Jira tickets", "No, do not create Jira tickets"],
         }
     preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
-    context["steps"] = {"jira_sync": jira_step or {"status": status, "preview": preview}}
+    context.setdefault("steps", {})["jira_sync"] = jira_step or {"status": status, "preview": preview}
     conforma_context_ops.create(run_dir, context)
     return run_dir
 

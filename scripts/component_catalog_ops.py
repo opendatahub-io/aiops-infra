@@ -385,15 +385,24 @@ def audit_jira_components(
     """
     import jira_ops
 
-    client = jira_ops.get_client()
-    issues = client.search_issues(jql, maxResults=200, fields="summary,components,labels,description")
+    search_result = jira_ops.search_issues(
+        jql,
+        max_results=200,
+        fields=["key", "summary", "components", "labels", "description"],
+    )
     index = _build_lookup_index(catalog)
     results: list[dict] = []
 
-    for issue in issues:
-        current = [c.name for c in issue.fields.components] if issue.fields.components else []
-        labels = issue.fields.labels or []
-        desc = issue.fields.description
+    for issue in search_result["issues"]:
+        if issue.get("field_errors"):
+            raise jira_ops.JiraSearchError(
+                f"Jira component audit received incomplete issue {issue.get('key', '<unknown>')}: "
+                + ", ".join(issue["field_errors"]),
+                jql,
+            )
+        current = issue.get("components", [])
+        labels = issue.get("labels", [])
+        desc = issue.get("description")
 
         extracted = extract_components_from_ticket(labels, desc)
         resolved_map = {n: _resolve_single(n, index) for n in extracted}
@@ -404,8 +413,8 @@ def audit_jira_components(
         needs_update = bool(resolved_comps) and set(merged) != set(current)
 
         entry: dict = {
-            "key": issue.key,
-            "summary": issue.fields.summary[:80],
+            "key": issue["key"],
+            "summary": issue.get("summary", "")[:80],
             "current_components": current,
             "extracted_names": extracted,
             "resolved_components": resolved_comps,
@@ -415,7 +424,7 @@ def audit_jira_components(
         }
 
         if fix and needs_update and resolved_comps:
-            ok = _apply_jira_components_rest(issue.key, merged)
+            ok = _apply_jira_components_rest(issue["key"], merged)
             entry["updated"] = ok
             entry["final_components"] = merged if ok else current
 

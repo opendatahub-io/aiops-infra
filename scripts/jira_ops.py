@@ -64,6 +64,7 @@ def get_client(url: str | None = None, email: str | None = None, token: str | No
         server=resolved_url,
         basic_auth=(resolved_email, resolved_token),
         timeout=JIRA_REQUEST_TIMEOUT_SECONDS,
+        get_server_info=True,
     )
 
 
@@ -417,113 +418,226 @@ def search_user(display_name: str) -> dict:
         }
 
 
-def search_issues(jql: str, max_results: int = 50, fields: list[str] | None = None, start_at: int = 0) -> dict:
-    """Search issues via JQL. Returns {"issues": list[dict], "total": int}.
+_DEFAULT_SEARCH_FIELDS = ["key", "summary", "status", "issuetype", "assignee"]
+_SEARCH_FIELD_ALIASES = {
+    "fix_versions": "fixVersions",
+    "target_versions": "customfield_10855",
+    "affected_versions": "versions",
+    "versions": "versions",
+    "links": "issuelinks",
+}
 
-    A genuine zero-match result is returned as {"issues": [], "total": 0} with NO
-    error. A Jira API failure (bad JQL, unknown field, auth) is surfaced by
-    raising JiraSearchError - never masked as an empty result.
 
-    Supported ``fields`` (any subset; default = key/summary/status/issuetype/assignee):
-        key, summary, status, issuetype, assignee, created, description, labels,
-        fixVersions, priority, components, target_versions, affected_versions.
-    """
-    default_fields = ["key", "summary", "status", "issuetype", "assignee"]
-    requested = fields if fields else default_fields
-    field_str = ",".join(requested)
+def _validate_max_results(max_results: int) -> None:
+    if isinstance(max_results, bool) or not isinstance(max_results, int) or max_results <= 0:
+        raise ValueError("max_results must be a positive integer")
 
-    client = get_client()
-    try:
-        issues = client.search_issues(jql, maxResults=max_results, startAt=start_at, fields=field_str)
-    except JIRAError as exc:
-        raise JiraSearchError(message=str(exc), jql=jql, status=getattr(exc, "status_code", None)) from exc
-    except Exception as exc:
-        raise JiraSearchError(message=str(exc), jql=jql, status=None) from exc
 
-    results = []
+def _search_field_name(field: str) -> str:
+    return _SEARCH_FIELD_ALIASES.get(field, field)
+
+
+def _validate_search_page(page: object, jql: str) -> tuple[list[dict], bool | None, str | None]:
+    if not isinstance(page, dict):
+        raise JiraSearchError("Jira enhanced search returned a non-object page", jql)
+    issues = page.get("issues")
+    if not isinstance(issues, list):
+        raise JiraSearchError("Jira enhanced search page is missing an issues list", jql)
+    is_last = page.get("isLast")
+    if is_last is not None and not isinstance(is_last, bool):
+        raise JiraSearchError("Jira enhanced search isLast must be boolean", jql)
+    token = page.get("nextPageToken")
+    if token is not None and (not isinstance(token, str) or not token):
+        raise JiraSearchError("Jira enhanced search nextPageToken must be a non-empty string", jql)
+    if is_last is False and token is None:
+        raise JiraSearchError("Jira enhanced search marked a page non-terminal without a next token", jql)
+    if is_last is True and token is not None:
+        raise JiraSearchError("Jira enhanced search returned a next token on its last page", jql)
+    if token is not None and not issues:
+        raise JiraSearchError("Jira enhanced search returned a next token with an empty page", jql)
     for issue in issues:
-        entry: dict = {"key": issue.key, "url": _issue_url(client, issue.key)}
-        if "summary" in requested:
-            entry["summary"] = issue.fields.summary
-        if "status" in requested:
-            entry["status"] = str(issue.fields.status)
-        if "issuetype" in requested:
-            entry["type"] = str(issue.fields.issuetype)
-        if "assignee" in requested:
-            assignee = issue.fields.assignee
-            entry["assignee"] = str(assignee) if assignee else "Unassigned"
-        if "created" in requested:
-            entry["created"] = str(issue.fields.created)
-        if "description" in requested:
-            entry["description"] = issue.fields.description
-        if "labels" in requested:
-            entry["labels"] = issue.fields.labels
-        if "fixVersions" in requested:
-            entry["fix_versions"] = [v.name for v in issue.fields.fixVersions] if issue.fields.fixVersions else []
-        if "priority" in requested:
-            priority = issue.fields.priority
-            entry["priority"] = str(priority) if priority else None
-        if "components" in requested:
-            components = issue.fields.components
-            entry["components"] = [c.name for c in components] if components else []
-        if "target_versions" in requested:
-            missing = object()
-            target_versions = getattr(issue.fields, "customfield_10855", missing)
-            if target_versions is missing:
-                entry.setdefault("field_errors", []).append("customfield_10855 unavailable")
-                entry["target_versions"] = []
-            else:
-                entry["target_versions"] = [v.name for v in target_versions] if target_versions else []
-        if "affected_versions" in requested:
-            missing = object()
-            affected_versions = getattr(issue.fields, "versions", missing)
-            if affected_versions is missing:
-                entry.setdefault("field_errors", []).append("versions unavailable")
-                entry["affected_versions"] = []
-            else:
-                entry["affected_versions"] = [v.name for v in affected_versions] if affected_versions else []
-        if "issuelinks" in requested:
-            entry["links"] = [
-                {
-                    "type": getattr(getattr(link, "type", None), "name", ""),
-                    "direction": "outward" if hasattr(link, "outwardIssue") else "inward",
-                    "key": getattr(
-                        getattr(link, "outwardIssue", None) or getattr(link, "inwardIssue", None),
-                        "key",
-                        "",
-                    ),
-                }
-                for link in getattr(issue.fields, "issuelinks", []) or []
-            ]
-        results.append(entry)
+        if not isinstance(issue, dict):
+            raise JiraSearchError("Jira enhanced search issue is not an object", jql)
+        key = issue.get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise JiraSearchError("Jira enhanced search issue is missing a non-empty key", jql)
+        if "fields" not in issue or not isinstance(issue["fields"], dict):
+            raise JiraSearchError(f"Jira issue {key} fields must be an object", jql)
+    return issues, is_last, token
 
-    return {"issues": results, "total": issues.total, "start_at": start_at, "max_results": max_results}
+
+def _named_value(value: object, field_name: str, issue_key: str) -> str:
+    if not isinstance(value, dict) or not isinstance(value.get("name"), str):
+        raise ValueError(f"{issue_key}: {field_name} must contain a name")
+    return value["name"]
+
+
+def _assignee_value(value: object, issue_key: str) -> str:
+    if not isinstance(value, dict) or not isinstance(value.get("displayName"), str):
+        raise ValueError(f"{issue_key}: assignee must contain displayName")
+    return value["displayName"]
+
+
+def _named_list(value: object, field_name: str, issue_key: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"{issue_key}: {field_name} must be a list")
+    return [_named_value(item, field_name, issue_key) for item in value]
+
+
+def _normalize_search_issue(client: JIRA, issue: dict, requested: list[str], jql: str) -> dict:
+    issue_key = issue["key"]
+    raw_fields = issue.get("fields", {})
+    result: dict = {"key": issue_key, "url": _issue_url(client, issue_key)}
+    field_errors: list[str] = []
+    missing = object()
+    for field in requested:
+        if field == "key":
+            continue
+        wire_field = _search_field_name(field)
+        value = raw_fields.get(wire_field, missing)
+        if value is missing:
+            field_errors.append(f"{wire_field} unavailable")
+            continue
+        try:
+            if field == "summary":
+                if not isinstance(value, str):
+                    raise ValueError("summary must be a string")
+                result[field] = value
+            elif field in {"status", "issuetype"}:
+                result["type" if field == "issuetype" else field] = _named_value(value, field, issue_key)
+            elif field == "assignee":
+                result[field] = "Unassigned" if value is None else _assignee_value(value, issue_key)
+            elif field == "created":
+                if value is not None and not isinstance(value, str):
+                    raise ValueError("created must be a string or null")
+                result[field] = value
+            elif field == "description":
+                if value is not None and not isinstance(value, (str, dict)):
+                    raise ValueError("description must be a string, object, or null")
+                result[field] = value
+            elif field == "labels":
+                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                    raise ValueError("labels must be a list of strings")
+                result[field] = value
+            elif field in {"fixVersions", "fix_versions", "target_versions", "affected_versions", "versions"}:
+                output_field = (
+                    "fix_versions"
+                    if field in {"fixVersions", "fix_versions"}
+                    else ("affected_versions" if field == "versions" else field)
+                )
+                result[output_field] = _named_list(value, wire_field, issue_key)
+            elif field == "priority":
+                result[field] = None if value is None else _named_value(value, field, issue_key)
+            elif field == "components":
+                result[field] = _named_list(value, field, issue_key)
+            elif field in {"issuelinks", "links"}:
+                if not isinstance(value, list):
+                    raise ValueError("issuelinks must be a list")
+                links = []
+                for link in value:
+                    if not isinstance(link, dict) or not isinstance(link.get("type"), dict):
+                        raise ValueError("issuelinks contains a malformed link")
+                    outward = link.get("outwardIssue")
+                    inward = link.get("inwardIssue")
+                    if (outward is None) == (inward is None):
+                        raise ValueError("issuelinks link must contain exactly one direction")
+                    target = outward or inward
+                    if not isinstance(target, dict) or not isinstance(target.get("key"), str):
+                        raise ValueError("issuelinks target must contain a key")
+                    links.append(
+                        {
+                            "type": _named_value(link["type"], "issuelinks.type", issue_key),
+                            "direction": "outward" if outward is not None else "inward",
+                            "key": target["key"],
+                        }
+                    )
+                result["links"] = links
+            else:
+                result[field] = value
+        except ValueError as exc:
+            raise JiraSearchError(str(exc), jql) from exc
+    if field_errors:
+        result["field_errors"] = field_errors
+    return result
+
+
+def _collect_enhanced_search(
+    jql: str, max_results: int, fields: list[str] | None
+) -> tuple[list[dict], list[dict], bool]:
+    _validate_max_results(max_results)
+    requested = list(fields) if fields else list(_DEFAULT_SEARCH_FIELDS)
+    wire_fields = list(dict.fromkeys(_search_field_name(field) for field in requested))
+    try:
+        client = get_client()
+    except JIRAError as exc:
+        raise JiraSearchError(str(exc), jql, getattr(exc, "status_code", None)) from exc
+    except Exception as exc:
+        raise JiraSearchError(str(exc), jql) from exc
+    issues: list[dict] = []
+    pages: list[dict] = []
+    seen_keys: set[str] = set()
+    seen_tokens: set[str] = set()
+    next_token: str | None = None
+    page_number = 1
+    while True:
+        try:
+            page = client.enhanced_search_issues(
+                jql_str=jql,
+                nextPageToken=next_token,
+                maxResults=max_results,
+                fields=",".join(wire_fields),
+                json_result=True,
+            )
+        except JIRAError as exc:
+            status = getattr(exc, "status_code", None)
+            if status is None:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+            raise JiraSearchError(str(exc), jql, status) from exc
+        except Exception as exc:
+            raise JiraSearchError(str(exc), jql) from exc
+        raw_issues, is_last, returned_token = _validate_search_page(page, jql)
+        normalized_page = []
+        for raw_issue in raw_issues:
+            key = raw_issue["key"]
+            if key in seen_keys:
+                raise JiraSearchError(f"Jira enhanced search returned duplicate issue key: {key}", jql)
+            seen_keys.add(key)
+            normalized_page.append(_normalize_search_issue(client, raw_issue, requested, jql))
+        terminal = returned_token is None
+        pages.append(
+            {
+                "page": page_number - 1,
+                "count": len(normalized_page),
+                "is_last": terminal,
+                "has_next_page_token": returned_token is not None,
+            }
+        )
+        issues.extend(normalized_page)
+        if terminal:
+            return issues, pages, True
+        if returned_token in seen_tokens:
+            raise JiraSearchError("Jira enhanced search repeated a next page token", jql)
+        seen_tokens.add(returned_token)
+        next_token = returned_token
+        page_number += 1
+
+
+def search_issues(jql: str, max_results: int = 50, fields: list[str] | None = None) -> dict:
+    """Search all Jira Cloud enhanced-search pages and normalize their issues."""
+    issues, _pages, complete = _collect_enhanced_search(jql, max_results, fields)
+    return {"issues": issues, "total": len(issues), "complete": complete, "max_results": max_results}
 
 
 def search_issues_paginated(jql: str, max_results: int = 100, fields: list[str] | None = None) -> dict:
-    """Fetch every Jira result and retain auditable pagination metadata."""
-    if max_results <= 0:
-        raise ValueError("max_results must be positive")
-    all_issues: list[dict] = []
-    total: int | None = None
-    pages: list[dict] = []
-    start_at = 0
-    while total is None or start_at < total:
-        page = search_issues(jql, max_results=max_results, fields=fields, start_at=start_at)
-        page_total = int(page.get("total", 0))
-        if total is None:
-            total = page_total
-        page_issues = page.get("issues", [])
-        all_issues.extend(page_issues)
-        pages.append({"start_at": start_at, "count": len(page_issues), "total": page_total})
-        if not page_issues or len(page_issues) < max_results:
-            break
-        start_at += len(page_issues)
-    complete = total is not None and len(all_issues) >= total
+    """Search all Jira Cloud enhanced-search pages with auditable page metadata."""
+    issues, pages, complete = _collect_enhanced_search(jql, max_results, fields)
     return {
-        "issues": all_issues,
-        "total": total or 0,
+        "issues": issues,
+        "total": len(issues),
         "complete": complete,
+        "max_results": max_results,
         "pages": pages,
     }
 

@@ -27,7 +27,7 @@ import _setup_env  # noqa: F401, E402
 import conforma_context_ops  # noqa: E402
 import conforma_counting  # noqa: E402
 import yaml  # noqa: E402
-from parse_violations import build_semantic_detail_lookup  # noqa: E402
+from conforma_violation_presentation import build_semantic_detail_lookup  # noqa: E402
 from conforma_report_source_ops import fetched_report_url, validate_fetched_metadata  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))

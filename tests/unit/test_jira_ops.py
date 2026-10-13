@@ -49,6 +49,12 @@ def test_sanitize_error_redacts_configured_credentials(monkeypatch):
     assert message == "[redacted] [redacted]"
 
 
+def test_sanitize_error_redacts_only_configured_credentials(monkeypatch):
+    monkeypatch.setenv("JIRA_API_TOKEN", "secret-token")
+    monkeypatch.delenv("JIRA_EMAIL", raising=False)
+    assert jira_ops._sanitize_error("secret-token") == "[redacted]"
+
+
 def test_exception_status_returns_none_for_invalid_status():
     assert jira_ops._exception_status(SimpleNamespace(status_code="not-a-number")) is None
 
@@ -92,6 +98,7 @@ class TestGetClient:
             server="https://jira.example",
             basic_auth=("user@example.com", "token"),
             timeout=jira_ops.JIRA_REQUEST_TIMEOUT_SECONDS,
+            get_server_info=True,
         )
 
 
@@ -535,17 +542,20 @@ class TestAddWatchers:
 class TestSearchIssues:
     def test_success(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "PSX-100"
-        issue.fields.summary = "RPM signing key exception"
-        issue.fields.status = MagicMock(__str__=lambda self: "New")
-        issue.fields.issuetype = MagicMock(__str__=lambda self: "PSRD Exception")
-        issue.fields.assignee = None
-
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "PSX-100",
+                    "fields": {
+                        "summary": "RPM signing key exception",
+                        "status": {"name": "New"},
+                        "issuetype": {"name": "PSRD Exception"},
+                        "assignee": None,
+                    },
+                }
+            ],
+            "isLast": True,
+        }
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("project = PSX")
@@ -556,9 +566,157 @@ class TestSearchIssues:
         assert result["issues"][0]["summary"] == "RPM signing key exception"
         assert result["issues"][0]["assignee"] == "Unassigned"
         assert result["issues"][0]["url"] == "https://redhat.atlassian.net/browse/PSX-100"
+        client.enhanced_search_issues.assert_called_once_with(
+            jql_str="project = PSX",
+            nextPageToken=None,
+            maxResults=50,
+            fields="key,summary,status,issuetype,assignee",
+            json_result=True,
+        )
 
 
 class TestIssueHistory:
+    def _search_error(self, page, fields=None):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = page
+        with patch.object(jira_ops, "get_client", return_value=client):
+            with pytest.raises(jira_ops.JiraSearchError):
+                jira_ops.search_issues("project = A", fields=fields)
+
+    @pytest.mark.parametrize(
+        "page", [{"issues": ["bad"], "isLast": True}, {"issues": [{"key": "A-1", "fields": []}], "isLast": True}]
+    )
+    def test_enhanced_search_rejects_non_object_issue_or_fields(self, page):
+        self._search_error(page)
+
+    def test_enhanced_search_rejects_non_object_page(self):
+        self._search_error([])
+
+    def test_enhanced_search_rejects_non_boolean_is_last(self):
+        self._search_error({"issues": [], "isLast": "yes"})
+
+    def test_enhanced_search_rejects_missing_fields_container(self):
+        self._search_error({"issues": [{"key": "A-1"}], "isLast": True})
+
+    @pytest.mark.parametrize(
+        "fields, raw_value",
+        [
+            (["summary"], 1),
+            (["status"], "Open"),
+            (["assignee"], {"name": "x"}),
+            (["created"], 1),
+            (["description"], 1),
+            (["labels"], [1]),
+            (["components"], "bad"),
+            (["target_versions"], "bad"),
+            (["issuelinks"], "bad"),
+            (["issuelinks"], [{}]),
+            (["issuelinks"], [{"type": {}, "outwardIssue": {"key": "A-2"}, "inwardIssue": {"key": "A-3"}}]),
+            (["issuelinks"], [{"type": {}, "outwardIssue": {}}]),
+            (["issuelinks"], [{"type": {}, "outwardIssue": {"key": "A-2"}}]),
+        ],
+    )
+    def test_enhanced_search_rejects_malformed_field_values(self, fields, raw_value):
+        client = _mock_client()
+        wire_field = {"target_versions": "customfield_10855"}.get(fields[0], fields[0])
+        client.enhanced_search_issues.return_value = {
+            "issues": [{"key": "A-1", "fields": {wire_field: raw_value}}],
+            "isLast": True,
+        }
+        with patch.object(jira_ops, "get_client", return_value=client):
+            with pytest.raises(jira_ops.JiraSearchError):
+                jira_ops.search_issues("project = A", fields=fields)
+
+    def test_enhanced_search_accepts_unknown_requested_field(self):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = {
+            "issues": [{"key": "A-1", "fields": {"custom": {"value": 1}}}],
+            "isLast": True,
+        }
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.search_issues("project = A", fields=["custom"])
+        assert result["issues"][0]["custom"] == {"value": 1}
+
+    def test_enhanced_search_normalizes_versions_alias_and_deduplicates_wire_fields(self):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = {
+            "issues": [{"key": "A-1", "fields": {"versions": [{"name": "3.6"}]}}],
+            "isLast": True,
+        }
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.search_issues("project = A", fields=["versions", "affected_versions"])
+        assert result["issues"][0]["affected_versions"] == ["3.6"]
+        assert client.enhanced_search_issues.call_args.kwargs["fields"] == "versions"
+
+    def test_enhanced_search_wraps_client_construction_failure(self):
+        with patch.object(jira_ops, "get_client", side_effect=ValueError("missing credentials")):
+            with pytest.raises(jira_ops.JiraSearchError, match="missing credentials"):
+                jira_ops.search_issues("project = A")
+
+    def test_enhanced_search_uses_response_status_fallback(self):
+        client = _mock_client()
+        error = JIRAError("forbidden")
+        error.status_code = None
+        error.response = SimpleNamespace(status_code=429)
+        client.enhanced_search_issues.side_effect = error
+        with patch.object(jira_ops, "get_client", return_value=client):
+            with pytest.raises(jira_ops.JiraSearchError) as raised:
+                jira_ops.search_issues("project = A")
+        assert raised.value.status == 429
+
+    def test_enhanced_search_rejects_repeated_token(self):
+        client = _mock_client()
+        client.enhanced_search_issues.side_effect = [
+            {"issues": [{"key": "A-1", "fields": {}}], "nextPageToken": "t"},
+            {"issues": [{"key": "A-2", "fields": {}}], "nextPageToken": "t"},
+            {"issues": [{"key": "A-3", "fields": {}}], "nextPageToken": "t"},
+        ]
+        with patch.object(jira_ops, "get_client", return_value=client):
+            with pytest.raises(jira_ops.JiraSearchError, match="repeated"):
+                jira_ops.search_issues("project = A")
+
+    def test_enhanced_search_accepts_token_without_is_last(self):
+        client = _mock_client()
+        client.enhanced_search_issues.side_effect = [
+            {"issues": [{"key": "A-1", "fields": {}}], "nextPageToken": "token-1"},
+            {"issues": [], "isLast": True},
+        ]
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.search_issues("project = A", max_results=3)
+        assert [issue["key"] for issue in result["issues"]] == ["A-1"]
+
+    @pytest.mark.parametrize("value", [0, -1, True, "10", 1.5])
+    def test_enhanced_search_rejects_invalid_page_size(self, value):
+        with pytest.raises(ValueError, match="positive integer"):
+            jira_ops.search_issues("project = A", max_results=value)
+
+    @pytest.mark.parametrize(
+        "page, message",
+        [
+            ({"issues": [], "isLast": False}, "non-terminal"),
+            ({"issues": [], "isLast": True, "nextPageToken": "t"}, "last page"),
+            ({"issues": [], "nextPageToken": ""}, "non-empty"),
+            ({"issues": [], "nextPageToken": "t"}, "empty page"),
+            ({"issues": "bad"}, "issues list"),
+        ],
+    )
+    def test_enhanced_search_rejects_contradictory_pages(self, page, message):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = page
+        with patch.object(jira_ops, "get_client", return_value=client):
+            with pytest.raises(jira_ops.JiraSearchError, match=message):
+                jira_ops.search_issues("project = A")
+
+    def test_enhanced_search_rejects_duplicate_keys(self):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = {
+            "issues": [{"key": "A-1", "fields": {}}, {"key": "A-1", "fields": {}}],
+            "isLast": True,
+        }
+        with patch.object(jira_ops, "get_client", return_value=client):
+            with pytest.raises(jira_ops.JiraSearchError, match="duplicate issue key"):
+                jira_ops.search_issues("project = A")
+
     def test_history_is_normalized(self):
         client = _mock_client()
         issue = MagicMock()
@@ -573,36 +731,30 @@ class TestIssueHistory:
 
     def test_unavailable_target_field_is_explicit(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "A-1"
-        issue.fields.summary = "Test"
-        issue.fields.status = MagicMock(__str__=lambda self: "Open")
-        issue.fields.issuetype = MagicMock(__str__=lambda self: "Task")
-        issue.fields.assignee = None
-        del issue.fields.customfield_10855
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {"issues": [{"key": "A-1", "fields": {}}], "isLast": True}
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("project = A", fields=["key", "target_versions"])
         assert "customfield_10855 unavailable" in result["issues"][0]["field_errors"]
 
     def test_affected_versions_and_links_are_extracted(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "A-2"
-        version = MagicMock()
-        version.name = "RHOAI 3.6"
-        issue.fields.versions = [version]
-        link = MagicMock()
-        link.type.name = "Relates"
-        link.outwardIssue.key = "A-3"
-        issue.fields.issuelinks = [link]
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "A-2",
+                    "fields": {
+                        "versions": [{"name": "RHOAI 3.6"}],
+                        "issuelinks": [
+                            {
+                                "type": {"name": "Relates"},
+                                "outwardIssue": {"key": "A-3"},
+                            }
+                        ],
+                    },
+                }
+            ],
+            "isLast": True,
+        }
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("project = A", fields=["key", "affected_versions", "issuelinks"])
         assert result["issues"][0]["affected_versions"] == ["RHOAI 3.6"]
@@ -610,19 +762,13 @@ class TestIssueHistory:
 
     def test_unavailable_affected_versions_are_explicit(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "A-3"
-        del issue.fields.versions
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {"issues": [{"key": "A-3", "fields": {}}], "isLast": True}
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("project = A", fields=["key", "affected_versions"])
 
         entry = result["issues"][0]
-        assert entry["affected_versions"] == []
+        assert "affected_versions" not in entry
         assert entry["field_errors"] == ["versions unavailable"]
 
     def test_history_and_comments_report_unexpected_failures(self, monkeypatch):
@@ -644,43 +790,135 @@ class TestIssueHistory:
             jira_ops.search_issues_paginated("project = A", max_results=0)
 
     def test_search_issues_paginated_fetches_all_pages(self, monkeypatch):
-        pages = [
-            {"issues": [{"key": "A-1"}], "total": 2, "start_at": 0, "max_results": 1},
-            {"issues": [{"key": "A-2"}], "total": 2, "start_at": 1, "max_results": 1},
+        client = _mock_client()
+        client.enhanced_search_issues.side_effect = [
+            {"issues": [{"key": "A-1", "fields": {}}], "isLast": False, "nextPageToken": "t1"},
+            {"issues": [{"key": "A-2", "fields": {}}], "isLast": True},
         ]
-        monkeypatch.setattr(jira_ops, "search_issues", lambda *args, **kwargs: pages.pop(0))
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
         result = jira_ops.search_issues_paginated("project = A", max_results=1)
         assert [issue["key"] for issue in result["issues"]] == ["A-1", "A-2"]
         assert result["complete"] is True
-        assert len(result["pages"]) == 2
+        assert result["pages"] == [
+            {"page": 0, "count": 1, "is_last": False, "has_next_page_token": True},
+            {"page": 1, "count": 1, "is_last": True, "has_next_page_token": False},
+        ]
 
-    def test_search_issues_paginated_stops_on_short_page(self, monkeypatch):
-        monkeypatch.setattr(
-            jira_ops,
-            "search_issues",
-            lambda *args, **kwargs: {"issues": [{"key": "A-1"}], "total": 3},
-        )
+    def test_search_issues_paginated_continues_when_total_is_capped(self, monkeypatch):
+        client = _mock_client()
+        client.enhanced_search_issues.side_effect = [
+            {"issues": [{"key": "A-1", "fields": {}}, {"key": "A-2", "fields": {}}], "nextPageToken": "t1"},
+            {"issues": [{"key": "A-3", "fields": {}}, {"key": "A-4", "fields": {}}], "isLast": True},
+        ]
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+
+        result = jira_ops.search_issues_paginated("project = A", max_results=2)
+
+        assert [issue["key"] for issue in result["issues"]] == ["A-1", "A-2", "A-3", "A-4"]
+        assert result["complete"] is True
+        assert [page["page"] for page in result["pages"]] == [0, 1]
+        assert [page["count"] for page in result["pages"]] == [2, 2]
+        assert [call.kwargs["nextPageToken"] for call in client.enhanced_search_issues.call_args_list] == [None, "t1"]
+
+    def test_search_issues_paginated_handles_empty_first_page(self, monkeypatch):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = {"issues": [], "isLast": True}
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
 
         result = jira_ops.search_issues_paginated("project = A", max_results=2)
 
         assert result == {
-            "issues": [{"key": "A-1"}],
-            "total": 3,
-            "complete": False,
-            "pages": [{"start_at": 0, "count": 1, "total": 3}],
+            "issues": [],
+            "total": 0,
+            "complete": True,
+            "max_results": 2,
+            "pages": [{"page": 0, "count": 0, "is_last": True, "has_next_page_token": False}],
+        }
+        assert client.enhanced_search_issues.call_count == 1
+
+    def test_search_issues_paginated_rejects_repeated_full_page(self, monkeypatch):
+        client = _mock_client()
+        page = {"issues": [{"key": "A-1", "fields": {}}, {"key": "A-2", "fields": {}}], "nextPageToken": "t1"}
+        client.enhanced_search_issues.side_effect = [page, page]
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+
+        with pytest.raises(jira_ops.JiraSearchError, match="duplicate issue key"):
+            jira_ops.search_issues_paginated("project = A", max_results=2)
+
+    def test_search_issues_paginated_rejects_non_adjacent_repeated_page(self, monkeypatch):
+        client = _mock_client()
+        client.enhanced_search_issues.side_effect = [
+            {"issues": [{"key": "A-1", "fields": {}}, {"key": "A-2", "fields": {}}], "nextPageToken": "t1"},
+            {"issues": [{"key": "A-3", "fields": {}}, {"key": "A-4", "fields": {}}], "nextPageToken": "t2"},
+            {"issues": [{"key": "A-1", "fields": {}}, {"key": "A-2", "fields": {}}], "isLast": True},
+        ]
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+
+        with pytest.raises(jira_ops.JiraSearchError, match="duplicate issue key"):
+            jira_ops.search_issues_paginated("project = A", max_results=2)
+
+    def test_search_issues_paginated_uses_canonical_identity_for_keyless_issues(self, monkeypatch):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = {"issues": [{"fields": {}}], "isLast": True}
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+
+        with pytest.raises(jira_ops.JiraSearchError, match="missing a non-empty key"):
+            jira_ops.search_issues_paginated("project = A", max_results=2)
+
+    def test_search_issues_paginated_propagates_later_page_error(self, monkeypatch):
+        client = _mock_client()
+        client.enhanced_search_issues.side_effect = [
+            {"issues": [{"key": "A-1", "fields": {}}], "nextPageToken": "t1"},
+            JIRAError("later page failed", status_code=503),
+        ]
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+
+        with pytest.raises(jira_ops.JiraSearchError) as error:
+            jira_ops.search_issues_paginated("project = A", max_results=2)
+
+        assert "later page failed" in error.value.message
+        assert error.value.status == 503
+
+    def test_search_issues_paginated_stops_on_short_page(self, monkeypatch):
+        client = _mock_client()
+        client.enhanced_search_issues.return_value = {"issues": [{"key": "A-1", "fields": {}}], "isLast": True}
+        monkeypatch.setattr(jira_ops, "get_client", lambda: client)
+
+        result = jira_ops.search_issues_paginated("project = A", max_results=2)
+
+        assert result == {
+            "issues": [
+                {
+                    "key": "A-1",
+                    "url": "https://redhat.atlassian.net/browse/A-1",
+                    "field_errors": [
+                        "summary unavailable",
+                        "status unavailable",
+                        "issuetype unavailable",
+                        "assignee unavailable",
+                    ],
+                }
+            ],
+            "total": 1,
+            "complete": True,
+            "max_results": 2,
+            "pages": [{"page": 0, "count": 1, "is_last": True, "has_next_page_token": False}],
         }
 
     def test_custom_fields(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "ABC-5"
-        issue.fields.summary = "Test"
-        issue.fields.status = MagicMock(__str__=lambda self: "Open")
-
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "ABC-5",
+                    "fields": {
+                        "summary": "Test",
+                        "status": {"name": "Open"},
+                    },
+                }
+            ],
+            "isLast": True,
+        }
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("project = ABC", fields=["key", "summary", "status"])
@@ -691,26 +929,21 @@ class TestIssueHistory:
 
     def test_priority_components_target_versions(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "RHOAIENG-1"
-        issue.fields.summary = "Conforma violation"
-        issue.fields.status = MagicMock(__str__=lambda self: "Open")
-        issue.fields.issuetype = MagicMock(__str__=lambda self: "Task")
-        issue.fields.assignee = None
-        issue.fields.priority = MagicMock(__str__=lambda self: "Blocker")
-        comp_a = MagicMock()
-        comp_a.name = "AI-Guardrails"
-        comp_b = MagicMock()
-        comp_b.name = "Model-Registry"
-        issue.fields.components = [comp_a, comp_b]
-        version_1 = MagicMock()
-        version_1.name = "rhoai-3.6-ea.2"
-        issue.fields.customfield_10855 = [version_1]
-
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "RHOAIENG-1",
+                    "fields": {
+                        "summary": "Conforma violation",
+                        "status": {"name": "Open"},
+                        "priority": {"name": "Blocker"},
+                        "components": [{"name": "AI-Guardrails"}, {"name": "Model-Registry"}],
+                        "customfield_10855": [{"name": "rhoai-3.6-ea.2"}],
+                    },
+                }
+            ],
+            "isLast": True,
+        }
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues(
@@ -725,17 +958,18 @@ class TestIssueHistory:
 
     def test_new_fields_absent_when_not_requested(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "RHOAIENG-2"
-        issue.fields.summary = "x"
-        issue.fields.status = MagicMock(__str__=lambda self: "Open")
-        issue.fields.issuetype = MagicMock(__str__=lambda self: "Task")
-        issue.fields.assignee = None
-
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "RHOAIENG-2",
+                    "fields": {
+                        "summary": "x",
+                        "status": {"name": "Open"},
+                    },
+                }
+            ],
+            "isLast": True,
+        }
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("project = RHOAIENG", fields=["key", "summary"])
@@ -747,27 +981,28 @@ class TestIssueHistory:
 
     def test_description_is_returned_when_requested(self):
         client = _mock_client()
-        issue = MagicMock()
-        issue.key = "RHOAIENG-3"
-        issue.fields.summary = "Shared exception"
-        issue.fields.status = MagicMock(__str__=lambda self: "Review")
-        issue.fields.description = "hermetic_task.hermetic for odh-openvino-model-server"
-
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([issue])
-        result_set.total = 1
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "RHOAIENG-3",
+                    "fields": {
+                        "description": "hermetic_task.hermetic for odh-openvino-model-server",
+                    },
+                }
+            ],
+            "isLast": True,
+        }
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("key = RHOAIENG-3", fields=["key", "description"])
 
-        assert result["issues"][0]["description"] == issue.fields.description
+        assert result["issues"][0]["description"] == "hermetic_task.hermetic for odh-openvino-model-server"
 
     def test_error_raises_jira_search_error(self):
         import pytest
 
         client = _mock_client()
-        client.search_issues.side_effect = JIRAError("Bad JQL")
+        client.enhanced_search_issues.side_effect = JIRAError("Bad JQL")
         with patch.object(jira_ops, "get_client", return_value=client):
             with pytest.raises(jira_ops.JiraSearchError) as exc_info:
                 jira_ops.search_issues("invalid jql")
@@ -781,7 +1016,7 @@ class TestIssueHistory:
         import pytest
 
         client = _mock_client()
-        client.search_issues.side_effect = JIRAError(status_code=400, text="unknown field")
+        client.enhanced_search_issues.side_effect = JIRAError(status_code=400, text="unknown field")
         with patch.object(jira_ops, "get_client", return_value=client):
             with pytest.raises(jira_ops.JiraSearchError) as exc_info:
                 jira_ops.search_issues("project = NOPE", fields=["key", "badfield"])
@@ -793,17 +1028,14 @@ class TestIssueHistory:
         import pytest
 
         client = _mock_client()
-        client.search_issues.side_effect = ValueError("boom")
+        client.enhanced_search_issues.side_effect = ValueError("boom")
         with patch.object(jira_ops, "get_client", return_value=client):
             with pytest.raises(jira_ops.JiraSearchError):
                 jira_ops.search_issues("project = X")
 
     def test_empty_results(self):
         client = _mock_client()
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter([])
-        result_set.total = 0
-        client.search_issues.return_value = result_set
+        client.enhanced_search_issues.return_value = {"issues": [], "isLast": True}
 
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues("project = EMPTY")
@@ -1043,30 +1275,28 @@ class TestAddWatchersErrors:
 
 
 class TestSearchIssuesOptionalFields:
-    def _result_set(self, issues):
-        result_set = MagicMock()
-        result_set.__iter__ = lambda self: iter(issues)
-        result_set.total = len(issues)
-        return result_set
-
-    def _issue_mock(self):
-        issue = MagicMock()
-        issue.key = "ABC-1"
-        issue.fields.summary = "s"
-        issue.fields.status = "Open"
-        issue.fields.issuetype = "Task"
-        issue.fields.assignee = None
-        issue.fields.created = "2026-01-01T00:00:00Z"
-        issue.fields.labels = ["l1"]
-        issue.fields.fixVersions = None
-        issue.fields.priority = None
-        issue.fields.components = None
-        issue.fields.customfield_10855 = None
-        return issue
-
     def test_all_optional_fields(self):
         client = _mock_client()
-        client.search_issues.return_value = self._result_set([self._issue_mock()])
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "ABC-1",
+                    "fields": {
+                        "summary": "s",
+                        "status": {"name": "Open"},
+                        "issuetype": {"name": "Task"},
+                        "assignee": None,
+                        "created": "2026-01-01T00:00:00Z",
+                        "labels": ["l1"],
+                        "fixVersions": None,
+                        "priority": None,
+                        "components": [],
+                        "customfield_10855": [],
+                    },
+                }
+            ],
+            "isLast": True,
+        }
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues(
                 "jql",
@@ -1095,19 +1325,21 @@ class TestSearchIssuesOptionalFields:
 
     def test_optional_fields_with_values(self):
         client = _mock_client()
-        issue = self._issue_mock()
-        issue.fields.assignee = "Bob"
-        fix_v1 = MagicMock()
-        fix_v1.name = "v1"
-        issue.fields.fixVersions = [fix_v1]
-        issue.fields.priority = "High"
-        comp_c1 = MagicMock()
-        comp_c1.name = "C1"
-        issue.fields.components = [comp_c1]
-        target_v1 = MagicMock()
-        target_v1.name = "tv1"
-        issue.fields.customfield_10855 = [target_v1]
-        client.search_issues.return_value = self._result_set([issue])
+        client.enhanced_search_issues.return_value = {
+            "issues": [
+                {
+                    "key": "ABC-1",
+                    "fields": {
+                        "assignee": {"displayName": "Bob"},
+                        "fixVersions": [{"name": "v1"}],
+                        "priority": {"name": "High"},
+                        "components": [{"name": "C1"}],
+                        "customfield_10855": [{"name": "tv1"}],
+                    },
+                }
+            ],
+            "isLast": True,
+        }
         with patch.object(jira_ops, "get_client", return_value=client):
             result = jira_ops.search_issues(
                 "jql",

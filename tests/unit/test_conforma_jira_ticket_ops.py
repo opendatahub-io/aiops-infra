@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import conforma_jira_ticket_ops as mod
 import pytest
+import yaml
 
 JIRA_BASE = "https://redhat.atlassian.net"
 
@@ -160,6 +161,14 @@ class TestBuildTicketSummary:
         over_limit = "x" * (256 - len(prefix))
         compacted = mod.build_ticket_summary("rule", [over_limit])
         assert len(compacted) <= mod.MAX_JIRA_SUMMARY_LENGTH
+
+    def test_long_semantic_title_keeps_a_deterministic_omission_marker(self):
+        details = [f"detail-{index}-" + "x" * 80 for index in range(8)]
+        metadata = mod.build_ticket_summary_metadata("rule", ["component"], details)
+        assert metadata["compacted"] is True
+        assert metadata["summary"].startswith("Conforma violation: rule (")
+        assert "+" in metadata["summary"]
+        assert metadata["omitted_semantic_details"] > 0
 
     def test_compacted_proposal_description_preserves_all_details(self, monkeypatch):
         components = [f"component-{index}-v3-6" for index in range(10)]
@@ -315,6 +324,227 @@ class TestMatchViolationToTickets:
         result = mod.match_violation_to_tickets(_violation(), tickets)
         assert result == {"existing": None, "prior_issues": []}
 
+
+def test_prepare_groups_uses_component_specific_semantic_details(monkeypatch):
+    mapping = {"odh-ogx-core-v3-6": "AI-Guardrails", "odh-vllm-v3-6": "AI Serving"}
+    monkeypatch.setattr(mod.component_catalog_ops, "resolve_jira_components", lambda names, catalog: mapping)
+    violation = _two_group_violation(rule="rule.semantic")
+    lookup = {
+        ("rule.semantic", "odh-ogx-core-v3-6"): ["key-a", "key-a"],
+        ("rule.semantic", "odh-vllm-v3-6"): ["key-b"],
+    }
+    result = mod.prepare_violation_groups(violation, [], CATALOG, "rhoai-3.6", lookup)
+    assert [group["semantic_details"] for group in result["groups"]] == [["key-a"], ["key-b"]]
+    without_lookup = mod.prepare_violation_groups(violation, [], CATALOG, "rhoai-3.6")
+    assert without_lookup["groups"]
+
+
+def test_load_semantic_detail_lookup_rejects_missing_or_out_of_run_source(monkeypatch, tmp_path):
+    monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _run_dir: {"steps": {"parse": {}}})
+    with pytest.raises(RuntimeError, match="violations_yaml is missing"):
+        mod._load_semantic_detail_lookup(tmp_path)
+    outside = tmp_path.parent / "outside-violations.yaml"
+    outside.write_text("violation_data: {}", encoding="utf-8")
+    monkeypatch.setattr(
+        mod.conforma_context_ops,
+        "load",
+        lambda _run_dir: {"steps": {"parse": {"violations_yaml": str(outside)}}},
+    )
+    with pytest.raises(RuntimeError, match="beneath"):
+        mod._load_semantic_detail_lookup(tmp_path)
+
+    source = tmp_path / "violations.yaml"
+    monkeypatch.setattr(
+        mod.conforma_context_ops,
+        "load",
+        lambda _run_dir: {"steps": {"parse": {"violations_yaml": "violations.yaml"}}},
+    )
+    source.write_text("[not, a, mapping]", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="violation_data"):
+        mod._load_semantic_detail_lookup(tmp_path)
+    source.write_text("violation_data: []", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="violation_data"):
+        mod._load_semantic_detail_lookup(tmp_path)
+    source.write_text("violation_data:\n  violations_by_rule: []\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="violations_by_rule"):
+        mod._load_semantic_detail_lookup(tmp_path)
+    source.write_text("not: [valid", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Could not load"):
+        mod._load_semantic_detail_lookup(tmp_path)
+
+
+def test_plan_semantic_title_repairs_is_label_driven_open_only(monkeypatch):
+    violation = _violation(rule="rpm_signature.allowed", semantic_details=["05b555b38483c65d"])
+    ticket = {
+        **OPEN_TICKET,
+        "summary": "Conforma violation: rpm_signature.allowed in odh-ogx-core-v3-6",
+        "labels": [mod.build_violation_label("rhoai-3.6", "odh-ogx-core-v3-6", "rpm_signature.allowed")],
+    }
+    closed = {**ticket, "key": "RHOAIENG-80002", "status": "Closed"}
+    result = mod.plan_semantic_title_repairs(
+        [violation],
+        [ticket, closed],
+        CATALOG,
+        "rhoai-3.6",
+        {("rpm_signature.allowed", "odh-ogx-core-v3-6"): ["05b555b38483c65d"]},
+    )
+    assert result["repairs"][0]["desired_summary"] == (
+        "Conforma violation: rpm_signature.allowed (05b555b38483c65d) in odh-ogx-core-v3-6"
+    )
+    assert any(item["key"] == "RHOAIENG-80002" and item["reason"] == "closed_ticket" for item in result["skipped"])
+    already = {**ticket, "summary": "rpm_signature.allowed (05b555b38483c65d) in component"}
+    already_result = mod.plan_semantic_title_repairs(
+        [violation],
+        [already],
+        CATALOG,
+        "rhoai-3.6",
+        {("rpm_signature.allowed", "odh-ogx-core-v3-6"): ["05b555b38483c65d"]},
+    )
+    assert already_result["skipped"][0]["reason"] == "already_contains_semantic_detail"
+
+
+def test_apply_semantic_title_repairs_verifies_success_and_reports_failure(monkeypatch):
+    repair = {"key": "RHAI-1", "current_summary": "old", "desired_summary": "new"}
+    monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {"key": "RHAI-1"})
+    monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: {"summary": "new"})
+    assert mod.apply_semantic_title_repairs([repair])["updated"][0]["status"] == "updated"
+    monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {"error": "unavailable"})
+    assert mod.apply_semantic_title_repairs([repair])["failed"][0]["status"] == "failed"
+    monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {})
+    monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: {"summary": "different"})
+    assert "verification" in mod.apply_semantic_title_repairs([repair])["failed"][0]["error"]
+
+
+def test_semantic_repair_helpers_cover_already_present_ambiguous_and_fallback_paths():
+    assert mod._append_semantic_details_to_summary("summary", "rule", []) == "summary"
+    assert mod._append_semantic_details_to_summary("rule (detail)", "rule", ["detail"]) == "rule (detail)"
+    assert mod._append_semantic_details_to_summary("unrelated", "rule", ["detail"]) == "unrelated (detail)"
+    violation = _violation(rule="rule.semantic", semantic_details=["detail"])
+    label = mod.build_violation_label("rhoai-3.6", "odh-ogx-core-v3-6", "rule.semantic")
+    ticket = {"key": "RHAI-1", "summary": "rule (detail)", "status": "Open", "labels": [label]}
+    result = mod.plan_semantic_title_repairs(
+        [violation], [ticket, {**ticket, "key": "RHAI-2", "summary": "old"}], CATALOG, "rhoai-3.6", {}
+    )
+    assert any(item["reason"] == "ambiguous_open_tickets" for item in result["skipped"])
+
+
+def test_build_and_apply_title_repair_preview(monkeypatch, tmp_path):
+    context = {"application": {"release": "rhoai-3.6"}, "environment": "prod"}
+    monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, context))
+    monkeypatch.setattr(mod, "_load_coverage_violations", lambda _run_dir: [_violation()])
+    monkeypatch.setattr(mod, "_load_catalog", lambda: CATALOG)
+    monkeypatch.setattr(mod, "_load_semantic_detail_lookup", lambda _run_dir: ({}, {}, "digest"))
+    monkeypatch.setattr(
+        mod,
+        "discover_conforma_tickets",
+        lambda **kwargs: [],
+    )
+    preview = mod._build_title_repair_preview()
+    assert preview["open_tickets_only"] is True
+    assert preview["preview_fingerprint"] == mod._title_repair_fingerprint(preview)
+    updates = []
+    monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr(mod, "apply_semantic_title_repairs", lambda repairs: {"updated": [], "failed": []})
+    assert mod._apply_title_repair_preview(tmp_path, context, preview)["preview_id"] == preview["preview_id"]
+    assert updates
+
+
+def test_title_repair_preview_rejects_missing_changed_and_tampered_source(monkeypatch, tmp_path):
+    preview = {
+        "preview_id": "id",
+        "preview_fingerprint": "bad",
+        "source_yaml_sha256": "digest",
+        "repairs": [],
+        "skipped": [],
+    }
+    with pytest.raises(mod.JiraCreationPreviewError, match="source YAML"):
+        mod._apply_title_repair_preview(tmp_path, {}, preview)
+    monkeypatch.setattr(mod, "_load_semantic_detail_lookup", lambda _run_dir: ({}, {}, "different"))
+    with pytest.raises(mod.JiraCreationPreviewError, match="source YAML changed"):
+        mod._apply_title_repair_preview(tmp_path, {}, preview)
+    monkeypatch.setattr(mod, "_load_semantic_detail_lookup", lambda _run_dir: ({}, {}, "digest"))
+    with pytest.raises(mod.JiraCreationPreviewError, match="fingerprint"):
+        mod._apply_title_repair_preview(tmp_path, {}, preview)
+
+
+def test_validate_preview_rejects_source_validation_failures(monkeypatch, tmp_path):
+    _run_dir, preview, context, _updates = _run_preview(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
+    monkeypatch.setattr(
+        mod, "_load_semantic_detail_lookup", lambda _run_dir: (_ for _ in ()).throw(RuntimeError("bad"))
+    )
+    with pytest.raises(mod.JiraCreationPreviewError, match="source YAML"):
+        mod.validate_jira_creation_preview(_run_dir, context)
+    monkeypatch.setattr(mod, "_load_semantic_detail_lookup", lambda _run_dir: ({}, {}, "different"))
+    with pytest.raises(mod.JiraCreationPreviewError, match="source YAML changed"):
+        mod.validate_jira_creation_preview(_run_dir, context)
+
+
+def test_match_records_related_ticket_when_required_management_labels_are_missing():
+    ticket = {
+        **OPEN_TICKET,
+        "labels": ["conforma", "conforma-violation"],
+        "summary": "Conforma violation: rpm_signature.allowed:1234567890abcdef in odh-ogx-core-v3-6",
+    }
+    result = mod.match_violation_to_tickets(_violation(), [ticket], analyzed_release="rhoai-3.6")
+    assert result["existing"] is None
+    assert result["related_issues"] == [ticket]
+
+
+def test_match_skips_confirmed_ticket_without_component_overlap(monkeypatch):
+    monkeypatch.setattr(mod, "components_overlap", lambda *args: False)
+    result = mod.match_violation_to_tickets(_violation(), [OPEN_TICKET], analyzed_release="rhoai-3.6")
+    assert result == {"existing": None, "prior_issues": []}
+
+
+def test_title_repair_commands_preview_and_apply(monkeypatch, tmp_path, capsys):
+    preview = {
+        "preview_id": "preview",
+        "status": "jira_title_repair_pending_confirmation",
+        "repairs": [],
+        "skipped": [],
+    }
+    context = {"steps": {"jira_title_repair": {"preview": preview}}}
+    monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, context))
+    monkeypatch.setattr(mod, "_build_title_repair_preview", lambda: preview)
+    updates = []
+    monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: updates.append(kwargs))
+    assert mod.cmd_repair_conforma_titles(False) == 0
+    assert "open-ticket" in capsys.readouterr().out
+    monkeypatch.setattr(mod, "_apply_title_repair_preview", lambda *args: {"updated": [], "failed": []})
+    assert mod.cmd_repair_conforma_titles(True) == 0
+    monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {"steps": {}}))
+    with pytest.raises(mod.JiraCreationPreviewError, match="No title-repair preview"):
+        mod.cmd_repair_conforma_titles(True)
+
+
+def test_main_dispatches_title_repair_command(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["conforma_jira_ticket_ops.py", "repair-conforma-titles", "--dry-run"])
+    monkeypatch.setattr(mod, "cmd_repair_conforma_titles", lambda apply: 7 if not apply else 8)
+    assert mod.main() == 7
+
+
+def test_prefill_url_includes_lookup_semantic_detail(monkeypatch, capsys):
+    monkeypatch.setattr(mod, "_load_catalog", lambda: CATALOG)
+    monkeypatch.setattr(mod, "resolve_target_version", lambda release: release)
+    monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda explicit=None: Path("/tmp/run"))
+    monkeypatch.setattr(
+        mod.conforma_context_ops,
+        "load",
+        lambda run_dir: {"environment": "stage", "application": {"release": "rhoai-3.6"}},
+    )
+    monkeypatch.setattr(
+        mod.component_catalog_ops,
+        "resolve_jira_components",
+        lambda names, catalog: {n: "AI-Guardrails" for n in names},
+    )
+    monkeypatch.setattr(
+        mod,
+        "_load_semantic_detail_lookup",
+        lambda run_dir: ({("hermetic_task.hermetic", "odh-ogx-core"): ["detail", "detail"]}, {}, "digest"),
+    )
+    assert mod.cmd_prefill_url("hermetic_task.hermetic", "odh-ogx-core", "10350") == 0
+    assert "hermetic_task.hermetic+%28detail%29" in capsys.readouterr().out
+
     def test_falls_back_to_all_components(self):
         violation = _violation(uncovered_components=[])
         result = mod.match_violation_to_tickets(violation, [OPEN_TICKET])
@@ -460,13 +690,13 @@ class TestC14CandidateDetails:
                 return {
                     "issues": [{**OPEN_TICKET, "key": "RHOAIENG-2"}],
                     "total": 1,
-                    "pages": [{"start_at": 0, "count": 1, "total": 1}],
+                    "pages": [{"page": 0, "count": 1, "is_last": True, "has_next_page_token": False}],
                     "complete": True,
                 }
             return {
                 "issues": [dict(OPEN_TICKET), {"summary": "missing key"}],
                 "total": 2,
-                "pages": [{"start_at": 0, "count": 2, "total": 2}],
+                "pages": [{"page": 0, "count": 2, "is_last": True, "has_next_page_token": False}],
                 "complete": True,
             }
 
@@ -787,6 +1017,7 @@ class TestBuildTicketDescription:
         assert "Source report: https://example.com/report.csv" in text
         assert "Relates to prior issue:" in text
         assert "PSX-1 (Closed)" in text
+        assert "Created by 'conforma_jira_ticket_ops.py' on " in text
 
     def test_optional_sections_omitted(self):
         text = mod.build_ticket_description(
@@ -824,6 +1055,33 @@ class TestBuildTicketDescription:
         assert "**Description** (from source report):" in text
         assert "- Message" in text
         assert "**Solution** (from source report): Solution" in text
+
+
+def test_creation_footer_matches_monitoring_convention(monkeypatch):
+    monkeypatch.setattr(mod.getpass, "getuser", lambda: "alice")
+    monkeypatch.setattr(mod.socket, "gethostname", lambda: "builder")
+    for name in ("CI_JOB_URL", "GITLAB_JOB_URL", "CI_PIPELINE_URL", "GITLAB_RUN_URL"):
+        monkeypatch.delenv(name, raising=False)
+    assert mod.creation_footer() == "Created by 'conforma_jira_ticket_ops.py' on alice@builder"
+    monkeypatch.setenv("CI_JOB_URL", "https://gitlab/job/1")
+    monkeypatch.setenv("GITLAB_JOB_URL", "https://gitlab/job/2")
+    assert mod.creation_footer().endswith("GitLab job: https://gitlab/job/1")
+    monkeypatch.delenv("CI_JOB_URL")
+    assert mod.creation_footer().endswith("GitLab job: https://gitlab/job/2")
+    monkeypatch.delenv("GITLAB_JOB_URL")
+    monkeypatch.setenv("CI_PIPELINE_URL", "https://gitlab/pipeline/3")
+    assert mod.creation_footer().endswith("GitLab pipeline: https://gitlab/pipeline/3")
+    monkeypatch.delenv("CI_PIPELINE_URL")
+    monkeypatch.setenv("GITLAB_RUN_URL", "https://gitlab/run/4")
+    assert mod.creation_footer().endswith("GitLab run: https://gitlab/run/4")
+
+
+def test_creation_footer_identity_failures_fall_back(monkeypatch):
+    monkeypatch.setattr(mod.getpass, "getuser", lambda: (_ for _ in ()).throw(RuntimeError("no user")))
+    monkeypatch.setattr(mod.socket, "gethostname", lambda: (_ for _ in ()).throw(RuntimeError("no host")))
+    for name in ("CI_JOB_URL", "GITLAB_JOB_URL", "CI_PIPELINE_URL", "GITLAB_RUN_URL"):
+        monkeypatch.delenv(name, raising=False)
+    assert mod.creation_footer() == "Created by 'conforma_jira_ticket_ops.py' on unknown@unknown"
 
 
 class TestBuildCreateFields:
@@ -1039,7 +1297,7 @@ class TestDiscoverConformaTickets:
                 "issues": [dict(OPEN_TICKET)],
                 "total": 1,
                 "complete": True,
-                "pages": [{"start_at": 0, "count": 1, "total": 1}],
+                "pages": [{"page": 0, "count": 1, "is_last": True, "has_next_page_token": False}],
             }
 
         monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", fake_search)
@@ -1060,7 +1318,7 @@ class TestDiscoverConformaTickets:
                 "issues": [dict(OPEN_TICKET), dict(OPEN_TICKET)],
                 "total": 1,
                 "complete": True,
-                "pages": [{"start_at": 0, "count": 1, "total": 1}],
+                "pages": [{"page": 0, "count": 1, "is_last": True, "has_next_page_token": False}],
             }
 
         monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", fake_search)
@@ -1823,6 +2081,22 @@ def _patch_sync_env(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CA
     run_dir.mkdir(exist_ok=True)
     if context is None:
         context = {"environment": "prod", "application": {"release": "rhoai-3.6"}}
+    source_data = {
+        "violation_data": {
+            "violations_by_rule": {
+                violation["rule"].split(":", 1)[0]: {
+                    "violation_code": violation["rule"].split(":", 1)[0],
+                    "semantic_violations": [
+                        {"detail": detail, "components": list(violation.get("all_components") or [])}
+                        for detail in violation.get("semantic_details") or []
+                    ],
+                }
+                for violation in violations
+            }
+        }
+    }
+    (run_dir / "violations.yaml").write_text(yaml.safe_dump(source_data), encoding="utf-8")
+    context.setdefault("steps", {}).setdefault("parse", {})["violations_yaml"] = "violations.yaml"
     monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda explicit=None: run_dir)
     monkeypatch.setattr(mod.conforma_context_ops, "load", lambda run_dir: context)
     monkeypatch.setattr(mod.component_catalog_ops, "load_catalog", lambda *a, **k: list(catalog))
@@ -2912,6 +3186,7 @@ class TestCmdPrefillUrl:
     def test_prints_prefill_url(self, monkeypatch, capsys):
         monkeypatch.setattr(mod, "_load_catalog", lambda: CATALOG)
         monkeypatch.setattr(mod, "resolve_target_version", lambda release: release)
+        monkeypatch.setattr(mod, "_load_semantic_detail_lookup", lambda run_dir: ({}, {}, "digest"))
         monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda explicit=None: Path("/tmp/run"))
         monkeypatch.setattr(
             mod.conforma_context_ops,
@@ -3090,8 +3365,8 @@ class TestRemainingCoveragePaths:
             "target_versions": ["RHOAI 3.6"],
         }
         result = mod.match_violation_to_tickets(violation, [ticket], analyzed_release="rhoai-3.6-ea.2")
-        assert result["existing"] is None
-        assert result["related_issues"] == [ticket]
+        assert result["existing"]["key"] == "RHOAIENG-97592"
+        assert "related_issues" not in result
 
     def test_resolve_target_version_fails_when_no_numeric_versions(self, monkeypatch):
         monkeypatch.setattr(
@@ -3398,7 +3673,7 @@ class TestRemainingCoveragePaths:
             return {
                 "issues": [dict(OPEN_TICKET), dict(OPEN_TICKET)],
                 "total": 1,
-                "pages": [{"start_at": 0, "count": 1, "total": 1}],
+                "pages": [{"page": 0, "count": 1, "is_last": True, "has_next_page_token": False}],
                 "complete": True,
             }
 

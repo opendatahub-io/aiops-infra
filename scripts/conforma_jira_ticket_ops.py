@@ -25,13 +25,18 @@ component_catalog_ops (konflux -> jira component mapping).
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import json
+import os
 import re
+import socket
 import sys
 import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
+
+import yaml
 
 _scripts_dir = str(Path(__file__).resolve().parent)
 if _scripts_dir not in sys.path:
@@ -46,7 +51,13 @@ import conforma_mr_ops  # noqa: E402
 import conforma_release_component_ops  # noqa: E402
 import conforma_jira_adjudication_ops  # noqa: E402
 import jira_ops  # noqa: E402
-from conforma_violation_presentation import format_violation_source_details, format_violation_title  # noqa: E402
+from conforma_violation_presentation import (  # noqa: E402
+    format_semantic_source_details,
+    build_semantic_detail_lookup,
+    normalize_semantic_details,
+    format_violation_source_details,
+    format_violation_title,
+)
 
 # ---------------------------------------------------------------------------
 # Ticket-creation constants (single create target; discovery scope from constants)
@@ -131,6 +142,27 @@ def build_ticket_summary_metadata(
     if len(preferred) <= MAX_JIRA_SUMMARY_LENGTH:
         return {"summary": preferred, "compacted": False, "original_length": len(preferred)}
 
+    normalized_details = normalize_semantic_details(semantic_details or [])
+    component_suffix = f" in {', '.join(components)}"
+    detail_count = len(normalized_details)
+    for detail_count_to_keep in range(detail_count, -1, -1):
+        omitted = detail_count - detail_count_to_keep
+        detail_text = normalized_details[:detail_count_to_keep]
+        if omitted:
+            marker = f"; +{omitted} details"
+            detail_text = detail_text + [marker]
+        detail_suffix = f" ({', '.join(detail_text)})" if detail_text else ""
+        title = f"{rule}{detail_suffix}"
+        preferred_with_compaction = f"Conforma violation: {title}{component_suffix}"
+        if len(preferred_with_compaction) <= MAX_JIRA_SUMMARY_LENGTH:
+            return {
+                "summary": preferred_with_compaction,
+                "compacted": True,
+                "original_length": len(preferred),
+                "summary_compacted": bool(omitted),
+                "omitted_semantic_details": omitted,
+            }
+
     prefix = f"Conforma violation: {rule} in "
     component_count = len(components)
     count_suffix = f" (+{component_count - 1} components)" if component_count > 1 else ""
@@ -144,6 +176,8 @@ def build_ticket_summary_metadata(
         "summary": f"{prefix}{first_component}{count_suffix}",
         "compacted": True,
         "original_length": len(preferred),
+        "summary_compacted": False,
+        "omitted_semantic_details": detail_count,
     }
 
 
@@ -181,12 +215,21 @@ def build_violation_label(release: str, component: str, rule: str) -> str:
     )
 
 
+def _unique_violation_labels(release: str, component: str, rule: str) -> set[str]:
+    """Return current and legacy unique-label forms for one violation."""
+    labels = {build_violation_label(release, component, rule)}
+    base_rule = rule.split(":", 1)[0]
+    if base_rule != rule:
+        labels.add(build_violation_label(release, component, base_rule))
+    return labels
+
+
 def is_managed_conforma_ticket(ticket: dict, violation: dict, release: str) -> bool:
     """Return whether a Jira ticket satisfies this workflow's ownership contract."""
     components = violation.get("uncovered_components") or violation.get("all_components") or []
-    expected_labels = set(TICKET_LABELS)
-    expected_labels.update(build_violation_label(release, component, violation["rule"]) for component in components)
-    summary = build_ticket_summary(violation["rule"], components, violation.get("semantic_details"))
+    current_labels = set(ticket.get("labels") or [])
+    required_labels = set(TICKET_LABELS)
+    unique_label_options = [_unique_violation_labels(release, component, violation["rule"]) for component in components]
     description = str(ticket.get("description") or "")
     required_description = (
         f"Conforma violation: {violation['rule']}",
@@ -194,8 +237,8 @@ def is_managed_conforma_ticket(ticket: dict, violation: dict, release: str) -> b
         "Konflux components:",
     )
     return (
-        ticket.get("summary") == summary
-        and expected_labels.issubset(set(ticket.get("labels") or []))
+        required_labels.issubset(current_labels)
+        and all(current_labels.intersection(options) for options in unique_label_options)
         and all(marker in description for marker in required_description)
     )
 
@@ -662,6 +705,38 @@ def match_violation_to_tickets(violation: dict, tickets: list[dict], analyzed_re
     return result
 
 
+def _gitlab_run_reference() -> tuple[str, str] | None:
+    """Return the first configured GitLab job or pipeline URL and its label."""
+    for environment_name, label in (
+        ("CI_JOB_URL", "GitLab job"),
+        ("GITLAB_JOB_URL", "GitLab job"),
+        ("CI_PIPELINE_URL", "GitLab pipeline"),
+        ("GITLAB_RUN_URL", "GitLab run"),
+    ):
+        value = os.environ.get(environment_name, "").strip()
+        if value:
+            return label, value
+    return None
+
+
+def creation_footer() -> str:
+    """Return the audit footer appended to every Conforma-created Jira description."""
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001 - footer identity must never block Jira creation
+        user = "unknown"
+    try:
+        host = socket.gethostname()
+    except Exception:  # noqa: BLE001 - footer identity must never block Jira creation
+        host = "unknown"
+    lines = [f"Created by 'conforma_jira_ticket_ops.py' on {user}@{host}"]
+    gitlab_reference = _gitlab_run_reference()
+    if gitlab_reference:
+        label, url = gitlab_reference
+        lines.append(f"{label}: {url}")
+    return "\n".join(lines)
+
+
 def group_components_by_jira(konflux_components: list[str], catalog: list[dict]) -> list[dict]:
     """Group konflux components by their resolved Jira component (catalog mapping).
 
@@ -734,6 +809,9 @@ def build_ticket_description(
     lines.append("")
     lines.append("Violation details:")
     lines.append(violation_details)
+    raw_semantic_details = format_semantic_source_details(semantic_details or [])
+    if raw_semantic_details:
+        lines.extend(["", f"Semantic details (source values): {raw_semantic_details}"])
     if source_csv_url:
         lines.append("")
         lines.append(f"Source report: {source_csv_url}")
@@ -742,6 +820,7 @@ def build_ticket_description(
         lines.append("Relates to prior issue:")
         for p in prior_issues:
             lines.append(f"  - {p.get('key')} ({p.get('status')})")
+    lines.extend(["", creation_footer()])
     return "\n".join(lines)
 
 
@@ -1558,6 +1637,32 @@ def _load_coverage_violations(run_dir: Path) -> list[dict]:
     return data.get("violations", [])
 
 
+def _load_semantic_detail_lookup(run_dir: Path) -> tuple[dict, dict, str]:
+    """Load the authoritative parsed Conforma source data for Jira titles."""
+    source_value = conforma_context_ops.get(run_dir, "steps.parse.violations_yaml", None)
+    if not isinstance(source_value, str) or not source_value.strip():
+        raise RuntimeError("steps.parse.violations_yaml is missing; rerun the Conforma parse step")
+    source_path = Path(source_value).expanduser()
+    if not source_path.is_absolute():
+        source_path = run_dir / source_path
+    try:
+        source_path = source_path.resolve(strict=True)
+        source_path.relative_to(run_dir.resolve())
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        raise RuntimeError(f"Conforma source YAML must be a readable file beneath {run_dir}: {source_value}") from exc
+    try:
+        data = yaml.safe_load(source_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise RuntimeError(f"Could not load Conforma source YAML {source_path}: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("violation_data"), dict):
+        raise RuntimeError(f"Conforma source YAML {source_path} is malformed: violation_data is missing")
+    by_rule = data["violation_data"].get("violations_by_rule")
+    if not isinstance(by_rule, dict):
+        raise RuntimeError(f"Conforma source YAML {source_path} is malformed: violations_by_rule is missing")
+    lookup, labels = build_semantic_detail_lookup(data)
+    return lookup, labels, _file_digest(source_path)
+
+
 def _load_catalog() -> list[dict]:
     """Load the software catalog; on failure return [] (groups fall back to Unmapped)."""
     try:
@@ -1596,6 +1701,7 @@ def _preview_metadata(
     violations: list[dict],
     tickets: list[dict],
     groups: list[dict],
+    source_yaml_sha256: str = "",
 ) -> dict:
     """Build the identity fields that bind confirmation to one dry-run."""
     coverage_path = run_dir / "coverage.json"
@@ -1613,6 +1719,7 @@ def _preview_metadata(
         "release": release,
         "environment": environment,
         "coverage_sha256": _file_digest(coverage_path),
+        "source_yaml_sha256": source_yaml_sha256,
         "discovery": discovery_identity,
         "violations": [
             {
@@ -1628,6 +1735,8 @@ def _preview_metadata(
                 "rule": group["rule"],
                 "jira_component": group.get("jira_component"),
                 "konflux_components": sorted(group.get("konflux_components") or []),
+                "semantic_details": group.get("semantic_details") or [],
+                "semantic_details_normalized": group.get("semantic_details_normalized") or [],
             }
             for group in groups
         ],
@@ -1675,6 +1784,12 @@ def validate_jira_creation_preview(run_dir: Path, context: dict, *, allow_in_pro
     coverage_path = run_dir / "coverage.json"
     if not coverage_path.is_file() or metadata.get("coverage_sha256") != _file_digest(coverage_path):
         raise JiraCreationPreviewError("Jira creation preview is stale; rerun the Jira dry-run")
+    try:
+        _lookup, _labels, source_digest = _load_semantic_detail_lookup(run_dir)
+    except (RuntimeError, TypeError, OSError, ValueError) as exc:
+        raise JiraCreationPreviewError("Jira source YAML is missing, malformed, or outside the active run") from exc
+    if metadata.get("source_yaml_sha256") != source_digest:
+        raise JiraCreationPreviewError("Jira source YAML changed; rerun the Jira dry-run")
     return preview
 
 
@@ -1726,7 +1841,13 @@ def _persist_progress(run_dir: Path, output: dict, status: str) -> None:
     )
 
 
-def prepare_violation_groups(violation: dict, tickets: list[dict], catalog: list[dict], release: str = "") -> dict:
+def prepare_violation_groups(
+    violation: dict,
+    tickets: list[dict],
+    catalog: list[dict],
+    release: str = "",
+    semantic_detail_lookup: dict[tuple[str, str], list[str]] | None = None,
+) -> dict:
     """Pure: match a violation to tickets and split its uncovered components into Jira groups.
 
     Only uncovered components are grouped (covered components already have exceptions), so
@@ -1736,6 +1857,7 @@ def prepare_violation_groups(violation: dict, tickets: list[dict], catalog: list
     all_components = violation.get("all_components") or []
     uncovered = violation["uncovered_components"] if "uncovered_components" in violation else all_components
     rule = violation["rule"]
+    base_rule = rule.split(":", 1)[0]
     groups = []
     for group in group_components_by_jira(uncovered, catalog):
         jc = group["jira_component"]
@@ -1745,6 +1867,13 @@ def prepare_violation_groups(violation: dict, tickets: list[dict], catalog: list
             "uncovered_components": group["konflux_components"],
             "jira_components": [jc] if jc else [],
         }
+        semantic_details = list(violation.get("semantic_details") or [])
+        if semantic_detail_lookup is not None:
+            semantic_details = []
+            for component in group["konflux_components"]:
+                for detail in semantic_detail_lookup.get((base_rule, component), []):
+                    if detail not in semantic_details:
+                        semantic_details.append(detail)
         match = match_violation_to_tickets(group_violation, tickets, analyzed_release=release)
         groups.append(
             {
@@ -1758,6 +1887,8 @@ def prepare_violation_groups(violation: dict, tickets: list[dict], catalog: list
                 "unique_labels": [
                     build_violation_label(release, component, rule) for component in group["konflux_components"]
                 ],
+                "semantic_details": semantic_details,
+                "semantic_details_normalized": normalize_semantic_details(semantic_details),
             }
         )
     return {
@@ -1792,6 +1923,7 @@ def _prepare_creation_group(
 ) -> dict:
     """Attach deterministic create fields and URLs to one proposed group."""
     jc = _jira_component_for_group(group)
+    semantic_details = group.get("semantic_details", violation.get("semantic_details", []))
     description = build_ticket_description(
         rule=prepared["rule"],
         release=release,
@@ -1806,11 +1938,9 @@ def _prepare_creation_group(
         ),
         source_csv_url=conforma_constants.build_report_url(release, environment),
         prior_issues=group.get("prior_issues") or [],
-        semantic_details=violation.get("semantic_details", []),
+        semantic_details=semantic_details,
     )
-    summary_metadata = build_ticket_summary_metadata(
-        prepared["rule"], group["konflux_components"], violation.get("semantic_details", [])
-    )
+    summary_metadata = build_ticket_summary_metadata(prepared["rule"], group["konflux_components"], semantic_details)
     group["summary"] = summary_metadata["summary"]
     group["description"] = description
     group["target_version"] = target_version
@@ -1823,7 +1953,7 @@ def _prepare_creation_group(
         target_version,
         description,
         release,
-        violation.get("semantic_details", []),
+        semantic_details,
     )
     group["related_search_url"] = build_related_search_url(group["unique_labels"][0])
     group["creation"] = {
@@ -1834,7 +1964,8 @@ def _prepare_creation_group(
         "summary": group["summary"],
         "summary_compacted": summary_metadata["compacted"],
         "summary_original_length": summary_metadata["original_length"],
-        "semantic_details": list(violation.get("semantic_details", [])),
+        "semantic_details": list(semantic_details),
+        "semantic_details_normalized": normalize_semantic_details(semantic_details),
         "description": description,
         "jira_components": list(group["jira_components"]),
         "related_issues": list(group.get("related_issues") or []),
@@ -1883,12 +2014,156 @@ def _proposal_display_lines(proposal: dict) -> list[str]:
     return lines
 
 
+def _append_semantic_details_to_summary(summary: str, rule: str, details: list[str]) -> str:
+    """Add missing normalized semantic details while preserving existing wording."""
+    normalized = normalize_semantic_details(details)
+    if not normalized or any(detail in summary for detail in normalized):
+        return summary
+    suffix = f" ({', '.join(normalized)})"
+    rule_position = summary.find(rule)
+    if rule_position >= 0:
+        insertion = rule_position + len(rule)
+        return summary[:insertion] + suffix + summary[insertion:]
+    return summary.rstrip() + suffix
+
+
+def plan_semantic_title_repairs(
+    violations: list[dict], tickets: list[dict], catalog: list[dict], release: str, semantic_detail_lookup: dict
+) -> dict:
+    """Plan title-only repairs for unique-label matches that are still open."""
+    repairs: list[dict] = []
+    skipped: list[dict] = []
+    for violation in violations:
+        prepared = prepare_violation_groups(
+            violation, [], catalog, release, semantic_detail_lookup=semantic_detail_lookup
+        )
+        for group in prepared["groups"]:
+            labels = set(group.get("unique_labels") or [])
+            for component in group.get("konflux_components") or []:
+                labels.update(_unique_violation_labels(release, component, prepared["rule"]))
+            candidates = [
+                ticket
+                for ticket in tickets
+                if is_open(ticket.get("status")) and labels.intersection(ticket.get("labels") or [])
+            ]
+            closed_matches = [
+                ticket
+                for ticket in tickets
+                if not is_open(ticket.get("status")) and labels.intersection(ticket.get("labels") or [])
+            ]
+            if closed_matches:
+                skipped.extend(
+                    {
+                        "key": ticket.get("key"),
+                        "current_summary": ticket.get("summary", ""),
+                        "reason": "closed_ticket",
+                    }
+                    for ticket in closed_matches
+                )
+            if len(candidates) != 1:
+                if len(candidates) > 1:
+                    skipped.append(
+                        {
+                            "keys": [ticket.get("key") for ticket in candidates],
+                            "reason": "ambiguous_open_tickets",
+                            "unique_labels": sorted(labels),
+                        }
+                    )
+                continue
+            ticket = candidates[0]
+            desired = _append_semantic_details_to_summary(
+                ticket.get("summary", ""), prepared["rule"], group.get("semantic_details") or []
+            )
+            if desired == ticket.get("summary", ""):
+                skipped.append({"key": ticket.get("key"), "reason": "already_contains_semantic_detail"})
+                continue
+            repairs.append(
+                {
+                    "key": ticket.get("key"),
+                    "current_summary": ticket.get("summary", ""),
+                    "desired_summary": desired,
+                    "rule": prepared["rule"],
+                    "unique_labels": sorted(labels),
+                    "semantic_details": list(group.get("semantic_details") or []),
+                    "semantic_details_normalized": list(group.get("semantic_details_normalized") or []),
+                    "reason": "missing_semantic_detail",
+                }
+            )
+    return {"repairs": repairs, "skipped": skipped}
+
+
+def apply_semantic_title_repairs(repairs: list[dict]) -> dict:
+    """Apply and verify title-only repairs; unavailable Jira responses fail closed."""
+    updated: list[dict] = []
+    failed: list[dict] = []
+    for repair in repairs:
+        key = repair.get("key")
+        try:
+            result = jira_ops.update_issue(key, summary=repair["desired_summary"])
+            if result.get("error"):
+                raise RuntimeError(result["error"])
+            verified = jira_ops.get_issue(key, fields=["summary"])
+            if verified.get("summary") != repair["desired_summary"]:
+                raise RuntimeError("Jira verification returned a different summary")
+            updated.append({**repair, "status": "updated"})
+        except Exception as exc:  # noqa: BLE001 - report each repair failure and continue deterministically
+            failed.append({**repair, "status": "failed", "error": str(exc)})
+    return {"updated": updated, "failed": failed}
+
+
+def _title_repair_fingerprint(preview: dict) -> str:
+    return _json_digest({key: preview.get(key) for key in ("source_yaml_sha256", "repairs", "skipped")})
+
+
+def _build_title_repair_preview() -> dict:
+    run_dir, context = _load_context()
+    release = _release_from_context(context)
+    violations = _load_coverage_violations(run_dir)
+    catalog = _load_catalog()
+    lookup, _labels, source_digest = _load_semantic_detail_lookup(run_dir)
+    tickets = discover_conforma_tickets(violations=violations, release=release, independent=True)
+    result = plan_semantic_title_repairs(violations, tickets, catalog, release, lookup)
+    preview = {
+        "status": "jira_title_repair_pending_confirmation",
+        "run_id": run_dir.name,
+        "release": release,
+        "source_yaml_sha256": source_digest,
+        "discovery": "unique_conforma_violation_labels",
+        "open_tickets_only": True,
+        **result,
+    }
+    preview["preview_id"] = _json_digest({key: value for key, value in preview.items() if key != "preview_id"})
+    preview["preview_fingerprint"] = _title_repair_fingerprint(preview)
+    return preview
+
+
+def _apply_title_repair_preview(run_dir: Path, context: dict, preview: dict) -> dict:
+    try:
+        _lookup, _labels, source_digest = _load_semantic_detail_lookup(run_dir)
+    except (RuntimeError, OSError, TypeError, ValueError) as exc:
+        raise JiraCreationPreviewError(f"Jira title-repair source YAML is unavailable: {exc}") from exc
+    if source_digest != preview.get("source_yaml_sha256"):
+        raise JiraCreationPreviewError("Jira title-repair source YAML changed; rerun the repair dry-run")
+    identity = {key: value for key, value in preview.items() if key not in {"preview_id", "preview_fingerprint"}}
+    if preview.get("preview_id") != _json_digest(identity) or preview.get(
+        "preview_fingerprint"
+    ) != _title_repair_fingerprint(preview):
+        raise JiraCreationPreviewError("Jira title-repair preview fingerprint is invalid; rerun the repair dry-run")
+    result = apply_semantic_title_repairs(preview.get("repairs") or [])
+    result.update({"preview_id": preview["preview_id"], "skipped": preview.get("skipped") or []})
+    conforma_context_ops.update_step(
+        run_dir, "jira_title_repair", "completed", result=result, preview_id=preview["preview_id"]
+    )
+    return result
+
+
 def _build_preview() -> dict:
     """Discover and build a complete, read-only Jira creation preview."""
     run_dir, context = _load_context()
     release = _release_from_context(context)
     environment = context.get("environment", "prod")
     violations = _load_coverage_violations(run_dir)
+    semantic_detail_lookup, _detail_labels, source_yaml_sha256 = _load_semantic_detail_lookup(run_dir)
     catalog = _load_catalog()
 
     tickets = discover_conforma_tickets(violations=violations, release=release, independent=True)
@@ -1904,7 +2179,9 @@ def _build_preview() -> dict:
     group_records: list[dict] = []
 
     for violation in violations:
-        prepared = prepare_violation_groups(violation, tickets, catalog, release)
+        prepared = prepare_violation_groups(
+            violation, tickets, catalog, release, semantic_detail_lookup=semantic_detail_lookup
+        )
         if not prepared["uncovered_components"]:
             prepared["status"] = "fully_covered"
             prepared["groups"] = []
@@ -1941,6 +2218,7 @@ def _build_preview() -> dict:
         violations,
         tickets,
         [{**record["group"], "rule": record["rule"]} for record in group_records],
+        source_yaml_sha256,
     )
     sync_output = {
         "status": DRY_RUN_STATUS,
@@ -2310,6 +2588,33 @@ def cmd_repair_security(keys_csv: str, apply: bool) -> int:
     return 0 if not output.get("failed") else 1
 
 
+def cmd_repair_conforma_titles(apply: bool) -> int:
+    """Preview or apply open-ticket semantic-title repairs."""
+    run_dir, context = _load_context()
+    if not apply:
+        preview = _build_title_repair_preview()
+        conforma_context_ops.update_step(
+            run_dir,
+            "jira_title_repair",
+            preview["status"],
+            dry_run=True,
+            preview_id=preview["preview_id"],
+            preview=preview,
+            proposed=len(preview.get("repairs") or []),
+            skipped=len(preview.get("skipped") or []),
+        )
+        print(json.dumps(preview, indent=2))
+        print("Apply these open-ticket semantic-title repairs? Options: Yes, apply changes, No, skip changes")
+        return 0
+    step = (context.get("steps") or {}).get("jira_title_repair") or {}
+    preview = step.get("preview")
+    if not isinstance(preview, dict):
+        raise JiraCreationPreviewError("No title-repair preview found; run repair-conforma-titles --dry-run first")
+    result = _apply_title_repair_preview(run_dir, context, preview)
+    print(json.dumps(result, indent=2))
+    return 0 if not result.get("failed") else 1
+
+
 def cmd_prefill_url(rule: str, components_csv: str, project_id: str) -> int:
     """Print the pre-filled CreateIssueDetails URL for one rule + component group."""
     konflux = [c.strip() for c in components_csv.split(",") if c.strip()]
@@ -2317,9 +2622,15 @@ def cmd_prefill_url(rule: str, components_csv: str, project_id: str) -> int:
     groups = group_components_by_jira(konflux, catalog)
     group = groups[0] if groups else {"jira_component": None, "team": None, "konflux_components": konflux}
     jc = group["jira_component"]
-    _run_dir, context = _load_context()
+    run_dir, context = _load_context()
     release = _release_from_context(context)
     environment = context.get("environment", "prod")
+    semantic_lookup, _labels, _source_digest = _load_semantic_detail_lookup(run_dir)
+    semantic_details: list[str] = []
+    for component in group["konflux_components"]:
+        for detail in semantic_lookup.get((rule.split(":", 1)[0], component), []):
+            if detail not in semantic_details:
+                semantic_details.append(detail)
     description = build_ticket_description(
         rule=rule,
         release=release,
@@ -2330,6 +2641,7 @@ def cmd_prefill_url(rule: str, components_csv: str, project_id: str) -> int:
         violation_details="",
         source_csv_url=conforma_constants.build_report_url(release, environment),
         prior_issues=[],
+        semantic_details=semantic_details,
     )
     url = build_prefill_url(
         project_id,
@@ -2338,6 +2650,8 @@ def cmd_prefill_url(rule: str, components_csv: str, project_id: str) -> int:
         [jc] if jc else [],
         resolve_target_version(release),
         description,
+        release,
+        semantic_details,
     )
     print(url)
     return 0
@@ -2375,6 +2689,13 @@ def main() -> int:
     sub.add_parser("audit", help="Audit the conforma index")
     sub.add_parser("repair", help="Audit + repair")
 
+    title_repair_p = sub.add_parser(
+        "repair-conforma-titles",
+        help="Preview or apply semantic-title repairs for open tickets found by unique Conforma violation labels",
+    )
+    title_repair_p.add_argument("--dry-run", action="store_true", help="Read-only preview (default)")
+    title_repair_p.add_argument("--apply", action="store_true", help="Apply the confirmed open-ticket repair preview")
+
     security_repair_p = sub.add_parser(
         "repair-conforma-ticket-security",
         help="Preview or apply Red Hat Employee security and an unassigned state to listed Conforma tickets",
@@ -2407,6 +2728,8 @@ def main() -> int:
             return cmd_audit()
         elif args.command == "repair":
             return cmd_repair()
+        elif args.command == "repair-conforma-titles":
+            return cmd_repair_conforma_titles(apply=args.apply)
         elif args.command == "repair-conforma-ticket-security":
             return cmd_repair_security(args.keys, args.apply)
         elif args.command == "prefill-url":

@@ -238,6 +238,13 @@ def test_search_matches_all_sources_and_scopes(tmp_path, monkeypatch):
         for entry in scanner.search_exceptions_for_components([], "prod", wrapped, refresh=False)["matches"]
     } == {"unscoped", "permanent", "self-unscoped"}
 
+    direct_without_policy = tmp_path / "direct-without-policy"
+    direct_without_policy.mkdir()
+    monkeypatch.setattr(scanner, "scan_all_exceptions", lambda path, environment: [])
+    monkeypatch.setattr(scanner, "scan_permanent_exclusions", lambda path, environment: [])
+    monkeypatch.setattr(scanner, "scan_self_service_exceptions", lambda path, environment: [])
+    assert scanner.search_exceptions_for_components([], "prod", direct_without_policy, refresh=False)["matches"] == []
+
 
 def test_search_clone_selection_and_temporary_cleanup(tmp_path, monkeypatch):
     monkeypatch.setenv("KONFLUX_CONFORMA_POLICY_DIR", "config/policy")

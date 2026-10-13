@@ -352,16 +352,17 @@ def parse_warnings_csv_file(
     return records
 
 
-from conforma_constants import (
+from conforma_constants import (  # noqa: E402
     build_report_url as _build_report_url,
     build_warnings_report_url as _build_warnings_report_url,
 )
-from date_ops import parse_date as _parse_date  # noqa: F401
-from conforma_yaml_ops import QuotedStr as _QuotedStr  # noqa: F401
-from conforma_yaml_ops import quoted_str_representer as _quoted_str_representer  # noqa: F401
-from conforma_yaml_ops import safe_yaml_dump as _safe_yaml_dump  # noqa: F401
-from conforma_yaml_ops import needs_quoting as _needs_quoting  # noqa: F401
-from conforma_yaml_ops import quote_strings_recursively as _quote_strings_recursively  # noqa: F401
+from conforma_violation_presentation import build_semantic_detail_lookup  # noqa: E402,F401
+from date_ops import parse_date as _parse_date  # noqa: E402,F401
+from conforma_yaml_ops import QuotedStr as _QuotedStr  # noqa: E402,F401
+from conforma_yaml_ops import quoted_str_representer as _quoted_str_representer  # noqa: E402,F401
+from conforma_yaml_ops import safe_yaml_dump as _safe_yaml_dump  # noqa: E402,F401
+from conforma_yaml_ops import needs_quoting as _needs_quoting  # noqa: E402,F401
+from conforma_yaml_ops import quote_strings_recursively as _quote_strings_recursively  # noqa: E402,F401
 
 
 def _build_upcoming_violations_section(
@@ -482,35 +483,6 @@ def _build_semantic_violations(records_for_code: list[dict], catalog: dict) -> l
             entry["full_violation_codes"] = codes
         result.append(entry)
     return result
-
-
-def build_semantic_detail_lookup(
-    violations_yaml_data: dict,
-) -> tuple[dict[tuple[str, str], list[str]], dict[str, str]]:
-    """Build semantic detail lookup from a loaded violations YAML.
-
-    Returns:
-        (detail_lookup, detail_labels) where:
-        - detail_lookup: maps (base_violation_code, component) to a list of
-          semantic detail strings for that combination
-        - detail_labels: maps base_violation_code to its human-readable
-          detail category label (e.g. "package name", "signing key")
-    """
-    detail_lookup: dict[tuple[str, str], list[str]] = {}
-    detail_labels: dict[str, str] = {}
-    by_rule_data = violations_yaml_data.get("violation_data", {}).get("violations_by_rule", {})
-    for rule_key, rule_info in by_rule_data.items():
-        base_code = rule_info.get("violation_code", rule_key.split(":")[0])
-        dl = rule_info.get("detail_label", "")
-        if dl:
-            detail_labels[base_code] = dl
-        for sv in rule_info.get("semantic_violations", []):
-            detail = sv.get("detail", "")
-            if not detail:
-                continue
-            for comp in sv.get("components", []):
-                detail_lookup.setdefault((base_code, comp), []).append(detail)
-    return detail_lookup, detail_labels
 
 
 def build_violations_index(
