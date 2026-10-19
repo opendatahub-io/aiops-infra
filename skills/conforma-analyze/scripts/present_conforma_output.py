@@ -366,13 +366,18 @@ def present_jira_creation(run_dir: Path) -> str:
         raise conforma_jira_ticket_ops.JiraCreationPreviewError(
             "Jira creation preview proposed_creations must be a list"
         )
-    if not proposals:
+    checklist_updates = preview.get("proposed_checklist_updates")
+    if not isinstance(checklist_updates, list):
+        raise conforma_jira_ticket_ops.JiraCreationPreviewError(
+            "Jira creation preview proposed_checklist_updates must be a list"
+        )
+    if not proposals and not checklist_updates:
         return f"{BEGIN_JIRA_STATUS_MARKER}\nno_action_required\n{END_JIRA_STATUS_MARKER}\n"
 
     question = preview.get("user_question")
     if not isinstance(question, dict):
         raise conforma_jira_ticket_ops.JiraCreationPreviewError(
-            "Jira creation preview user_question is required when tickets are proposed"
+            "Jira creation preview user_question is required when Jira changes are proposed"
         )
     question_text = question.get("question_text")
     options = question.get("question_options")
@@ -380,9 +385,9 @@ def present_jira_creation(run_dir: Path) -> str:
         raise conforma_jira_ticket_ops.JiraCreationPreviewError(
             "Jira creation preview question_text must be a non-empty string"
         )
-    if options != ["Yes, create Jira tickets", "No, do not create Jira tickets"]:
+    if options != ["Yes, apply Jira changes", "No, do not change Jira"]:
         raise conforma_jira_ticket_ops.JiraCreationPreviewError(
-            "Jira creation preview question_options must contain the exact creation choices"
+            "Jira creation preview question_options must contain the exact Jira change choices"
         )
     rendered_options = "\n".join(f"- {option}" for option in options)
     return (

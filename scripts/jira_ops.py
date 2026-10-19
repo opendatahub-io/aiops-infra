@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 _scripts_dir = str(Path(__file__).resolve().parent)
 if _scripts_dir not in sys.path:
@@ -76,6 +77,28 @@ def _issue_url(client: JIRA, issue_key: str) -> str:
     return f"{server}/browse/{issue_key}"
 
 
+def _request_issue_v3(
+    client: JIRA,
+    method: str,
+    issue_key: str | None = None,
+    fields: dict | None = None,
+    params: dict | None = None,
+):
+    """Send an authenticated Jira Cloud REST v3 issue request."""
+    server = client._options.get("server", DEFAULT_JIRA_URL).rstrip("/")
+    path = "/rest/api/3/issue"
+    if issue_key is not None:
+        path = f"{path}/{quote(issue_key, safe='')}"
+    request_options = {}
+    if fields is not None:
+        request_options["json"] = {"fields": fields}
+    if params is not None:
+        request_options["params"] = params
+    response = client._session.request(method, f"{server}{path}", **request_options)
+    response.raise_for_status()
+    return response
+
+
 def verify_auth(url: str | None = None) -> dict:
     """Check auth works. Returns {"ok": bool, "user": str|None, "error": str|None}."""
     try:
@@ -109,7 +132,7 @@ def get_issue(issue_key: str, fields: list[str] | None = None) -> dict:
         issue_key: Jira issue key (e.g. "RHOAIENG-123").
         fields: Optional list of fields to return. Supported values:
             key, summary, status, issue_type, assignee (always included),
-            description, labels, created, creator, reporter, components,
+            description, description_adf, labels, created, creator, reporter, components,
             fix_versions, priority, resolution, security, url, and arbitrary
             Jira custom field IDs such as ``customfield_10001``.
             If None, returns the base set (key/summary/status/issue_type/assignee).
@@ -131,6 +154,18 @@ def get_issue(issue_key: str, fields: list[str] | None = None) -> dict:
         if extra:
             if "description" in extra:
                 result["description"] = issue.fields.description
+            if "description_adf" in extra:
+                response = _request_issue_v3(
+                    client,
+                    "GET",
+                    issue_key,
+                    params={"fields": "description"},
+                )
+                issue_data = response.json()
+                issue_fields = issue_data.get("fields") if isinstance(issue_data, dict) else None
+                if not isinstance(issue_fields, dict) or "description" not in issue_fields:
+                    raise ValueError("Jira v3 issue response did not include the description field")
+                result["description_adf"] = issue_fields["description"]
             if "labels" in extra:
                 result["labels"] = issue.fields.labels
             if "created" in extra:
@@ -272,6 +307,13 @@ def create_issue(
             fields["priority"] = {"name": priority}
         if extra_fields:
             fields.update(extra_fields)
+        if isinstance(fields.get("description"), dict):
+            response = _request_issue_v3(client, "POST", fields=fields)
+            response_data = response.json()
+            issue_key = response_data.get("key") if isinstance(response_data, dict) else None
+            if not isinstance(issue_key, str) or not issue_key.strip():
+                raise ValueError("Jira v3 create response did not contain an issue key")
+            return {"key": issue_key, "url": _issue_url(client, issue_key)}
         issue = client.create_issue(fields=fields)
         return {"key": issue.key, "url": _issue_url(client, issue.key)}
     except Exception as exc:
@@ -325,7 +367,7 @@ def _classify_create_failure(exc: Exception) -> tuple[bool, bool]:
 def update_issue(
     issue_key: str,
     summary: str | None = None,
-    description: str | None = None,
+    description: str | dict | None = None,
     labels: list[str] | None = None,
     components: list[str] | None = None,
     priority: str | None = None,
@@ -364,6 +406,9 @@ def update_issue(
 
     try:
         client = get_client()
+        if isinstance(fields.get("description"), dict):
+            _request_issue_v3(client, "PUT", issue_key, fields=fields)
+            return {"key": issue_key, "updated": updated}
         issue = client.issue(issue_key)
         issue.update(fields=fields)
         return {"key": issue_key, "updated": updated}
@@ -757,7 +802,7 @@ def main() -> None:
     get_issue_parser.add_argument(
         "--fields",
         default=None,
-        help="Comma-separated extra fields: description,labels,created,creator,reporter,components,fix_versions,priority,resolution,url",
+        help="Comma-separated extra fields: description,description_adf,labels,created,creator,reporter,components,fix_versions,priority,resolution,url",
     )
 
     add_comment_parser = sub.add_parser("add-comment")
@@ -774,7 +819,12 @@ def main() -> None:
     update_issue_parser = sub.add_parser("update-issue")
     update_issue_parser.add_argument("--key", required=True)
     update_issue_parser.add_argument("--summary")
-    update_issue_parser.add_argument("--description")
+    description_group = update_issue_parser.add_mutually_exclusive_group()
+    description_group.add_argument("--description")
+    description_group.add_argument(
+        "--description-json",
+        help="Atlassian Document Format description as a JSON object",
+    )
     update_issue_parser.add_argument("--labels", nargs="*", default=None)
 
     search_parser = sub.add_parser("search")
@@ -815,7 +865,32 @@ def main() -> None:
         comp_list = [c.strip() for c in args.components.split(",")] if args.components else None
         result = create_issue(args.project, args.summary, args.description, args.issue_type, components=comp_list)
     elif args.command == "update-issue":
-        result = update_issue(args.key, summary=args.summary, description=args.description, labels=args.labels)
+        description = args.description
+        if args.description_json is not None:
+            try:
+                description = json.loads(args.description_json)
+            except json.JSONDecodeError as exc:
+                result = {
+                    "key": args.key,
+                    "updated": [],
+                    "error": f"Description JSON is invalid: {exc.msg}",
+                }
+            else:
+                if not isinstance(description, dict):
+                    result = {
+                        "key": args.key,
+                        "updated": [],
+                        "error": "Description JSON must be an object",
+                    }
+                else:
+                    result = update_issue(
+                        args.key,
+                        summary=args.summary,
+                        description=description,
+                        labels=args.labels,
+                    )
+        else:
+            result = update_issue(args.key, summary=args.summary, description=description, labels=args.labels)
     elif args.command == "search":
         field_list = [f.strip() for f in args.fields.split(",")] if args.fields else None
         try:

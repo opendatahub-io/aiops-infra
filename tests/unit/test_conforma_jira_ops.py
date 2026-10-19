@@ -706,9 +706,7 @@ class TestKonfluxStemsInText:
                 "odh-llama-cpp-server-v3-5-ea-1",
             }
         }
-        assert mod._ticket_has_component_overlap(
-            ticket, ["odh-ogx-core-v3-5-ea-1"], aliases
-        ) is True
+        assert mod._ticket_has_component_overlap(ticket, ["odh-ogx-core-v3-5-ea-1"], aliases) is True
 
 
 class TestPrefetchPass2NoStem:
@@ -773,9 +771,7 @@ def test_prefetch_analyzed_release_rejects_unconfirmed_evidence(monkeypatch):
         "conforma_jira_ticket_ops.classify_ticket_evidence",
         lambda *args, **kwargs: {"classification": "unconfirmed"},
     )
-    result = mod.prefetch_open_jira_tickets(
-        ["hermetic_task.hermetic"], analyzed_release="rhoai-3.5"
-    )
+    result = mod.prefetch_open_jira_tickets(["hermetic_task.hermetic"], analyzed_release="rhoai-3.5")
     assert result == {"hermetic_task.hermetic": []}
 
 
@@ -786,9 +782,7 @@ def test_prefetch_analyzed_release_keeps_confirmed_evidence(monkeypatch):
         "conforma_jira_ticket_ops.classify_ticket_evidence",
         lambda *args, **kwargs: {"classification": "confirmed_conforma_violation"},
     )
-    result = mod.prefetch_open_jira_tickets(
-        ["hermetic_task.hermetic"], analyzed_release="rhoai-3.5"
-    )
+    result = mod.prefetch_open_jira_tickets(["hermetic_task.hermetic"], analyzed_release="rhoai-3.5")
     assert [item["key"] for item in result["hermetic_task.hermetic"]] == ["RHOAIENG-91002"]
 
 
@@ -838,12 +832,60 @@ class TestMain:
 
 class TestResolveTargetVersion:
     def test_resolves_exact_live_target_version(self, monkeypatch):
+        requested_projects = []
+
+        def project_versions(project):
+            requested_projects.append(project)
+            return [
+                SimpleNamespace(name="3.6 GA RHOAI RELEASE"),
+                SimpleNamespace(name="3.6.1 GA RHOAI"),
+            ]
+
         monkeypatch.setattr(
             mod.jira_ops,
             "get_client",
-            lambda: SimpleNamespace(project_versions=lambda project: [SimpleNamespace(name="3.6 GA RHOAI RELEASE")]),
+            lambda: SimpleNamespace(project_versions=project_versions),
         )
         assert mod.resolve_target_version("rhoai-3.6") == "3.6 GA RHOAI RELEASE"
+        assert requested_projects == ["RHAI"]
+
+    @pytest.mark.parametrize(
+        ("release", "target_version"),
+        [
+            ("rhoai-3.6-ea.1", "3.6 EA1 RHOAI RELEASE"),
+            ("rhoai-3.6-ea.2", "3.6 EA2 RHOAI RELEASE"),
+            ("rhoai-3.6", "3.6 GA RHOAI RELEASE"),
+        ],
+    )
+    def test_uses_only_canonical_rhoai_target_version_notation(self, monkeypatch, release, target_version):
+        versions = [
+            SimpleNamespace(name=target_version),
+            SimpleNamespace(name="3.6.1 GA RHOAI"),
+        ]
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: SimpleNamespace(project_versions=lambda project: versions)
+        )
+
+        assert mod.resolve_target_version(release) == target_version
+
+    def test_rejects_noncanonical_target_version_when_canonical_value_is_missing(self, monkeypatch):
+        versions = [SimpleNamespace(name="3.6.1 GA RHOAI")]
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: SimpleNamespace(project_versions=lambda project: versions)
+        )
+
+        with pytest.raises(RuntimeError, match="No Jira Target Version value matches"):
+            mod.resolve_target_version("rhoai-3.6")
+
+    @pytest.mark.parametrize("candidate", ["3.6", "3.6 GA", "3.6 EA2", "3.6 EA2 RHOAI", "3.6 EA3 RHOAI RELEASE"])
+    def test_rejects_noncanonical_target_version_candidates(self, monkeypatch, candidate):
+        versions = [SimpleNamespace(name=candidate), SimpleNamespace(name="3.6.1 GA RHOAI")]
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: SimpleNamespace(project_versions=lambda project: versions)
+        )
+
+        with pytest.raises(RuntimeError, match="No Jira Target Version value matches"):
+            mod.resolve_target_version("rhoai-3.6")
 
     def test_returns_none_for_empty_release(self):
         assert mod.resolve_target_version("") is None
@@ -856,8 +898,10 @@ class TestResolveTargetVersion:
     def test_rejects_ambiguous_versions(self, monkeypatch):
         versions = [
             SimpleNamespace(name="3.6 GA RHOAI RELEASE"),
-            SimpleNamespace(name="3.6 GA RHOAI HOTFIX"),
+            SimpleNamespace(name="3.6 ga rhoai release"),
         ]
-        monkeypatch.setattr(mod.jira_ops, "get_client", lambda: SimpleNamespace(project_versions=lambda project: versions))
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: SimpleNamespace(project_versions=lambda project: versions)
+        )
         with pytest.raises(RuntimeError, match="Multiple Jira Target Version"):
             mod.resolve_target_version("rhoai-3.6")

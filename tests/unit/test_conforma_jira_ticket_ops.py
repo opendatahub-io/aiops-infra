@@ -193,6 +193,10 @@ class TestBuildTicketSummary:
         assert result["creation"]["summary_compacted"] is True
         assert all(component in result["creation"]["description"] for component in components)
         assert all(detail in result["creation"]["description"] for detail in details)
+        checklist_table = result["creation"]["description_adf"]["content"][-1]
+        assert [mod.jira_checklist_ops._row_component(row) for row in checklist_table["content"][1:]] == sorted(
+            components
+        )
 
     def test_summary_metadata_is_stable_and_records_compaction(self):
         metadata = mod.build_ticket_summary_metadata("rule", ["a", "b"])
@@ -490,10 +494,42 @@ def test_match_records_related_ticket_when_required_management_labels_are_missin
     assert result["related_issues"] == [ticket]
 
 
+def test_match_excludes_conforma_exception_tickets_from_violation_management():
+    ticket = {**OPEN_TICKET, "labels": [*OPEN_TICKET["labels"], "conforma-exception-ai-skill"]}
+    result = mod.match_violation_to_tickets(_violation(), [ticket], analyzed_release="rhoai-3.6")
+    assert result["existing"] is None
+    assert result["related_issues"] == [ticket]
+
+
+def test_create_verification_rejects_malformed_create_and_read_results(monkeypatch):
+    monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kwargs: None)
+    malformed = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+    assert malformed["error"] == "Jira create result was malformed"
+
+    monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kwargs: {})
+    missing_key = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+    assert missing_key["error"] == "Jira create result did not contain a ticket key"
+
+    monkeypatch.setattr(
+        mod.jira_ops,
+        "create_issue",
+        lambda **kwargs: {"key": "RHAI-1", "url": "https://jira/RHAI-1"},
+    )
+    monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: None)
+    malformed_read = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+    assert malformed_read["verification_error"] == "Jira verification result was malformed"
+    assert malformed_read["created"]["status_ok"] is False
+
+
 def test_match_skips_confirmed_ticket_without_component_overlap(monkeypatch):
     monkeypatch.setattr(mod, "components_overlap", lambda *args: False)
     result = mod.match_violation_to_tickets(_violation(), [OPEN_TICKET], analyzed_release="rhoai-3.6")
     assert result == {"existing": None, "prior_issues": []}
+
+
+def test_ticket_with_matching_rule_but_no_component_overlap_is_not_active():
+    ticket = {"summary": "Conforma violation: rpm_signature.allowed:1234567890abcdef", "components": []}
+    assert mod._ticket_has_active_violation(ticket, [_violation()]) is False
 
 
 def test_title_repair_commands_preview_and_apply(monkeypatch, tmp_path, capsys):
@@ -944,9 +980,9 @@ class TestResolveTargetVersion:
         monkeypatch.setattr(
             mod.jira_ops,
             "get_client",
-            lambda: SimpleNamespace(project_versions=lambda project: [SimpleNamespace(name="3.6 GA RELEASE")]),
+            lambda: SimpleNamespace(project_versions=lambda project: [SimpleNamespace(name="3.6 GA RHOAI RELEASE")]),
         )
-        assert mod.resolve_target_version(" rhoai-3.6 ") == "3.6 GA RELEASE"
+        assert mod.resolve_target_version(" rhoai-3.6 ") == "3.6 GA RHOAI RELEASE"
 
     def test_matches_ea_release_to_available_jira_display_name(self, monkeypatch):
         monkeypatch.setattr(
@@ -962,13 +998,14 @@ class TestResolveTargetVersion:
         )
         assert mod.resolve_target_version("rhoai-3.6-ea.2") == "3.6 EA2 RHOAI RELEASE"
 
-    def test_fuzzy_match_requires_one_candidate(self, monkeypatch):
+    def test_noncanonical_target_version_is_not_selected(self, monkeypatch):
         monkeypatch.setattr(
             mod.jira_ops,
             "get_client",
             lambda: SimpleNamespace(project_versions=lambda project: [SimpleNamespace(name="3.6 EA2 R")]),
         )
-        assert mod.resolve_target_version("rhoai-3.6-ea.2") == "3.6 EA2 R"
+        with pytest.raises(RuntimeError, match="No Jira Target Version value matches"):
+            mod.resolve_target_version("rhoai-3.6-ea.2")
 
     def test_target_version_no_match_fails_closed(self, monkeypatch):
         monkeypatch.setattr(
@@ -986,7 +1023,7 @@ class TestResolveTargetVersion:
             lambda: SimpleNamespace(
                 project_versions=lambda project: [
                     SimpleNamespace(name="3.6 EA2 RHOAI RELEASE"),
-                    SimpleNamespace(name="3.6 EA2 RHOAI HOTFIX"),
+                    SimpleNamespace(name="3.6 ea2 rhoai release"),
                 ]
             ),
         )
@@ -1099,7 +1136,7 @@ class TestBuildCreateFields:
     def test_without_components_and_target_version(self):
         fields = mod.build_create_fields("r.x", ["a"], [], None, "desc")
         assert "components" not in fields
-        assert fields[mod.TEAM_FIELD] == {"id": mod.TEAM_ID}
+        assert fields[mod.TEAM_FIELD] == mod.TEAM_ID
         assert mod.TARGET_VERSION_FIELD not in fields
 
 
@@ -1626,6 +1663,8 @@ class TestCreateViolationTicket:
                 "priority": "Blocker",
                 "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
                 "components": ["AI-Guardrails"],
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID, "name": mod.TEAM_DISPLAY_NAME},
             },
         )
         result = mod.create_violation_ticket("r.x", ["odh-ogx-core"], ["AI-Guardrails"], "rhoai-3.6", "desc")
@@ -1637,13 +1676,13 @@ class TestCreateViolationTicket:
         assert result["created"]["components"] == ["AI-Guardrails"]
         assert result["created"]["team_ok"] is True
         assert result["created"]["status_ok"] is True
-        assert result["created"]["observed_team"] == {"id": mod.TEAM_ID}
+        assert result["created"]["observed_team"] == {"id": mod.TEAM_ID, "name": mod.TEAM_DISPLAY_NAME}
         assert result["created"]["observed_status"] == "Refinement"
         assert create_calls["extra_fields"] == {
             mod.TARGET_VERSION_FIELD: [{"name": "rhoai-3.6"}],
             "security": {"name": mod.CONFORMA_JIRA_SECURITY_LEVEL},
             "assignee": None,
-            mod.TEAM_FIELD: {"id": mod.TEAM_ID},
+            mod.TEAM_FIELD: mod.TEAM_ID,
         }
         assert create_calls["priority"] == "Blocker"
         assert create_calls["labels"] == ["conforma", "conforma-violation"]
@@ -1685,7 +1724,7 @@ class TestCreateViolationTicket:
         assert create_calls["extra_fields"] == {
             "security": {"name": mod.CONFORMA_JIRA_SECURITY_LEVEL},
             "assignee": None,
-            mod.TEAM_FIELD: {"id": mod.TEAM_ID},
+            mod.TEAM_FIELD: mod.TEAM_ID,
         }
         assert result["created"]["labels_ok"] is False
 
@@ -1705,6 +1744,76 @@ class TestCreateViolationTicket:
         result = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
         assert result["created"]["key"] == "K-3"
         assert result["verification_error"] == "Jira read failed"
+
+    @pytest.mark.parametrize("transition_result", [None, {}, {"ok": False, "error": "denied"}])
+    def test_malformed_or_failed_transition_is_not_reported_as_success(self, monkeypatch, transition_result):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **kwargs: {"key": "K-transition", "url": f"{JIRA_BASE}/browse/K-transition"},
+        )
+        monkeypatch.setattr(mod.jira_ops, "transition_issue", lambda key, name: transition_result)
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                "labels": ["conforma", "conforma-violation"],
+                "priority": "Blocker",
+                "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
+                "components": ["AI-Guardrails"],
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
+            },
+        )
+
+        result = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+
+        assert result["created"]["status_ok"] is True
+        assert "transition" in result["verification_error"]
+
+    def test_missing_verification_fields_are_not_defaulted_to_success(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **kwargs: {"key": "K-missing", "url": f"{JIRA_BASE}/browse/K-missing"},
+        )
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: {"labels": []})
+
+        result = mod.create_violation_ticket("r.x", ["a"], [], None, "desc")
+
+        assert result["created"]["team_ok"] is False
+        assert result["created"]["status_ok"] is False
+        assert result["verification_error"]
+
+    @pytest.mark.parametrize(
+        "malformed_fields",
+        [
+            {"labels": {"conforma": True}, "components": []},
+            {"labels": ["conforma", "conforma-violation"], "components": [{"name": "Comp"}]},
+        ],
+    )
+    def test_malformed_labels_or_components_fail_closed(self, monkeypatch, malformed_fields):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "create_issue",
+            lambda **kwargs: {"key": "K-malformed", "url": f"{JIRA_BASE}/browse/K-malformed"},
+        )
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {
+                **malformed_fields,
+                "priority": "Blocker",
+                "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
+            },
+        )
+
+        result = mod.create_violation_ticket("r.x", ["a"], ["Comp"], None, "desc")
+
+        assert result["verification_error"]
+        assert result["created"]["labels_ok"] is (isinstance(malformed_fields["labels"], list))
 
     def test_create_priority_verification_failure_is_returned(self, monkeypatch):
         monkeypatch.setattr(
@@ -2073,6 +2182,117 @@ class TestRepairIndex:
         assert mod.repair_index([ticket], "", []) == []
 
 
+class TestTargetVersionRepairs:
+    def test_normalizes_target_version_values(self):
+        assert mod._target_version_names(None) == []
+        assert mod._target_version_names([]) == []
+        assert mod._target_version_names(["3.6 GA RHOAI RELEASE"]) == ["3.6 GA RHOAI RELEASE"]
+        assert mod._target_version_names([{"name": "3.6 GA RHOAI RELEASE"}]) == ["3.6 GA RHOAI RELEASE"]
+        assert mod._target_version_names("bad") is None
+        assert mod._target_version_names([{"id": "1"}]) is None
+
+    def test_updates_empty_open_rhai_target_version_and_verifies(self, monkeypatch):
+        reads = iter(
+            [
+                {"key": "RHAI-1", "status": "In Progress", mod.TARGET_VERSION_FIELD: []},
+                {"key": "RHAI-1", mod.TARGET_VERSION_FIELD: [{"name": "3.6 GA RHOAI RELEASE"}]},
+            ]
+        )
+        update = {}
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: next(reads))
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "update_issue",
+            lambda key, extra_fields=None: update.update(key=key, extra_fields=extra_fields) or {"key": key},
+        )
+        result = mod.apply_target_version_repairs({"RHAI-1": "3.6 GA RHOAI RELEASE"})
+        assert result == {
+            "status": "completed",
+            "results": [
+                {
+                    "key": "RHAI-1",
+                    "target_version": "3.6 GA RHOAI RELEASE",
+                    "status": "updated",
+                    "actual": ["3.6 GA RHOAI RELEASE"],
+                }
+            ],
+        }
+        assert update["extra_fields"] == {mod.TARGET_VERSION_FIELD: [{"name": "3.6 GA RHOAI RELEASE"}]}
+
+    def test_unchanged_existing_target_version(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda *args, **kwargs: {"status": "Open", mod.TARGET_VERSION_FIELD: ["3.6 GA RHOAI RELEASE"]},
+        )
+        result = mod.apply_target_version_repairs({"RHAI-1": "3.6 GA RHOAI RELEASE"})
+        assert result["status"] == "completed"
+        assert result["results"][0]["status"] == "unchanged"
+
+    @pytest.mark.parametrize(
+        ("updates", "error"),
+        [
+            ({"PSX-1": "3.6 GA RHOAI RELEASE"}, "restricted"),
+            ({"RHAI-1": "3.6 EA3 RHOAI RELEASE"}, "canonical"),
+        ],
+    )
+    def test_rejects_unsafe_target_version_repairs(self, monkeypatch, updates, error):
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError()))
+        result = mod.apply_target_version_repairs(updates)
+        assert result["status"] == "failed"
+        assert error in result["results"][0]["error"]
+
+    def test_rejects_read_failures_malformed_data_and_closed_ticket(self, monkeypatch):
+        for current, expected in [
+            (None, "Could not read"),
+            ({"error": "denied"}, "Could not read"),
+            ({"field_errors": ["missing"]}, "Could not read"),
+            ({"status": "Open", mod.TARGET_VERSION_FIELD: "bad"}, "malformed"),
+            ({"status": "Closed", mod.TARGET_VERSION_FIELD: []}, "not open"),
+        ]:
+            monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, value=current, **kwargs: value)
+            result = mod.apply_target_version_repairs({"RHAI-1": "3.6 GA RHOAI RELEASE"})
+            assert expected in result["results"][0]["error"]
+
+    def test_rejects_conflicting_existing_target_version(self, monkeypatch):
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda *args, **kwargs: {"status": "Open", mod.TARGET_VERSION_FIELD: [{"name": "3.5 GA RHOAI RELEASE"}]},
+        )
+        result = mod.apply_target_version_repairs({"RHAI-1": "3.6 GA RHOAI RELEASE"})
+        assert result["results"][0]["status"] == "failed"
+        assert "different Target Version" in result["results"][0]["error"]
+
+    @pytest.mark.parametrize("update_result", [None, {"error": "denied"}, {"key": "RHAI-1"}])
+    def test_rejects_failed_or_unverified_updates(self, monkeypatch, update_result):
+        reads = iter(
+            [
+                {"status": "Open", mod.TARGET_VERSION_FIELD: []},
+                {"status": "Open", mod.TARGET_VERSION_FIELD: []},
+            ]
+        )
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: next(reads))
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: update_result)
+        result = mod.apply_target_version_repairs({"RHAI-1": "3.6 GA RHOAI RELEASE"})
+        assert result["status"] == "failed"
+        if update_result == {"key": "RHAI-1"}:
+            assert "could not be verified" in result["results"][0]["error"]
+
+    def test_cli_parsing_rejects_malformed_and_duplicate_updates(self):
+        with pytest.raises(RuntimeError, match="KEY=VERSION"):
+            mod.cmd_repair_target_versions("RHAI-1")
+        with pytest.raises(RuntimeError, match="Duplicate"):
+            mod.cmd_repair_target_versions("RHAI-1=3.6 GA RHOAI RELEASE,RHAI-1=3.6 EA1 RHOAI RELEASE")
+
+    def test_cli_target_version_repair_prints_result(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            mod, "apply_target_version_repairs", lambda updates: {"status": "completed", "updates": updates}
+        )
+        assert mod.cmd_repair_target_versions("RHAI-1=3.6 GA RHOAI RELEASE") == 0
+        assert '"status": "completed"' in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------------------
 # Orchestrators
 # ---------------------------------------------------------------------------
@@ -2101,6 +2321,18 @@ def _patch_sync_env(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CA
     monkeypatch.setattr(mod.conforma_context_ops, "load", lambda run_dir: context)
     monkeypatch.setattr(mod.component_catalog_ops, "load_catalog", lambda *a, **k: list(catalog))
     monkeypatch.setattr(mod, "discover_conforma_tickets", lambda **k: [dict(t) for t in tickets])
+    ticket_descriptions = {
+        ticket["key"]: ticket.get("description_adf", ticket.get("description"))
+        for ticket in tickets
+        if ticket.get("key")
+    }
+
+    def get_issue_for_checklist(key, fields=None):
+        if fields == ["description_adf"]:
+            return {"key": key, "description_adf": ticket_descriptions.get(key)}
+        return {"key": key}
+
+    monkeypatch.setattr(mod.jira_ops, "get_issue", get_issue_for_checklist)
     monkeypatch.setattr(mod, "resolve_target_version", lambda release: release)
     (run_dir / "coverage.json").write_text(json.dumps({"violations": list(violations)}))
     return run_dir
@@ -2117,6 +2349,8 @@ def _mock_create_success(monkeypatch, key="RHAI-90000"):
             "priority": "Blocker",
             "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
             "components": [],
+            "status": "Refinement",
+            mod.TEAM_FIELD: {"id": mod.TEAM_ID},
         },
     )
 
@@ -2130,6 +2364,7 @@ DEFAULT_RESULT_FIELDS = {
     "discovered",
     "violations",
     "proposed_creations",
+    "proposed_checklist_updates",
     "created",
     "skipped",
     "failed",
@@ -2208,6 +2443,146 @@ def _run_preview(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CATAL
     return run_dir, preview, pending_context, updates
 
 
+class TestChecklistUpdateHelpers:
+    def test_prepare_checklist_update_returns_description_plan(self, monkeypatch):
+        original = mod.jira_checklist_ops.create_description("Existing", ["component-a"])
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "description_adf": original},
+        )
+        update = mod._prepare_checklist_update(
+            {"key": "RHAI-1", "summary": "Conforma violation", "url": "https://jira/RHAI-1"},
+            ["component-a", "component-b"],
+            "2026-10-15T10:11:12Z",
+        )
+        assert update["key"] == "RHAI-1"
+        assert update["url"] == "https://jira/RHAI-1"
+        assert update["original_description"] == original
+        assert update["original_description_sha256"] == mod._json_digest(original)
+        assert update["changed"] is True
+        assert update["added"] == ["component-b"]
+
+    @pytest.mark.parametrize(
+        "ticket,response,match",
+        [
+            ({}, {"description_adf": None}, "has no key"),
+            ({"key": "RHAI-1"}, None, "malformed response"),
+            ({"key": "RHAI-1"}, {"key": "RHAI-1", "error": "denied"}, "Unable to read Jira description"),
+            ({"key": "RHAI-1"}, {"key": "RHAI-1"}, "missing from the REST v3 response"),
+            ({"key": "RHAI-1"}, {"description_adf": {"type": "paragraph"}}, "is malformed"),
+        ],
+    )
+    def test_prepare_checklist_update_fails_closed(self, monkeypatch, ticket, response, match):
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: response)
+        with pytest.raises(mod.JiraCreationPreviewError, match=match):
+            mod._prepare_checklist_update(ticket, ["component"], "2026-10-15T10:11:12Z")
+
+    def test_prepare_checklist_update_reports_unchanged_state(self, monkeypatch):
+        original = mod.jira_checklist_ops.create_description("Existing", ["component"])
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "description_adf": original},
+        )
+        result = mod._prepare_checklist_update({"key": "RHAI-1"}, ["component"], "2026-10-15T10:11:12Z")
+        assert result["changed"] is False
+
+    def test_apply_one_checklist_update_updates_and_verifies_adf(self, monkeypatch):
+        original = mod.jira_checklist_ops.create_description("Existing", ["component-a"])
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "description_adf": original},
+        )
+        update = mod._prepare_checklist_update(
+            {"key": "RHAI-1"}, ["component-a", "component-b"], "2026-10-15T10:11:12Z"
+        )
+        reads = iter(
+            [
+                {"key": "RHAI-1", "description_adf": original},
+                {"key": "RHAI-1", "description_adf": update["description"]},
+            ]
+        )
+        calls = []
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: next(reads))
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "update_issue",
+            lambda key, **fields: calls.append((key, fields)) or {"key": key, "updated": ["description"]},
+        )
+        result = mod._apply_one_checklist_update(update)
+        assert result["status"] == "updated"
+        assert result["key"] == "RHAI-1"
+        assert "original_description" not in result
+        assert calls == [("RHAI-1", {"description": update["description"]})]
+
+    def test_apply_one_checklist_update_refuses_stale_description(self, monkeypatch):
+        original = mod.jira_checklist_ops.create_description("Existing", ["component"])
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "description_adf": original},
+        )
+        update = mod._prepare_checklist_update({"key": "RHAI-1"}, ["component"], "2026-10-15T10:11:12Z")
+        calls = []
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda *args, **kwargs: {
+                "description_adf": mod.jira_checklist_ops.create_description("Changed", ["component"])
+            },
+        )
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: calls.append(args))
+        with pytest.raises(RuntimeError, match="changed after preview"):
+            mod._apply_one_checklist_update(update)
+        assert calls == []
+
+    def test_apply_one_checklist_update_rejects_malformed_current_read(self, monkeypatch):
+        original = mod.jira_checklist_ops.create_description("Existing", ["component"])
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "description_adf": original},
+        )
+        update = mod._prepare_checklist_update({"key": "RHAI-1"}, ["component", "new"], "2026-10-15T10:11:12Z")
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: None)
+        with pytest.raises(RuntimeError, match="Unable to verify current description.*malformed"):
+            mod._apply_one_checklist_update(update)
+
+    @pytest.mark.parametrize(
+        "write_result,verify_result,match",
+        [
+            ({"error": "denied"}, None, "denied"),
+            (None, None, "malformed response"),
+            ({"updated": ["description"]}, {"error": "read denied"}, "Unable to verify Jira description"),
+            (
+                {"updated": ["description"]},
+                {"description_adf": mod.jira_checklist_ops.create_description("Wrong", ["other-component"])},
+                "verification failed",
+            ),
+        ],
+    )
+    def test_apply_one_checklist_update_reports_failures(self, monkeypatch, write_result, verify_result, match):
+        original = mod.jira_checklist_ops.create_description("Existing", ["component"])
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "description_adf": original},
+        )
+        update = mod._prepare_checklist_update({"key": "RHAI-1"}, ["component"], "2026-10-15T10:11:12Z")
+        reads = iter(
+            [
+                {"description_adf": update["original_description"]},
+                verify_result or {"description_adf": update["description"]},
+            ]
+        )
+        monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: next(reads))
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: write_result)
+        with pytest.raises(RuntimeError, match=match):
+            mod._apply_one_checklist_update(update)
+
+
 def _patch_empty_reconciliation(monkeypatch):
     def empty(*args, **kwargs):
         return {"issues": [], "total": 0}
@@ -2217,6 +2592,94 @@ def _patch_empty_reconciliation(monkeypatch):
 
 
 class TestSync:
+    def test_stale_existing_checklist_is_marked_inactive_when_violation_disappears(self, monkeypatch, tmp_path):
+        description = OPEN_TICKET["description"] + "\nConforma component checklist"
+        ticket = {
+            **OPEN_TICKET,
+            "description": description,
+            "description_adf": mod.jira_checklist_ops.create_description(
+                OPEN_TICKET["description"], ["odh-ogx-core-v3-6"]
+            ),
+        }
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[])
+
+        result = mod.sync(dry_run=True)
+
+        update = result["proposed_checklist_updates"][0]
+        assert update["active_components"] == []
+        assert update["marked_done"] == ["odh-ogx-core-v3-6"]
+        assert result["proposed_creations"] == []
+
+    def test_already_inactive_stale_checklist_is_unchanged_without_group_reference(self, monkeypatch, tmp_path):
+        description = mod.jira_checklist_ops.create_description(OPEN_TICKET["description"], ["odh-ogx-core-v3-6"])
+        inactive = mod.jira_checklist_ops.reconcile_description(description, [], "2026-10-15T10:11:12Z")["description"]
+        ticket = {
+            **OPEN_TICKET,
+            "description": OPEN_TICKET["description"] + "\nConforma component checklist",
+            "description_adf": inactive,
+        }
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[])
+
+        result = mod.sync(dry_run=True)
+
+        assert result["proposed_checklist_updates"] == []
+        assert result["skipped"][0]["reason"] == "checklist_unchanged"
+
+    def test_existing_checklist_with_no_changes_is_skipped(self, monkeypatch, tmp_path):
+        description = mod.jira_checklist_ops.create_description(OPEN_TICKET["description"], ["odh-ogx-core-v3-6"])
+        ticket = {**OPEN_TICKET, "description_adf": description}
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[_violation()])
+
+        result = mod.sync(dry_run=True)
+
+        assert result["proposed_checklist_updates"] == []
+        assert result["skipped"][0]["reason"] == "checklist_unchanged"
+        assert result["violations"][0]["groups"][0]["status"] == "checklist_unchanged"
+
+    def test_existing_checklist_reappearance_is_in_confirmation_preview(self, monkeypatch, tmp_path):
+        description = mod.jira_checklist_ops.create_description(OPEN_TICKET["description"], ["odh-ogx-core-v3-6"])
+        inactive = mod.jira_checklist_ops.reconcile_description(description, [], "2026-10-15T10:11:12Z")["description"]
+        ticket = {**OPEN_TICKET, "description_adf": inactive}
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[_violation()])
+
+        result = mod.sync(dry_run=True)
+
+        assert result["proposed_checklist_updates"][0]["reappeared"] == ["odh-ogx-core-v3-6"]
+        assert "Reopen checklist items: odh-ogx-core-v3-6" in result["user_question"]["question_text"]
+
+    def test_existing_ticket_reference_without_key_is_reported(self, monkeypatch, tmp_path):
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
+        prepared = mod.prepare_violation_groups(_violation(), [], CATALOG, "rhoai-3.6")
+        prepared["groups"][0]["existing"] = {"status": "Open"}
+        monkeypatch.setattr(mod, "prepare_violation_groups", lambda *args, **kwargs: prepared)
+
+        result = mod.sync(dry_run=True)
+
+        assert result["skipped"][0]["reason"] == "missing_existing_ticket_key"
+        assert result["violations"][0]["groups"][0]["status"] == "failed"
+
+    @pytest.mark.parametrize(
+        "ticket,expected",
+        [
+            ({**OPEN_TICKET, "description": ""}, False),
+            ({**OPEN_TICKET, "status": "Closed"}, False),
+            ({**OPEN_TICKET, "labels": ["conforma"]}, False),
+            ({**OPEN_TICKET, "labels": [*OPEN_TICKET["labels"], "conforma-exception-ai-skill"]}, False),
+            ({**OPEN_TICKET, "labels": ["conforma", "conforma-violation", "conforma-rhoai-3-7-rule"]}, False),
+        ],
+    )
+    def test_stale_checklist_candidate_exclusions(self, ticket, expected):
+        assert mod._is_stale_checklist_ticket(ticket, "rhoai-3.6", "prod") is expected
+
+    def test_stale_candidate_with_adf_description_and_current_violation_overlap(self):
+        ticket = {
+            **OPEN_TICKET,
+            "description": mod.jira_checklist_ops.create_description(OPEN_TICKET["description"], ["odh-ogx-core-v3-6"]),
+        }
+        assert mod._is_stale_checklist_ticket(ticket, "rhoai-3.6", "prod") is True
+        assert mod._ticket_has_active_violation(ticket, [_violation()]) is True
+        assert mod._ticket_has_active_violation(ticket, [_violation(rule="other.rule")]) is False
+
     def test_creates_and_writes_jira_sync_json(self, monkeypatch, tmp_path):
         _run_dir, _preview, _context, updates = _run_preview(
             monkeypatch, tmp_path, tickets=[], violations=[_violation()]
@@ -2231,7 +2694,9 @@ class TestSync:
                 "labels": _creation_labels(["odh-ogx-core-v3-6"]),
                 "priority": "Blocker",
                 "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
-                "components": [],
+                "components": ["AI-Guardrails"],
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
         out = mod.sync()
@@ -2276,25 +2741,59 @@ class TestSync:
         out = mod.sync(dry_run=True)
         group = out["violations"][0]["groups"][0]
         assert group["existing"]["key"] == "RHOAIENG-80001"
-        assert group["status"] == "skipped"
+        assert group["status"] == "checklist_update_proposed"
         assert "create_url" not in group
+        assert out["proposed_creations"] == []
+        assert out["proposed_checklist_updates"][0]["key"] == "RHOAIENG-80001"
 
-    def test_existing_ticket_is_not_extended_by_standard_sync(self, monkeypatch, tmp_path):
+    def test_existing_ticket_checklist_update_is_previewed_without_writing(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
         monkeypatch.setattr(
             mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("existing ticket updated")
         )
         out = mod.sync(dry_run=True)
         group = out["violations"][0]["groups"][0]
-        assert group["status"] == "skipped"
+        assert group["status"] == "checklist_update_proposed"
+        assert out["proposed_checklist_updates"][0]["changed"] is True
 
-    def test_existing_ticket_extension_failure_is_out_of_scope(self, monkeypatch, tmp_path):
+    def test_new_component_joins_existing_checklist_with_date_note(self, monkeypatch, tmp_path):
+        active_components = ["odh-ogx-core-v3-6", "odh-vllm-v3-6"]
+        ticket = {
+            **OPEN_TICKET,
+            "description_adf": mod.jira_checklist_ops.create_description(
+                OPEN_TICKET["description"], ["odh-ogx-core-v3-6"]
+            ),
+        }
+        _patch_sync_env(
+            monkeypatch,
+            tmp_path,
+            tickets=[ticket],
+            violations=[_violation(uncovered_components=active_components, all_components=active_components)],
+        )
+        monkeypatch.setattr(
+            mod.component_catalog_ops,
+            "resolve_jira_components",
+            lambda names, catalog: {name: "AI-Guardrails" for name in names},
+        )
+
+        result = mod.sync(dry_run=True)
+
+        update = result["proposed_checklist_updates"][0]
+        assert update["key"] == OPEN_TICKET["key"]
+        assert update["added"] == ["odh-vllm-v3-6"]
+        table_rows = update["description"]["content"][-1]["content"][1:]
+        added_row = next(row for row in table_rows if mod.jira_checklist_ops._row_component(row) == "odh-vllm-v3-6")
+        assert "added by AI skill on " in "".join(mod.jira_checklist_ops._text_values(added_row["content"][2]))
+
+    def test_existing_ticket_checklist_preview_fails_closed_for_malformed_adf(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
         monkeypatch.setattr(
-            mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("existing ticket updated")
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "description_adf": {"type": "paragraph", "content": []}},
         )
-        out = mod.sync(dry_run=True)
-        assert out["skipped"][0]["reason"] == "existing_open_ticket"
+        with pytest.raises(mod.JiraCreationPreviewError, match="is malformed"):
+            mod.sync(dry_run=True)
 
     def test_dry_run_with_existing_ticket_emits_no_create(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
@@ -2302,6 +2801,7 @@ class TestSync:
         group = out["violations"][0]["groups"][0]
         assert group["existing"]["key"] == "RHOAIENG-80001"
         assert "created" not in group and "create_url" not in group
+        assert out["proposed_checklist_updates"][0]["key"] == "RHOAIENG-80001"
         assert not any(a.startswith("created ") for a in out["actions"])
 
     def test_create_failure_recorded(self, monkeypatch, tmp_path):
@@ -2331,7 +2831,9 @@ class TestSync:
                 "labels": _creation_labels(["odh-ogx-core-v3-6"]),
                 "priority": "Blocker",
                 "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
-                "components": [],
+                "components": ["AI-Guardrails"],
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
         out = mod.sync()
@@ -2421,7 +2923,7 @@ class TestDefaultJiraCreationContract:
         assert pending["outputs"]["preview"]["proposed_creations"] == result["proposed_creations"]
         assert pending["outputs"]["preview_id"] == result["preview_id"]
 
-    def test_open_match_is_skipped_per_group_and_closed_prior_remains_context(self, monkeypatch, tmp_path):
+    def test_open_match_plans_checklist_update_per_group_and_closed_prior_remains_context(self, monkeypatch, tmp_path):
         _patch_two_group_catalog(monkeypatch)
         _patch_sync_env(
             monkeypatch,
@@ -2431,23 +2933,23 @@ class TestDefaultJiraCreationContract:
         )
         result = mod.sync(dry_run=True)
 
-        skipped = [item for item in result["skipped"] if item["reason"] == "existing_open_ticket"]
-        assert len(skipped) == 1
-        assert skipped[0]["ticket"]["key"] == OPEN_TICKET["key"]
+        updates = result["proposed_checklist_updates"]
+        assert len(updates) == 1
+        assert updates[0]["key"] == OPEN_TICKET["key"]
         proposed = {item["jira_component"]: item for item in result["proposed_creations"]}
         assert "AI-Guardrails" not in proposed
         assert "AI Serving" in proposed
-        serving_group = next(
-            group for group in result["violations"][0]["groups"] if group["jira_component"] == "AI Serving"
+        guardrails_group = next(
+            group for group in result["violations"][0]["groups"] if group["jira_component"] == "AI-Guardrails"
         )
         assert any(
             item["key"] == CLOSED_TICKET["key"]
             for group in result["violations"][0]["groups"]
             for item in group["prior_issues"]
         )
-        assert "status" not in serving_group or serving_group["status"] == "proposed"
+        assert guardrails_group["status"] == "checklist_update_proposed"
 
-    def test_confirmed_sync_only_creates_and_does_not_mutate_existing_tickets(self, monkeypatch, tmp_path):
+    def test_confirmed_sync_updates_existing_checklist_and_creates_new_ticket(self, monkeypatch, tmp_path):
         _patch_two_group_catalog(monkeypatch)
         _run_dir, _preview, _context, _updates = _run_preview(
             monkeypatch,
@@ -2462,38 +2964,55 @@ class TestDefaultJiraCreationContract:
                 helper,
                 lambda *args, _helper=helper, **kwargs: pytest.fail(f"default sync called {_helper}"),
             )
-        monkeypatch.setattr(
-            mod.jira_ops,
-            "update_issue",
-            lambda *args, **kwargs: pytest.fail("default sync updated an existing ticket"),
-        )
         create_calls = []
+        update_calls = []
 
         def create_issue(**fields):
             create_calls.append(fields)
             return {"key": "RHAI-91001", "url": f"{JIRA_BASE}/browse/RHAI-91001"}
 
         monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
-        monkeypatch.setattr(
-            mod.jira_ops,
-            "get_issue",
-            lambda key, fields=None: {
+        checklist_update = _preview["proposed_checklist_updates"][0]
+        description_reads = iter(
+            [
+                {"key": checklist_update["key"], "description_adf": checklist_update["original_description"]},
+                {"key": checklist_update["key"], "description_adf": checklist_update["description"]},
+            ]
+        )
+
+        def update_issue(key, **fields):
+            update_calls.append((key, fields))
+            return {"key": key, "updated": ["description"]}
+
+        def get_issue(key, fields=None):
+            if fields == ["description_adf"]:
+                return next(description_reads)
+            return {
                 "key": key,
-                "labels": _creation_labels(
-                    ["odh-ogx-core-v3-6", "odh-vllm-v3-6"],
-                ),
+                "labels": _creation_labels(["odh-ogx-core-v3-6", "odh-vllm-v3-6"]),
                 "priority": "Blocker",
                 "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
                 "components": ["AI Serving"],
-            },
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
+            }
+
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "update_issue",
+            update_issue,
         )
+        monkeypatch.setattr(mod.jira_ops, "get_issue", get_issue)
 
         result = mod.sync()
 
         assert len(create_calls) == 1
         assert {"conforma", "conforma-violation"} <= set(create_calls[0]["labels"])
+        assert isinstance(create_calls[0]["description"], dict)
+        assert len(update_calls) == 1
+        assert update_calls[0][0] == checklist_update["key"]
+        assert result["updated_checklists"][0]["key"] == checklist_update["key"]
         assert result["status"] == "jira_creation_completed"
-        assert result["skipped"][0]["reason"] == "existing_open_ticket"
         assert result["created"][0]["key"] == "RHAI-91001"
 
     def test_confirmed_single_group_success_has_completed_status(self, monkeypatch, tmp_path):
@@ -2517,7 +3036,9 @@ class TestDefaultJiraCreationContract:
                 "labels": _creation_labels(["odh-ogx-core-v3-6"]),
                 "priority": "Blocker",
                 "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
-                "components": [],
+                "components": ["AI-Guardrails"],
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
 
@@ -2579,7 +3100,9 @@ class TestDefaultJiraCreationContract:
                 ),
                 "priority": "Blocker",
                 "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
-                "components": [],
+                "components": ["AI-Guardrails", "AI Serving"],
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
         result = mod.sync()
@@ -2876,6 +3399,80 @@ class TestConformaTicketSecurityRepair:
 
 
 class TestResumedProgress:
+    def test_resumes_completed_checklist_update_without_repeating_write(self, monkeypatch, tmp_path):
+        _run_dir, preview, pending_context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()]
+        )
+        result = {"key": OPEN_TICKET["key"], "status": "updated"}
+        pending_context["steps"]["jira_sync"]["checklist_progress"] = [
+            {"key": OPEN_TICKET["key"], "status": "updated", "result": result}
+        ]
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _run_dir: deepcopy(pending_context))
+        monkeypatch.setattr(
+            mod,
+            "_apply_one_checklist_update",
+            lambda update: pytest.fail("completed checklist update was repeated"),
+        )
+
+        output = mod.sync()
+
+        assert preview["proposed_checklist_updates"]
+        assert output["updated_checklists"] == [result]
+
+    def test_resumes_failed_checklist_update_without_repeating_write(self, monkeypatch, tmp_path):
+        _run_dir, _preview, pending_context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()]
+        )
+        failure = {"key": OPEN_TICKET["key"], "status": "failed", "error": "write failed"}
+        pending_context["steps"]["jira_sync"]["checklist_progress"] = [
+            {"key": OPEN_TICKET["key"], "status": "failed", "result": failure}
+        ]
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _run_dir: deepcopy(pending_context))
+        monkeypatch.setattr(
+            mod,
+            "_apply_one_checklist_update",
+            lambda update: pytest.fail("failed checklist update was repeated"),
+        )
+
+        output = mod.sync()
+
+        assert output["checklist_update_failures"] == [failure]
+
+    def test_checklist_update_failure_is_reported(self, monkeypatch, tmp_path):
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()]
+        )
+        monkeypatch.setattr(
+            mod,
+            "_apply_one_checklist_update",
+            lambda update: (_ for _ in ()).throw(RuntimeError("write failed")),
+        )
+
+        output = mod.sync()
+
+        assert output["status"] == mod.FAILED_STATUS
+        assert output["checklist_update_failures"][0]["error"] == "write failed"
+
+    def test_checklist_authentication_failure_stops_and_persists(self, monkeypatch, tmp_path):
+        _run_dir, _preview, _context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()]
+        )
+        monkeypatch.setattr(
+            mod,
+            "_apply_one_checklist_update",
+            lambda update: (_ for _ in ()).throw(RuntimeError("403 permission denied")),
+        )
+        persisted = []
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "update_step",
+            lambda run_dir, step, status, **fields: persisted.append(status) or {},
+        )
+
+        with pytest.raises(RuntimeError, match="Jira authentication or permission failure"):
+            mod.sync()
+        assert mod.FAILED_STATUS in persisted
+
     def test_resumes_prior_progress_and_skips_completed_group(self, monkeypatch, tmp_path):
         _run_dir, preview, pending_context, _updates = _run_preview(
             monkeypatch,
@@ -3048,6 +3645,7 @@ class TestPrivateHelpers:
             "discovered": [{"key": "A"}, {"key": "B"}],
             "status": "jira_creation_partial_failure",
             "proposed_creations": [{"summary": "would create"}],
+            "proposed_checklist_updates": [{"key": "RHAI-1", "active_components": ["component"]}],
             "created": [{"key": "RHOAIENG-1"}, {"key": "RHOAIENG-2"}],
             "skipped": [{"reason": "existing_open_ticket"}],
             "failed": [{"error": "denied"}],
@@ -3056,7 +3654,9 @@ class TestPrivateHelpers:
         text = mod.compact_summary(out)
         assert "Discovered: 2 tickets" in text
         assert "Created: 2 (RHOAIENG-1, RHOAIENG-2)" in text
-        assert "Proposed: 1" in text
+        assert "Proposed: 2" in text
+        preview_text = mod.compact_summary({**out, "status": mod.DRY_RUN_STATUS})
+        assert "Proposed component checklist updates" in preview_text
         assert "Skipped: 1" in text
         assert "Failed: 1" in text
 
@@ -3151,9 +3751,10 @@ class TestModuleEntryPoint:
     def test_script_entry_point_runs_help(self, monkeypatch, capsys):
         script_path = str(Path(mod.__file__).resolve())
         scripts_dir = str(Path(script_path).parent)
+        analyze_scripts_dir = str(Path(script_path).parents[1] / "skills" / "conforma-analyze" / "scripts")
         original_path = list(sys.path)
         original_argv = list(sys.argv)
-        sys.path[:] = [item for item in sys.path if item != scripts_dir]
+        sys.path[:] = [item for item in sys.path if item not in {scripts_dir, analyze_scripts_dir}]
         sys.argv[:] = [script_path, "--help"]
         try:
             with pytest.raises(SystemExit) as exc_info:
@@ -3300,6 +3901,11 @@ class TestMain:
         monkeypatch.setattr(mod, "cmd_repair", lambda: 0)
         assert mod.main() == 0
 
+    def test_target_version_repair_dispatch(self, monkeypatch):
+        self._set_argv(monkeypatch, "repair-target-versions", "--updates", "RHAI-1=3.6 GA RHOAI RELEASE")
+        monkeypatch.setattr(mod, "cmd_repair_target_versions", lambda updates: 0)
+        assert mod.main() == 0
+
     def test_prefill_url_dispatch(self, monkeypatch):
         self._set_argv(monkeypatch, "prefill-url", "--rule", "r", "--components", "a", "--project-id", "1")
         monkeypatch.setattr(mod, "cmd_prefill_url", lambda rule, components, project_id: 0)
@@ -3376,41 +3982,30 @@ class TestRemainingCoveragePaths:
             mod.resolve_target_version("rhoai-3.6-ea.2")
 
     def test_resolve_target_version_fails_when_product_match_is_ambiguous(self, monkeypatch):
-        versions = [type("Version", (), {"name": name})() for name in ("3.6 EA2 RELEASE", "3.6 EA2 HOTFIX")]
-        monkeypatch.setattr(
-            mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
-        )
-        with pytest.raises(RuntimeError, match="Multiple Jira Target Version values match"):
-            mod.resolve_target_version("rhoai-3.6-ea.2")
-
-    def test_resolve_target_version_fails_when_fuzzy_match_is_ambiguous(self, monkeypatch):
         versions = [
-            type("Version", (), {"name": name})() for name in ("3.6 EA2 RHOAI RELEASE", "3.6 EA2 RH0AI RELEASE")
+            type("Version", (), {"name": name})() for name in ("3.6 EA2 RHOAI RELEASE", "3.6 ea2 rhoai release")
         ]
         monkeypatch.setattr(
             mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
         )
-        monkeypatch.setattr(
-            mod.conforma_jira_ops, "_canonical_target_version", lambda value, include_product=True: str(value)
-        )
-
-        class SameScore:
-            def ratio(self):
-                return 0.95
-
-        monkeypatch.setattr(mod.conforma_jira_ops, "SequenceMatcher", lambda *args, **kwargs: SameScore())
-        with pytest.raises(RuntimeError, match="Multiple Jira Target Version values fuzzy-match"):
+        with pytest.raises(RuntimeError, match="Multiple Jira Target Version values exactly match"):
             mod.resolve_target_version("rhoai-3.6-ea.2")
 
-    def test_resolve_target_version_accepts_one_fuzzy_match(self, monkeypatch):
+    def test_resolve_target_version_rejects_noncanonical_fuzzy_candidates(self, monkeypatch):
+        versions = [type("Version", (), {"name": name})() for name in ("3.6 EA2 RHOAI HOTFIX", "3.6 EA2 RH0AI RELEASE")]
+        monkeypatch.setattr(
+            mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
+        )
+        with pytest.raises(RuntimeError, match="No Jira Target Version value matches"):
+            mod.resolve_target_version("rhoai-3.6-ea.2")
+
+    def test_resolve_target_version_does_not_select_other_ea_release(self, monkeypatch):
         versions = [type("Version", (), {"name": name})() for name in ("3.6 EA1 RHOAI RELEASE", "4.0 GA RHOAI")]
         monkeypatch.setattr(
             mod.jira_ops, "get_client", lambda: type("Client", (), {"project_versions": lambda *_: versions})()
         )
-        assert mod.resolve_target_version("rhoai-3.6-ea.2") == "3.6 EA1 RHOAI RELEASE"
-
-    def test_canonical_target_version_preserves_unparseable_value(self):
-        assert mod._canonical_target_version("not-a-release") == "not a release"
+        with pytest.raises(RuntimeError, match="No Jira Target Version value matches"):
+            mod.resolve_target_version("rhoai-3.6-ea.2")
 
     def test_create_builders_cover_target_without_components(self):
         fields = mod.build_create_fields("r.x", ["a"], [], "3.6 EA2", "desc")
@@ -3733,11 +4328,12 @@ class TestRemainingCoveragePaths:
         with pytest.raises(RuntimeError, match="dry-run preview"):
             mod.sync()
 
-    def test_sync_does_not_extend_existing_ticket(self, monkeypatch, tmp_path):
+    def test_sync_previews_existing_ticket_checklist_update_only(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
         monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("ticket updated"))
         result = mod.sync(dry_run=True)
-        assert result["skipped"][0]["reason"] == "existing_open_ticket"
+        assert result["proposed_creations"] == []
+        assert result["proposed_checklist_updates"][0]["key"] == OPEN_TICKET["key"]
 
     def test_sync_does_not_link_prior_issue_without_key(self, monkeypatch, tmp_path):
         _run_dir, _preview, _context, _updates = _run_preview(
@@ -3752,7 +4348,9 @@ class TestRemainingCoveragePaths:
                 "labels": _creation_labels(["odh-ogx-core-v3-6"]),
                 "priority": "Blocker",
                 "security": mod.CONFORMA_JIRA_SECURITY_LEVEL,
-                "components": [],
+                "components": ["AI-Guardrails"],
+                "status": "Refinement",
+                mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
         monkeypatch.setattr(mod.jira_ops, "link_issues", lambda *args, **kwargs: pytest.fail("no link expected"))

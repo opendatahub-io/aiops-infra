@@ -114,9 +114,9 @@ def test_workflow_relays_jira_question_fields_verbatim_from_presenter():
     assert "Relay the presenter output completely and verbatim" in text
     assert "exact `user_question.question_text` and `user_question.question_options` from the tool output" in text
     assert "Do not compose or paraphrase the Jira question" in text
-    assert "The emitted positive option is exactly `Yes, create Jira tickets`" in text
+    assert "The emitted positive option is exactly `Yes, apply Jira changes`" in text
     assert "Pass the emitted `question_text` and `question_options` verbatim to AskQuestion" in text
-    assert "If the user selects any option other than `Yes, create Jira tickets`, do not run the write command" in text
+    assert "If the user selects any option other than `Yes, apply Jira changes`, do not run the write command" in text
 
 
 def test_workflow_treats_jira_presenter_errors_as_terminal():
@@ -130,7 +130,7 @@ def test_workflow_documents_no_action_required_jira_outcome():
     text = WORKFLOW.read_text(encoding="utf-8")
 
     assert "When the presenter emits `no_action_required`" in text
-    assert "there are no proposed tickets and the workflow continues without a question" in text
+    assert "there are no proposed ticket or checklist changes and the workflow continues without a question" in text
 
 
 def test_workflow_removes_contradictory_jira_exclusion_wording():
@@ -143,12 +143,13 @@ def test_workflow_removes_contradictory_jira_exclusion_wording():
     )
 
 
-def test_workflow_declares_creation_only_jira_scope():
+def test_workflow_declares_confirmed_jira_checklist_update_scope():
     text = WORKFLOW.read_text(encoding="utf-8")
 
-    assert "the standard sync performs ticket creation only" in text
-    assert "label updates, extensions, and links are separate operations" in text
-    assert "initial labels on new tickets are part of ticket creation" in text
+    assert "description-only component-checklist updates for matched open ordinary Conforma violation tickets" in text
+    assert "Tickets created by `conforma-exception` are excluded" in text
+    assert "No existing Jira field other than description is changed" in text
+    assert "label updates, component extensions, and links are otherwise separate operations" in text
 
 
 def test_workflow_dry_run_does_not_claim_to_write_jira_sync_json():

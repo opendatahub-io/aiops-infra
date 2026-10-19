@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import base64
+import contextlib
 import json
 import urllib.error
 
@@ -401,6 +402,31 @@ def _ticket_kwargs(project="PSX", **overrides):
 
 
 class TestJiraHelpers:
+    @pytest.mark.parametrize(
+        ("project", "fields", "expected_error"),
+        [
+            ("RHAI", None, "fields"),
+            ("RHAI", {"project": None, "status": {"name": "Open"}}, "project"),
+            ("RHAI", {"project": {}, "status": {"name": "Open"}}, "project"),
+            ("RHAI", {"project": {"key": "UNKNOWN"}, "status": {"name": "Open"}}, "unsupported"),
+            ("RHAI", {"project": {"key": "PSX"}, "status": {"name": "Open"}}, "mismatch"),
+            ("RHAI", {"project": {"key": "RHAI"}, "status": None}, "status"),
+            ("RHAI", {"project": {"key": "RHAI"}, "status": {}}, "status"),
+            ("RHAI", {"project": {"key": "RHAI"}, "status": {"name": None}}, "status"),
+            ("RHAI", {"project": {"key": "RHAI"}, "status": {"name": "  "}}, "status"),
+        ],
+    )
+    def test_validate_reconciliation_fields_rejects_malformed_input(self, project, fields, expected_error):
+        result = cjt._validate_reconciliation_fields(project, fields)
+        assert result["ok"] is False
+        assert expected_error in result["error"]
+
+    def test_validate_reconciliation_fields_accepts_supported_project_and_status(self):
+        result = cjt._validate_reconciliation_fields(
+            "RHAI", {"project": {"key": "RHAI"}, "status": {"name": "In Progress"}}
+        )
+        assert result == {"ok": True, "status_name": "In Progress"}
+
     def test_verify_ticket_state_handles_empty_and_all_optional_fields(self):
         with patch.object(cjt, "_jira_rest_get", return_value={"fields": {}}):
             result = cjt._verify_ticket_state("ABC-1")
@@ -419,6 +445,92 @@ class TestJiraHelpers:
         with patch.object(cjt, "_jira_rest_get", return_value=data):
             result = cjt._verify_ticket_state("ABC-1", "expected", ["required"], ["XYZ-1"], 1, True)
         assert result["verified"] is True
+
+    def test_verify_ticket_state_rejects_malformed_link_entry(self):
+        data = {
+            "fields": {
+                "labels": ["required"],
+                "issuelinks": [{"inwardIssue": {}}, {"outwardIssue": {"key": "XYZ-1"}}],
+            }
+        }
+        with patch.object(cjt, "_jira_rest_get", return_value=data):
+            result = cjt._verify_ticket_state("ABC-1", expected_links=["XYZ-1"])
+        assert result["verified"] is False
+
+    def test_verify_ticket_state_rejects_malformed_label_entry(self):
+        data = {"fields": {"labels": ["conforma", {}], "issuelinks": []}}
+        with patch.object(cjt, "_jira_rest_get", return_value=data):
+            result = cjt._verify_ticket_state("ABC-1", expected_labels=["conforma"])
+        assert result["verified"] is False
+
+    def test_verify_ticket_state_checks_expected_status(self):
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"status": {"name": "Refinement"}}}):
+            assert cjt._verify_ticket_state("RHAI-1", expected_status="Refinement")["verified"] is True
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"status": {"name": "Closed"}}}):
+            result = cjt._verify_ticket_state("RHAI-1", expected_status="Refinement")
+        assert result["verified"] is False
+        assert "status mismatch" in result["unmet"][0]
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"status": "Refinement"}}):
+            assert cjt._verify_ticket_state("RHAI-1", expected_status="Refinement")["verified"] is False
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"labels": "conforma", "issuelinks": []},
+            {"labels": ["conforma"], "issuelinks": "malformed"},
+            {"labels": ["conforma"], "issuelinks": [None, {"inwardIssue": "malformed"}]},
+        ],
+    )
+    def test_verify_ticket_state_rejects_malformed_labels_or_links(self, fields):
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}):
+            result = cjt._verify_ticket_state(
+                "RHAI-1",
+                expected_labels=["conforma"],
+                expected_links=["PSX-1"],
+            )
+        assert result["verified"] is False
+        assert result["unmet"]
+
+    def test_verify_ticket_state_checks_expected_components(self):
+        fields = {
+            "labels": ["conforma"],
+            "issuelinks": [],
+            "components": [{"name": "AI-Guardrails"}],
+        }
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}):
+            result = cjt._verify_ticket_state("RHAI-1", expected_components=["AI-Guardrails"])
+        assert result["verified"] is True
+
+        fields["components"] = "malformed"
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}):
+            result = cjt._verify_ticket_state("RHAI-1", expected_components=["AI-Guardrails"])
+        assert result["verified"] is False
+
+        fields["components"] = [{"name": None}]
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}):
+            result = cjt._verify_ticket_state("RHAI-1", expected_components=["AI-Guardrails"])
+        assert result["verified"] is False
+
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"issuelinks": "malformed"}}):
+            assert cjt._verify_link_exists("RHAI-1", "PSX-1") is False
+
+    @pytest.mark.parametrize(
+        ("raw_links", "expected"),
+        [
+            ([], (set(), True)),
+            ([{}], (set(), False)),
+            ([{"inwardIssue": {"key": None}}], (set(), False)),
+            ([{"inwardIssue": {"key": ""}}], (set(), False)),
+        ],
+    )
+    def test_extract_issue_link_keys_fails_closed(self, raw_links, expected):
+        assert cjt._extract_issue_link_keys(raw_links) == expected
+
+    def test_normalize_verification_rejects_inconsistent_results(self):
+        verification = {"verified": True, "unmet": ["unexpected mismatch"]}
+        result = cjt._normalize_verification(verification)
+        assert result["verified"] is False
+        assert result["unmet"] == ["verification result was malformed"]
 
     def test_auth_and_rest_get_paths(self, monkeypatch):
         monkeypatch.delenv("JIRA_API_TOKEN", raising=False)
@@ -555,8 +667,11 @@ class TestJiraHelpers:
             patch.object(cjt, "_jira_rest_put", return_value={"ok": True, "error": ""}),
         ):
             assert cjt._set_assignee("ABC-1", "Alice")["ok"] is True
-        with patch.object(cjt, "_jira_rest_put", return_value={"ok": False, "error": "bad"}):
-            assert cjt._set_jira_components("ABC-1", ["Comp"])["ok"] is False
+        for put_result in ({"ok": False, "error": "bad"}, {}, None):
+            with patch.object(cjt, "_jira_rest_put", return_value=put_result):
+                assert cjt._set_jira_components("ABC-1", ["Comp"])["ok"] is False
+        with patch.object(cjt, "_jira_rest_put", return_value={"ok": True, "error": ""}):
+            assert cjt._set_jira_components("ABC-1", ["Comp"])["ok"] is True
 
     def test_catalog_labels_links_and_extractors(self):
         fake_catalog = MagicMock()
@@ -569,13 +684,15 @@ class TestJiraHelpers:
         assert cjt._extract_key_from_url("https://x/browse/PSX-9") == "PSX-9"
         assert cjt._extract_key_from_url("bad") is None
         assert cjt._resolve_link_target("PSX", "https://x/RHOAIENG-1", None) == "RHOAIENG-1"
-        assert cjt._resolve_link_target("RHOAIENG", None, "https://x/PSX-1") == "PSX-1"
+        assert cjt._resolve_link_target("RHAI", None, "https://x/PSX-1") == "PSX-1"
         assert cjt._resolve_link_target("OCPEXCEPT", None, None) is None
         with patch.object(cjt.jira_ops, "link_issues", return_value={"ok": True}):
             assert cjt._link_tickets("A-1", "B-1") is True
         with patch.object(cjt.jira_ops, "link_issues", return_value={"ok": False, "error": "already exists"}):
             assert cjt._link_tickets("A-1", "B-1") is True
         with patch.object(cjt.jira_ops, "link_issues", return_value={"ok": False, "error": "bad"}):
+            assert cjt._link_tickets("A-1", "B-1") is False
+        with patch.object(cjt.jira_ops, "link_issues", return_value=None):
             assert cjt._link_tickets("A-1", "B-1") is False
 
     def test_catalog_resolution_and_link_deletion_branches(self):
@@ -612,19 +729,70 @@ class TestJiraHelpers:
             assert cjt._set_labels_rest("A-1", ["y"])["labels_set"]
         with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"labels": ["x"]}}):
             assert cjt._enforce_labels("A-1", ["x"])["already_present"] is True
+        with patch.object(cjt, "_jira_rest_get", return_value={"fields": {"labels": "bad"}}):
+            result = cjt._enforce_labels("A-1", ["x"])
+        assert result["ok"] is False
+        assert "malformed" in result["error"]
         with (
             patch.object(cjt, "_jira_rest_get", return_value=None),
             patch.object(cjt, "_jira_rest_put", return_value={"ok": True}),
         ):
-            assert cjt._enforce_labels("A-1", ["x"])["method"] == "rest_api"
+            result = cjt._enforce_labels("A-1", ["x"])
+        assert result["ok"] is False
+        assert "cannot read" in result["error"]
         with (
             patch.object(cjt, "_jira_rest_get", return_value={"fields": {"labels": []}}),
             patch.object(cjt, "_jira_rest_put", return_value={"ok": False}),
             patch.object(cjt.jira_ops, "update_issue", return_value={"error": "fallback"}),
         ):
             assert cjt._enforce_labels("A-1", ["x"])["ok"] is False
+
+        with (
+            patch.object(
+                cjt,
+                "_jira_rest_get",
+                side_effect=[
+                    {"fields": {"labels": ["existing"]}},
+                    {"fields": {"labels": ["existing", cjt.CONFORMA_LABEL]}},
+                ],
+            ),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": True, "error": ""}) as put,
+        ):
+            result = cjt._enforce_labels("A-1", [cjt.CONFORMA_LABEL])
+        assert result["ok"] is True
+        assert result["labels_verified"] is True
+        assert set(put.call_args.args[1]["fields"]["labels"]) == {"existing", cjt.CONFORMA_LABEL}
+        with (
+            patch.object(
+                cjt,
+                "_jira_rest_get",
+                side_effect=[
+                    {"fields": {"labels": ["existing"]}},
+                    {"fields": {"labels": ["existing"]}},
+                ],
+            ),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": True}),
+        ):
+            result = cjt._enforce_labels("A-1", [cjt.CONFORMA_LABEL])
+        assert result["ok"] is False
+        assert "could not be verified" in result["error"]
+        with (
+            patch.object(
+                cjt,
+                "_jira_rest_get",
+                side_effect=[
+                    {"fields": {"labels": []}},
+                    {"fields": {"labels": [cjt.CONFORMA_LABEL]}},
+                ],
+            ),
+            patch.object(cjt, "_jira_rest_put", return_value={"ok": False}),
+            patch.object(cjt.jira_ops, "update_issue", return_value={}),
+        ):
+            result = cjt._enforce_labels("A-1", [cjt.CONFORMA_LABEL])
+        assert result["ok"] is True
+        assert result["method"] == "jira_ops_fallback"
         with patch.object(cjt, "_jira_rest_get", return_value=None):
-            assert cjt._verify_link_exists("A-1", "B-1") is True
+            assert cjt._verify_link_exists("A-1", "B-1") is False
         with patch.object(
             cjt, "_jira_rest_get", return_value={"fields": {"issuelinks": [{"inwardIssue": {"key": "B-1"}}]}}
         ):
@@ -657,8 +825,347 @@ class TestJiraHelpers:
 
 
 class TestTicketWorkflows:
+    @pytest.mark.parametrize("project", ["PSX", "OCPEXCEPT"])
+    @pytest.mark.parametrize("status", ["Closed", "Done", "Canceled", "Cancelled"])
+    def test_psx_and_ocpexcept_terminal_statuses_never_transition(self, project, status):
+        fields = {
+            "project": {"key": project},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {"content": list(range(15))},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": status},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt.jira_ops, "transition_issue", return_value={"ok": True}) as transition,
+            patch.object(cjt, "_set_jira_components", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs(project, ticket_key=f"{project}-1"))
+        assert result["status"] == "reconciled"
+        transition.assert_not_called()
+        assert not any(operation.get("action") == "reopen" for operation in result["operations"])
+
+    @pytest.mark.parametrize("status", ["Closed", "Done", "Canceled", "Cancelled"])
+    def test_all_rhai_terminal_statuses_transition_to_refinement(self, status):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": status},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt.jira_ops, "transition_issue", return_value={"ok": True}) as transition,
+            patch.object(cjt, "_set_jira_components", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1", jira_components=["Comp"]))
+        assert result["status"] == "reconciled"
+        transition.assert_called_once_with("RHAI-1", cjt.REFINEMENT_STATUS)
+
+    def test_project_mismatch_fails_before_any_reconciliation_write(self):
+        fields = {
+            "project": {"key": "PSX"},
+            "labels": [],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "Closed"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels") as enforce,
+            patch.object(cjt, "_link_tickets") as link,
+            patch.object(cjt, "_fill_psx_template") as fill,
+            patch.object(cjt, "_set_jira_components") as components,
+            patch.object(cjt.jira_ops, "transition_issue") as transition,
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1"))
+        assert result["status"] == "failed"
+        assert "mismatch" in result["error"]
+        enforce.assert_not_called()
+        link.assert_not_called()
+        fill.assert_not_called()
+        components.assert_not_called()
+        transition.assert_not_called()
+
+    def test_failed_label_repair_blocks_rhai_transition(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "Closed"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels", return_value={"ok": False, "error": "label write failed"}),
+            patch.object(cjt.jira_ops, "transition_issue") as transition,
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1", jira_components=["Comp"]))
+        assert result["status"] == "partial"
+        transition.assert_not_called()
+        assert result["operations"][-1]["action"] == "reopen"
+        assert result["operations"][-1]["ok"] is False
+
+    def test_malformed_label_repair_blocks_rhai_transition(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL],
+            "issuelinks": [],
+            "description": {},
+            "components": [{"name": "Comp"}],
+            "customfield_10938": None,
+            "status": {"name": "Closed"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels", return_value=None),
+            patch.object(cjt, "_set_jira_components", return_value={"ok": True}),
+            patch.object(cjt.jira_ops, "transition_issue") as transition,
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1", jira_components=["Comp"]))
+        assert result["status"] == "partial"
+        transition.assert_not_called()
+
+    def test_successful_label_gate_precedes_rhai_transition(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL, "Exception - hermetic_task.hermetic:odh-mlflow-v3-3"],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "Closed"},
+        }
+        events = []
+
+        def enforce(*args, **kwargs):
+            events.append("labels")
+            return {"ok": True}
+
+        def transition(*args, **kwargs):
+            events.append("transition")
+            return {"ok": True}
+
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels", side_effect=enforce),
+            patch.object(cjt.jira_ops, "transition_issue", side_effect=transition),
+            patch.object(cjt, "_set_jira_components", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1", jira_components=["Comp"]))
+        assert result["status"] == "reconciled"
+        assert events == ["labels", "transition"]
+
+    @pytest.mark.parametrize("status", [None, {}, "Closed", {"name": None}, {"name": "  "}])
+    def test_malformed_reconciliation_status_fails_before_any_write(self, status):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": status,
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels") as enforce,
+            patch.object(cjt, "_link_tickets") as link,
+            patch.object(cjt, "_set_jira_components") as components,
+            patch.object(cjt.jira_ops, "transition_issue") as transition,
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1"))
+        assert result["status"] == "failed"
+        assert "status" in result["error"]
+        enforce.assert_not_called()
+        link.assert_not_called()
+        components.assert_not_called()
+        transition.assert_not_called()
+
+    def test_malformed_reconciliation_labels_fail_before_any_write(self):
+        fields = {
+            "project": {"key": "PSX"},
+            "labels": "bad",
+            "issuelinks": [],
+            "description": {"content": list(range(15))},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "Open"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels") as enforce,
+            patch.object(cjt, "_link_tickets") as link,
+            patch.object(cjt, "_fill_psx_template") as fill,
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("PSX", ticket_key="PSX-1"))
+        assert result["status"] == "failed"
+        assert "labels" in result["error"]
+        enforce.assert_not_called()
+        link.assert_not_called()
+        fill.assert_not_called()
+
+    def test_malformed_reconciliation_label_entry_fails_before_any_write(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [cjt.CONFORMA_LABEL, {"malformed": True}],
+            "issuelinks": [],
+            "description": {},
+            "components": [{"name": "Comp"}],
+            "customfield_10938": None,
+            "status": {"name": "Closed"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels") as enforce,
+            patch.object(cjt, "_link_tickets") as link,
+            patch.object(cjt, "_set_jira_components") as components,
+            patch.object(cjt.jira_ops, "transition_issue") as transition,
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1"))
+        assert result["status"] == "failed"
+        assert "labels" in result["error"]
+        enforce.assert_not_called()
+        link.assert_not_called()
+        components.assert_not_called()
+        transition.assert_not_called()
+
+    @pytest.mark.parametrize("issuelinks", [None, "malformed", [None], [{"inwardIssue": "bad"}]])
+    def test_malformed_reconciliation_links_fail_before_any_write(self, issuelinks):
+        fields = {
+            "project": {"key": "PSX"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": issuelinks,
+            "description": {"content": list(range(15))},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "Open"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_enforce_labels") as enforce,
+            patch.object(cjt, "_link_tickets") as link,
+            patch.object(cjt, "_fill_psx_template") as fill,
+        ):
+            result = cjt.reconcile_ticket(
+                **_ticket_kwargs("PSX", ticket_key="PSX-1", rhoaieng_url="https://x/browse/RHOAIENG-1")
+            )
+        assert result["status"] == "failed"
+        assert "links" in result["error"]
+        enforce.assert_not_called()
+        link.assert_not_called()
+        fill.assert_not_called()
+
+    def test_malformed_rhai_components_fail_before_any_write(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {},
+            "components": "malformed",
+            "customfield_10938": None,
+            "status": {"name": "Open"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_set_jira_components") as components,
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1", jira_components=["Comp"]))
+        assert result["status"] == "failed"
+        assert "components" in result["error"]
+        components.assert_not_called()
+
+    @pytest.mark.parametrize("verification", [None, {}, {"verified": False}])
+    def test_create_ticket_reports_final_verification_failure(self, verification):
+        apply = {"operations": [], "verification": verification}
+        with (
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": "PSX-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [None]}),
+        ):
+            result = cjt.create_ticket(**_ticket_kwargs("PSX"))
+        assert result["status"] == "failed"
+        assert result["ticket_key"] == "PSX-1"
+
+    @pytest.mark.parametrize("create_result", [None, {}, {"url": "url"}, {"key": ""}])
+    def test_create_ticket_rejects_malformed_creation_result(self, create_result):
+        with patch.object(cjt.jira_ops, "create_issue", return_value=create_result):
+            result = cjt.create_ticket(**_ticket_kwargs("PSX"))
+        assert result["status"] == "failed"
+        assert result["ticket_key"] is None
+        assert "create result" in result["error"]
+
+    def test_create_ticket_rejects_malformed_apply_result(self):
+        with (
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": "PSX-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=None),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [{"status": "updated"}]}),
+        ):
+            result = cjt.create_ticket(**_ticket_kwargs("PSX"))
+        assert result["status"] == "failed"
+
+    def test_create_ticket_rejects_malformed_watcher_result(self):
+        apply = {"operations": [], "verification": {"verified": True, "unmet": []}}
+        with (
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": "PSX-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": ["malformed"]}),
+        ):
+            result = cjt.create_ticket(**_ticket_kwargs("PSX"))
+        assert result["status"] == "failed"
+
+    def test_supported_projects_exclude_legacy_rhoaieng_and_include_conforma_label(self):
+        assert cjt.VALID_PROJECTS == ("RHAI", "PSX", "OCPEXCEPT")
+        assert cjt.create_ticket(**_ticket_kwargs("RHOAIENG", jira_components=["Comp"]))["status"] == "failed"
+
+        with patch.object(cjt, "fetch_template_description", return_value="template"):
+            for project in cjt.VALID_PROJECTS:
+                result = cjt.create_ticket(**_ticket_kwargs(project, dry_run=True, jira_components=["Comp"]))
+                assert cjt.CONFORMA_LABEL in result["issue_json"]["additionalAttributes"]["labels"]
+
     def test_create_ticket_rejects_assignee_for_engineering_triage(self):
-        result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG", assignee="Alice"))
+        result = cjt.create_ticket(**_ticket_kwargs("RHAI", assignee="Alice"))
         assert result["status"] == "failed"
         assert "must remain unassigned" in result["error"]
 
@@ -679,7 +1186,7 @@ class TestTicketWorkflows:
             ):
                 result = cjt.create_ticket(
                     **_ticket_kwargs(
-                        "RHOAIENG",
+                        "RHAI",
                         purpose=purpose,
                         dry_run=True,
                         jira_components=["Comp"],
@@ -695,7 +1202,7 @@ class TestTicketWorkflows:
             for purpose in ("violation_report", "remediation"):
                 result = cjt.create_ticket(
                     **_ticket_kwargs(
-                        "RHOAIENG",
+                        "RHAI",
                         components=["a", "b", "c", "d"],
                         purpose=purpose,
                         dry_run=True,
@@ -707,7 +1214,7 @@ class TestTicketWorkflows:
             for purpose in ("violation_report", "remediation"):
                 result = cjt.create_ticket(
                     **_ticket_kwargs(
-                        "RHOAIENG",
+                        "RHAI",
                         purpose=purpose,
                         dry_run=True,
                         jira_components=["Comp"],
@@ -729,7 +1236,7 @@ class TestTicketWorkflows:
             patch.object(cjt, "_apply_and_verify", return_value=apply),
             patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [None]}) as watchers,
         ):
-            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG", jira_components=["Comp"]))
+            result = cjt.create_ticket(**_ticket_kwargs("RHAI", jira_components=["Comp"]))
         assert result["watchers"] is None
         watchers.assert_not_called()
 
@@ -745,7 +1252,7 @@ class TestTicketWorkflows:
 
     def test_create_ticket_handles_catalog_unmapped_and_post_creation_options(self):
         with patch.object(cjt, "_resolve_jira_components_from_catalog", return_value=([], ["missing"])):
-            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG"))
+            result = cjt.create_ticket(**_ticket_kwargs("RHAI"))
         assert result["status"] == "failed"
         assert result["jira_components_unmapped"] == ["missing"]
 
@@ -766,12 +1273,13 @@ class TestTicketWorkflows:
         ):
             result = cjt.create_ticket(
                 **_ticket_kwargs(
-                    "RHOAIENG",
+                    "RHAI",
                     watcher_names=["Alice", "Alice"],
                     jira_components=["Comp"],
                 )
             )
-        assert result["status"] == "created"
+        assert result["status"] == "failed"
+        assert "final verification" in result["error"]
         assert result["watchers"] == {"ok": True}
 
     def test_apply_and_verify_retries_without_sleep(self):
@@ -789,22 +1297,33 @@ class TestTicketWorkflows:
         assert result["verification"]["verified"] is True
         assert any(op.get("action") == "link_retry" for op in result["operations"])
 
+    @pytest.mark.parametrize("malformed", [None, {"verified": True, "unmet": [1]}])
+    def test_apply_and_verify_fails_closed_on_malformed_verification(self, malformed):
+        with (
+            patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value=malformed),
+            patch("time.sleep"),
+        ):
+            result = cjt._apply_and_verify("PSX-1", "PSX", "s", ["l"], None, None, None, "rule", ["comp"], "v", "until")
+        assert result["verification"]["verified"] is False
+        assert result["verification"]["unmet"] == ["verification result was malformed"]
+
     def test_create_ticket_dry_run_paths_and_failures(self):
         assert cjt.create_ticket(**_ticket_kwargs("INVALID"))["status"] == "failed"
         with patch.object(cjt, "_resolve_jira_components_from_catalog", side_effect=RuntimeError("missing")):
-            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG"))
+            result = cjt.create_ticket(**_ticket_kwargs("RHAI"))
         assert result["status"] == "failed"
         with patch.object(cjt, "_resolve_jira_components_from_catalog", return_value=([], ["component"])):
-            assert cjt.create_ticket(**_ticket_kwargs("RHOAIENG"))["status"] == "failed"
+            assert cjt.create_ticket(**_ticket_kwargs("RHAI"))["status"] == "failed"
         with patch.object(cjt, "fetch_template_description", return_value="template"):
-            for project in ("RHOAIENG", "PSX", "OCPEXCEPT"):
+            for project in ("RHAI", "PSX", "OCPEXCEPT"):
                 result = cjt.create_ticket(
                     **_ticket_kwargs(project, dry_run=True, jira_components=["Comp"], summary_context="ctx")
                 )
                 assert result["status"] == "dry_run"
         result = cjt.create_ticket(
             **_ticket_kwargs(
-                "RHOAIENG",
+                "RHAI",
                 purpose="remediation",
                 dry_run=True,
                 jira_components=["Comp"],
@@ -814,7 +1333,7 @@ class TestTicketWorkflows:
         )
         assert result["issue_json"]["type"] == "Bug"
         with patch.object(cjt, "fetch_template_description", return_value="template"):
-            result = cjt.create_ticket(**_ticket_kwargs("RHOAIENG", jira_components=["Comp"], dry_run=True))
+            result = cjt.create_ticket(**_ticket_kwargs("RHAI", jira_components=["Comp"], dry_run=True))
         assert result["issue_json"]["type"] == "Task"
 
     def test_create_ticket_creation_and_post_actions(self):
@@ -830,12 +1349,19 @@ class TestTicketWorkflows:
         with (
             patch.object(cjt.jira_ops, "create_issue", return_value={"key": "PSX-1", "url": "url"}),
             patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
             patch.object(cjt, "_set_assignee", return_value={"ok": True}),
             patch.object(cjt, "_set_jira_components", return_value={"ok": True}),
-            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [{"ok": True}]}),
+            patch.object(cjt, "_add_jira_watchers", return_value={"tickets": [{"status": "updated"}]}),
         ):
             result = cjt.create_ticket(
-                **_ticket_kwargs("PSX", watcher_names=["Alice"], jira_components=["Comp"])
+                **_ticket_kwargs(
+                    "PSX",
+                    watcher_names=["Alice"],
+                    jira_components=["Comp"],
+                    rhoaieng_url="https://x/browse/RHOAIENG-1",
+                    link_to="ABC-1",
+                )
             )
         assert result["status"] == "created"
         with (
@@ -843,13 +1369,41 @@ class TestTicketWorkflows:
             patch.object(cjt, "_apply_and_verify") as apply_mock,
         ):
             result = cjt.create_ticket(**_ticket_kwargs("PSX"))
-        assert result["status"] == "created"
+        assert result["status"] == "failed"
         apply_mock.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("project", "ticket_kwargs", "component_result", "watcher_batch"),
+        [
+            ("RHAI", {"jira_components": ["Comp"]}, {"ok": False, "error": "component write failed"}, None),
+            ("PSX", {"watcher_names": ["Alice"]}, None, {"tickets": [{"ok": False, "error": "watcher failed"}]}),
+        ],
+    )
+    def test_create_ticket_requires_successful_post_creation_mutations(
+        self, project, ticket_kwargs, component_result, watcher_batch
+    ):
+        apply = {"operations": [], "verification": {"verified": True}}
+        patches = [
+            patch.object(cjt, "fetch_template_description", return_value="template"),
+            patch.object(cjt.jira_ops, "create_issue", return_value={"key": f"{project}-1", "url": "url"}),
+            patch.object(cjt, "_apply_and_verify", return_value=apply),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ]
+        if component_result is not None:
+            patches.append(patch.object(cjt, "_set_jira_components", return_value=component_result))
+        if watcher_batch is not None:
+            patches.append(patch.object(cjt, "_add_jira_watchers", return_value=watcher_batch))
+        with contextlib.ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            result = cjt.create_ticket(**_ticket_kwargs(project, **ticket_kwargs))
+        assert result["status"] == "failed"
+        assert "final verification" in result["error"]
 
     def test_apply_verify_and_reconcile_paths(self):
         with (
             patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
-            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
             patch.object(cjt, "_link_tickets"),
             patch.object(cjt, "_fill_psx_template", return_value={"ok": True}),
         ):
@@ -866,7 +1420,7 @@ class TestTicketWorkflows:
         }
         with (
             patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
-            patch.object(cjt, "_verify_ticket_state", side_effect=[verification, {"verified": True}]),
+            patch.object(cjt, "_verify_ticket_state", side_effect=[verification, {"verified": True, "unmet": []}]),
             patch.object(cjt, "_verify_link_exists", return_value=False),
             patch.object(cjt, "_link_tickets", return_value=True),
             patch.object(cjt, "_set_authorized_party_field", return_value={"ok": True}),
@@ -892,13 +1446,20 @@ class TestTicketWorkflows:
         with patch.object(cjt, "_jira_rest_get", return_value=None):
             assert cjt.reconcile_ticket(**_ticket_kwargs("PSX", ticket_key="PSX-1"))["status"] == "failed"
         fields = {
-            "labels": [cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL],
+            "project": {"key": "PSX"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
             "issuelinks": [],
             "description": {
                 "content": list(range(15)),
             },
             "components": [],
             "customfield_10938": {"displayName": "Alice"},
+            "status": {"name": "Open"},
         }
         data = {"fields": fields}
         with (
@@ -908,7 +1469,15 @@ class TestTicketWorkflows:
         ):
             result = cjt.reconcile_ticket(**_ticket_kwargs("PSX", ticket_key="PSX-1", authorized_party="Alice"))
         assert result["status"] == "reconciled"
-        fields = {"labels": [], "issuelinks": [], "description": {}, "components": [], "customfield_10938": None}
+        fields = {
+            "project": {"key": "PSX"},
+            "labels": [],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "Open"},
+        }
         with (
             patch.object(cjt, "_jira_rest_get", side_effect=[{"fields": fields}, {"fields": fields}]),
             patch.object(cjt, "_enforce_labels", return_value={"ok": True}),
@@ -943,7 +1512,7 @@ class TestTicketWorkflows:
         ):
             result = cjt._apply_and_verify(
                 "RHOAIENG-1",
-                "RHOAIENG",
+                "RHAI",
                 "summary",
                 ["label"],
                 "https://x/PSX-1",
@@ -958,11 +1527,13 @@ class TestTicketWorkflows:
         assert sleep.call_count == cjt.MAX_VERIFY_RETRIES
 
         fields = {
+            "project": {"key": "RHAI"},
             "labels": [],
             "issuelinks": [{"inwardIssue": {"key": "RHOAIENG-1"}, "outwardIssue": {"key": "OTHER-1"}}],
             "description": "not-adf",
             "components": [{"name": "Existing"}],
             "customfield_10938": None,
+            "status": {"name": "Open"},
         }
         catalog = MagicMock()
         catalog.extract_components_from_ticket.return_value = ["component"]
@@ -980,7 +1551,7 @@ class TestTicketWorkflows:
         ):
             result = cjt.reconcile_ticket(
                 **_ticket_kwargs(
-                    "RHOAIENG",
+                    "RHAI",
                     ticket_key="RHOAIENG-1",
                     rhoaieng_url="https://x/RHOAIENG-2",
                     link_to="ABC-1",
@@ -990,9 +1561,154 @@ class TestTicketWorkflows:
         assert result["status"] == "reconciled"
         set_components.assert_called_once_with("RHOAIENG-1", ["Existing", "Resolved"])
 
+    def test_reconcile_reopens_only_closed_rhai_tickets_to_refinement(self):
+        base_fields = {
+            "project": {"key": "RHAI"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {},
+            "components": [{"name": "Comp"}],
+            "customfield_10938": None,
+            "status": {"name": "Closed"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": base_fields}),
+            patch.object(cjt.jira_ops, "transition_issue", return_value={"ok": True}) as transition,
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}) as verify,
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1", jira_components=["Comp"]))
+        transition.assert_called_once_with("RHAI-1", cjt.REFINEMENT_STATUS)
+        verify.assert_called_once_with(
+            "RHAI-1",
+            expected_labels=[
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            expected_links=None,
+            expected_description_min_nodes=None,
+            expected_authorized_party=False,
+            expected_status=cjt.REFINEMENT_STATUS,
+            expected_components=["Comp"],
+        )
+        assert result["operations"][-1]["action"] == "reopen"
+
+    def test_reconcile_preserves_open_rhai_and_psx_statuses(self):
+        for project, status in (("RHAI", "In Progress"), ("PSX", "Closed"), ("OCPEXCEPT", "Done")):
+            fields = {
+                "project": {"key": project},
+                "labels": [
+                    cjt.CONFORMA_LABEL,
+                    cjt.PROVENANCE_LABEL,
+                    cjt.VIOLATION_LABEL,
+                    "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+                ],
+                "issuelinks": [],
+                "description": {"content": list(range(15))},
+                "components": [{"name": "Comp"}],
+                "customfield_10938": None,
+                "status": {"name": status},
+            }
+            with (
+                patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+                patch.object(cjt.jira_ops, "transition_issue", return_value={"ok": True}) as transition,
+                patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}) as verify,
+            ):
+                result = cjt.reconcile_ticket(
+                    **_ticket_kwargs(project, ticket_key=f"{project}-1", jira_components=["Comp"])
+                )
+            transition.assert_not_called()
+            assert not any(operation.get("action") == "reopen" for operation in result["operations"])
+            assert verify.call_args.kwargs["expected_status"] is None
+
+    def test_reconcile_records_failed_rhai_reopen_and_requires_refinement(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {},
+            "components": [{"name": "Comp"}],
+            "customfield_10938": None,
+            "status": {"name": "Done"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt.jira_ops, "transition_issue", return_value={"ok": False, "error": "blocked"}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": False, "unmet": ["status mismatch"]}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-2", jira_components=["Comp"]))
+        assert result["status"] == "partial"
+        assert result["operations"][-1] == {
+            "action": "reopen",
+            "ticket_key": "RHAI-2",
+            "target_status": cjt.REFINEMENT_STATUS,
+            "ok": False,
+            "error": "blocked",
+        }
+
+    def test_malformed_transition_result_is_not_reported_as_success(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "Closed"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt.jira_ops, "transition_issue", return_value=None),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1"))
+        assert result["status"] == "partial"
+        assert result["operations"][-1]["ok"] is False
+        assert "malformed" in result["operations"][-1]["error"]
+
+    def test_reconcile_component_failure_is_not_reported_as_reconciled(self):
+        fields = {
+            "project": {"key": "RHAI"},
+            "labels": [
+                cjt.CONFORMA_LABEL,
+                cjt.PROVENANCE_LABEL,
+                cjt.VIOLATION_LABEL,
+                "Exception - hermetic_task.hermetic:odh-mlflow-v3-3",
+            ],
+            "issuelinks": [],
+            "description": {},
+            "components": [],
+            "customfield_10938": None,
+            "status": {"name": "In Progress"},
+        }
+        with (
+            patch.object(cjt, "_jira_rest_get", return_value={"fields": fields}),
+            patch.object(cjt, "_set_jira_components", return_value={"ok": False, "error": "write failed"}),
+            patch.object(cjt, "_verify_ticket_state", return_value={"verified": True, "unmet": []}),
+        ):
+            result = cjt.reconcile_ticket(**_ticket_kwargs("RHAI", ticket_key="RHAI-1", jira_components=["Comp"]))
+        assert result["status"] == "partial"
+
     def test_reconcile_catalog_exception_and_idempotent_branches(self):
         complete_fields = {
-            "labels": [cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL],
+            "project": {"key": "RHAI"},
+            "labels": [cjt.CONFORMA_LABEL, cjt.PROVENANCE_LABEL, cjt.VIOLATION_LABEL],
             "issuelinks": [
                 {"inwardIssue": {"key": "PSX-1"}},
                 {"outwardIssue": {"key": "ABC-1"}},
@@ -1000,6 +1716,7 @@ class TestTicketWorkflows:
             "description": {},
             "components": [{"name": "Resolved"}],
             "customfield_10938": None,
+            "status": {"name": "Open"},
         }
         with (
             patch.object(cjt, "_jira_rest_get", return_value={"fields": complete_fields}),
@@ -1007,7 +1724,7 @@ class TestTicketWorkflows:
         ):
             result = cjt.reconcile_ticket(
                 **_ticket_kwargs(
-                    "RHOAIENG",
+                    "RHAI",
                     ticket_key="RHOAIENG-1",
                     rule="",
                     psx_url="https://x/PSX-1",
@@ -1026,7 +1743,7 @@ class TestTicketWorkflows:
             patch.dict("sys.modules", {"component_catalog_ops": extracted_empty}),
         ):
             result = cjt.reconcile_ticket(
-                **_ticket_kwargs("RHOAIENG", ticket_key="RHOAIENG-1", rule="", jira_components=None)
+                **_ticket_kwargs("RHAI", ticket_key="RHOAIENG-1", rule="", jira_components=None)
             )
         assert result["status"] == "reconciled"
 
@@ -1042,7 +1759,7 @@ class TestTicketWorkflows:
             patch.dict("sys.modules", {"component_catalog_ops": catalog_failure}),
         ):
             result = cjt.reconcile_ticket(
-                **_ticket_kwargs("RHOAIENG", ticket_key="RHOAIENG-1", rule="", jira_components=None)
+                **_ticket_kwargs("RHAI", ticket_key="RHOAIENG-1", rule="", jira_components=None)
             )
         assert result["status"] == "reconciled"
 

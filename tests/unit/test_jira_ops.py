@@ -103,6 +103,56 @@ class TestGetClient:
 
 
 class TestGetIssue:
+    def test_returns_raw_adf_description_from_jira_v3(self):
+        client = _mock_client()
+        issue = MagicMock()
+        issue.key = "ABC-1"
+        issue.fields.summary = "ADF description"
+        issue.fields.status.name = "Open"
+        issue.fields.issuetype.name = "Task"
+        issue.fields.assignee = None
+        client.issue.return_value = issue
+        response = MagicMock()
+        response.json.return_value = {
+            "fields": {
+                "description": {
+                    "type": "doc",
+                    "version": 1,
+                    "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Checklist"}]}],
+                }
+            }
+        }
+        client._session.request.return_value = response
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.get_issue("ABC-1", fields=["description_adf"])
+
+        assert result["description_adf"] == response.json.return_value["fields"]["description"]
+        client._session.request.assert_called_once_with(
+            "GET",
+            "https://redhat.atlassian.net/rest/api/3/issue/ABC-1",
+            params={"fields": "description"},
+        )
+        response.raise_for_status.assert_called_once_with()
+
+    def test_raw_adf_description_failure_is_reported(self):
+        client = _mock_client()
+        issue = MagicMock()
+        issue.key = "ABC-1"
+        issue.fields.summary = "ADF description"
+        issue.fields.status.name = "Open"
+        issue.fields.issuetype.name = "Task"
+        issue.fields.assignee = None
+        client.issue.return_value = issue
+        response = MagicMock()
+        response.raise_for_status.side_effect = RuntimeError("ADF read failed")
+        client._session.request.return_value = response
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.get_issue("ABC-1", fields=["description_adf"])
+
+        assert result == {"key": "ABC-1", "error": "ADF read failed"}
+
     def test_custom_field_serializer_handles_empty_list_and_scalar(self):
         assert jira_ops._serialize_custom_field(None) is None
         assert jira_ops._serialize_custom_field([SimpleNamespace(value="A"), None]) == [{"value": "A"}, None]
@@ -354,6 +404,35 @@ class TestCreateIssue:
                 "issuetype": {"name": "Task"},
             }
         )
+
+    def test_adf_description_uses_jira_v3(self):
+        client = _mock_client()
+        response = MagicMock()
+        response.json.return_value = {"key": "XYZ-11"}
+        client._session.request.return_value = response
+        description = {"type": "doc", "version": 1, "content": []}
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.create_issue("XYZ", "ADF task", description)
+
+        assert result == {
+            "key": "XYZ-11",
+            "url": "https://redhat.atlassian.net/browse/XYZ-11",
+        }
+        client._session.request.assert_called_once_with(
+            "POST",
+            "https://redhat.atlassian.net/rest/api/3/issue",
+            json={
+                "fields": {
+                    "project": {"key": "XYZ"},
+                    "summary": "ADF task",
+                    "description": description,
+                    "issuetype": {"name": "Task"},
+                }
+            },
+        )
+        response.raise_for_status.assert_called_once_with()
+        client.create_issue.assert_not_called()
         assert "retryable" not in result
         assert "ambiguous" not in result
 
@@ -479,6 +558,41 @@ class TestUpdateIssue:
 
         assert result == {"key": "ABC-2", "updated": ["description"]}
         issue.update.assert_called_once_with(fields={"description": "Updated description"})
+
+    def test_updates_atlassian_document_format_description(self):
+        client = _mock_client()
+        response = MagicMock()
+        client._session.request.return_value = response
+        description = {
+            "type": "doc",
+            "version": 1,
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Checklist"}]}],
+        }
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.update_issue("ABC-2", description=description)
+
+        assert result == {"key": "ABC-2", "updated": ["description"]}
+        client._session.request.assert_called_once_with(
+            "PUT",
+            "https://redhat.atlassian.net/rest/api/3/issue/ABC-2",
+            json={"fields": {"description": description}},
+        )
+        response.raise_for_status.assert_called_once_with()
+        client.issue.assert_not_called()
+
+    def test_adf_update_failure_returns_error_without_claiming_success(self):
+        client = _mock_client()
+        response = MagicMock()
+        response.raise_for_status.side_effect = RuntimeError("ADF update failed")
+        client._session.request.return_value = response
+        description = {"type": "doc", "version": 1, "content": []}
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.update_issue("ABC-2", description=description)
+
+        assert result == {"key": "ABC-2", "updated": [], "error": "ADF update failed"}
+        client.issue.assert_not_called()
 
     def test_no_fields(self):
         result = jira_ops.update_issue("ABC-2")
@@ -1475,6 +1589,56 @@ class TestMainCLI:
         monkeypatch.setattr(jira_ops, "update_issue", lambda key, **k: {"key": key, "updated": ["summary", "labels"]})
         jira_ops.main()
         assert json.loads(capsys.readouterr().out)["updated"] == ["summary", "labels"]
+
+    def test_update_issue_with_atlassian_document_format_json(self, monkeypatch, capsys):
+        description = {"type": "doc", "version": 1, "content": []}
+        self._set_argv(
+            monkeypatch,
+            "update-issue",
+            "--key",
+            "P-1",
+            "--description-json",
+            json.dumps(description),
+        )
+        calls = []
+        monkeypatch.setattr(
+            jira_ops,
+            "update_issue",
+            lambda key, **kwargs: calls.append((key, kwargs)) or {"key": key, "updated": ["description"]},
+        )
+
+        jira_ops.main()
+
+        assert calls == [("P-1", {"summary": None, "description": description, "labels": None})]
+        assert json.loads(capsys.readouterr().out) == {"key": "P-1", "updated": ["description"]}
+
+    def test_update_issue_with_invalid_description_json_does_not_write(self, monkeypatch, capsys):
+        self._set_argv(monkeypatch, "update-issue", "--key", "P-1", "--description-json", "{")
+        calls = []
+        monkeypatch.setattr(jira_ops, "update_issue", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+        jira_ops.main()
+
+        assert calls == []
+        assert json.loads(capsys.readouterr().out) == {
+            "key": "P-1",
+            "updated": [],
+            "error": "Description JSON is invalid: Expecting property name enclosed in double quotes",
+        }
+
+    def test_update_issue_with_non_object_description_json_does_not_write(self, monkeypatch, capsys):
+        self._set_argv(monkeypatch, "update-issue", "--key", "P-1", "--description-json", "[]")
+        calls = []
+        monkeypatch.setattr(jira_ops, "update_issue", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+        jira_ops.main()
+
+        assert calls == []
+        assert json.loads(capsys.readouterr().out) == {
+            "key": "P-1",
+            "updated": [],
+            "error": "Description JSON must be an object",
+        }
 
     def test_search(self, monkeypatch, capsys):
         self._set_argv(monkeypatch, "search", "--jql", "j", "--fields", "labels")

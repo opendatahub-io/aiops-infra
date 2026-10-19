@@ -1,8 +1,16 @@
 # Conforma Jira violation identity and hard-field repair
 
-Status: **PLAN READY — AWAITING IMPLEMENTATION**
+Status: **IN PROGRESS — LABEL AND REOPEN CONTRACT ADDED**
 
 Jira: [RHAIENG-6190 — improve conforma-analyze skill](https://redhat.atlassian.net/browse/RHAIENG-6190)
+
+This document still tracks the broader hard-identity, ownership-marker, and
+confirmation-gate work. The following scoped contract is implemented and
+validated: Conforma-owned exception creation and reconciliation require the
+`conforma` label; supported exception projects are `RHAI`, `PSX`, and
+`OCPEXCEPT`; closed RHAI exception tickets are reconciled to `Refinement`,
+while open RHAI and all PSX/OCPEXCEPT statuses are preserved. The remaining
+identity work below is still outstanding.
 
 ## Context and problem
 
@@ -46,6 +54,13 @@ new Jira only when no compliant existing ticket can cover the violation.
   identity gate.
 - Existing Jira components and labels are preserved; required values are
   appended or corrected without destructive replacement.
+- Conforma-owned Jira creation and reconciliation always require the `conforma`
+  label in addition to existing labels.
+- Exception-ticket creation supports `RHAI`, `PSX`, and `OCPEXCEPT`; `RHOAIENG`
+  is no longer a supported exception-ticket creation project.
+- Reconciliation of a closed, eligible exception ticket transitions it to
+  `Refinement` and verifies the final state. Reconciliation of an already-open
+  ticket preserves its existing status.
 - The ownership marker is an HTML comment in the generated description and
   contains the workflow name, canonical violation identity, and run identity.
 
@@ -185,6 +200,8 @@ modified scripts exceed 99% line, branch, and callable coverage.
   identity plus Target Version. Never reopen a closed ticket based only on
   copied labels, title text, or ordinary Jira fields.
 - Re-fetch each updated Jira and verify the hard-field contract.
+- When reopening a closed eligible ticket, transition to `Refinement` and
+  verify that status; leave already-open ticket statuses unchanged.
 - Keep compliant existing tickets as skips; do not mutate them unnecessarily.
 - Surface failed or ambiguous repair verification as an explicit workflow
   failure without creating a duplicate.
@@ -210,6 +227,8 @@ Add tests covering:
 - failed verification producing an explicit failure;
 - multiple candidates where at least one is compliant allowing the workflow to
   continue without creating a duplicate.
+- closed-ticket reopening to `Refinement`, open-ticket status preservation,
+  missing `conforma` repair, and preservation of unrelated labels.
 
 ### Definition of done
 

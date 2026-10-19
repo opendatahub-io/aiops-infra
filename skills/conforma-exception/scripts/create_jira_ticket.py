@@ -35,6 +35,7 @@ from pathlib import Path
 
 import jira_ops
 import conforma_jira_ops
+import conforma_constants
 from add_jira_watchers import add_watchers_to_tickets as _add_jira_watchers
 
 from jira_description_builders import build_provenance_footer  # noqa: F401 — backward compat re-export
@@ -53,7 +54,9 @@ TEMPLATE_TICKET = "RHOAIENG-62569"
 PROVENANCE_REPO = "opendatahub-io/aiops-infra"
 PROVENANCE_LABEL = "conforma-exception-ai-skill"
 VIOLATION_LABEL = "conforma-violation"
-VALID_PROJECTS = ("RHOAIENG", "PSX", "OCPEXCEPT")
+CONFORMA_LABEL = conforma_constants.CONFORMA_LABEL
+VALID_PROJECTS = ("RHAI", "PSX", "OCPEXCEPT")
+REFINEMENT_STATUS = "Refinement"
 
 PSX_MANDATORY_WATCHERS = ["Jay Koehler", "Lindani Phiri"]
 
@@ -317,6 +320,8 @@ def _verify_ticket_state(
     expected_links: list[str] | None = None,
     expected_description_min_nodes: int | None = None,
     expected_authorized_party: bool = False,
+    expected_status: str | None = None,
+    expected_components: list[str] | None = None,
 ) -> dict:
     """Read ticket via REST API and verify all expected fields.
 
@@ -332,16 +337,16 @@ def _verify_ticket_state(
 
     data = _jira_rest_get(
         f"issue/{ticket_key}",
-        fields="summary,labels,issuelinks,description,customfield_10938",
+        fields="summary,labels,issuelinks,description,customfield_10938,status,components",
     )
-    if not data:
+    if not isinstance(data, dict) or not isinstance(data.get("fields"), dict):
         return {
             "verified": False,
             "checks": [],
             "unmet": [f"Cannot read {ticket_key} via REST API"],
         }
 
-    fields = data.get("fields", {})
+    fields = data["fields"]
 
     if expected_summary:
         actual = fields.get("summary", "")
@@ -359,8 +364,9 @@ def _verify_ticket_state(
 
     if expected_labels:
         actual_labels = fields.get("labels", [])
-        missing = [lb for lb in expected_labels if lb not in actual_labels]
-        ok = len(missing) == 0
+        labels_are_valid = isinstance(actual_labels, list) and all(isinstance(label, str) for label in actual_labels)
+        missing = [lb for lb in expected_labels if not labels_are_valid or lb not in actual_labels]
+        ok = labels_are_valid and not missing
         checks.append(
             {
                 "field": "labels",
@@ -374,16 +380,9 @@ def _verify_ticket_state(
 
     if expected_links:
         actual_links_raw = fields.get("issuelinks", [])
-        actual_keys = set()
-        for link in actual_links_raw:
-            k = link.get("inwardIssue", {}).get("key", "")
-            if k:
-                actual_keys.add(k)
-            k = link.get("outwardIssue", {}).get("key", "")
-            if k:
-                actual_keys.add(k)
+        actual_keys, links_are_valid = _extract_issue_link_keys(actual_links_raw)
         missing_links = [lk for lk in expected_links if lk not in actual_keys]
-        ok = len(missing_links) == 0
+        ok = links_are_valid and not missing_links
         checks.append(
             {
                 "field": "issuelinks",
@@ -424,6 +423,45 @@ def _verify_ticket_state(
         if not ok:
             unmet.append("authorized_party (customfield_10938) not set")
 
+    if expected_components is not None:
+        actual_components = fields.get("components", [])
+        component_names: list[str] = []
+        components_are_valid = isinstance(actual_components, list)
+        if components_are_valid:
+            for component in actual_components:
+                if not isinstance(component, dict) or not isinstance(component.get("name"), str):
+                    components_are_valid = False
+                    break
+                component_names.append(component["name"])
+        missing_components = [component for component in expected_components if component not in component_names]
+        ok = components_are_valid and not missing_components
+        checks.append(
+            {
+                "field": "components",
+                "expected": expected_components,
+                "actual": component_names if components_are_valid else actual_components,
+                "ok": ok,
+            }
+        )
+        if not ok:
+            unmet.append(f"components missing: {missing_components}")
+
+    if expected_status:
+        status_value = fields.get("status")
+        actual_status = status_value.get("name", "") if isinstance(status_value, dict) else ""
+        status_is_valid = isinstance(status_value, dict) and isinstance(status_value.get("name"), str)
+        ok = status_is_valid and bool(actual_status.strip()) and actual_status == expected_status
+        checks.append(
+            {
+                "field": "status",
+                "expected": expected_status,
+                "actual": actual_status,
+                "ok": ok,
+            }
+        )
+        if not ok:
+            unmet.append(f"status mismatch: expected '{expected_status}', got '{actual_status}'")
+
     return {
         "verified": len(unmet) == 0,
         "checks": checks,
@@ -431,8 +469,53 @@ def _verify_ticket_state(
     }
 
 
+def _normalize_verification(verification: object) -> dict:
+    """Return a safe verification result, failing closed for malformed data."""
+    if (
+        isinstance(verification, dict)
+        and isinstance(verification.get("verified"), bool)
+        and isinstance(verification.get("unmet"), list)
+        and all(isinstance(issue, str) for issue in verification["unmet"])
+        and not (verification["verified"] and verification["unmet"])
+    ):
+        return verification
+    return {
+        "verified": False,
+        "checks": [],
+        "unmet": ["verification result was malformed"],
+    }
+
+
+def _validate_reconciliation_fields(project: str, fields: object) -> dict:
+    """Validate Jira project and status before reconciliation can mutate."""
+    if not isinstance(fields, dict):
+        return {"ok": False, "error": "Jira issue fields are missing or malformed"}
+
+    actual_project = fields.get("project")
+    if not isinstance(actual_project, dict):
+        return {"ok": False, "error": "Jira issue project is missing or malformed"}
+
+    actual_project_key = actual_project.get("key")
+    if not isinstance(actual_project_key, str) or actual_project_key not in VALID_PROJECTS:
+        return {"ok": False, "error": "Jira issue project key is missing or unsupported"}
+    if actual_project_key != project:
+        return {
+            "ok": False,
+            "error": f"Jira issue project mismatch: expected {project}, got {actual_project_key}",
+        }
+
+    status = fields.get("status")
+    if not isinstance(status, dict):
+        return {"ok": False, "error": "Jira issue status is missing or malformed"}
+    status_name = status.get("name")
+    if not isinstance(status_name, str) or not status_name.strip():
+        return {"ok": False, "error": "Jira issue status name is missing or malformed"}
+
+    return {"ok": True, "status_name": status_name}
+
+
 def fetch_template_description() -> str:
-    """Fetch the description of the RHOAIENG template ticket."""
+    """Fetch the description of the legacy RHOAIENG template ticket."""
     issue_data = jira_ops.get_issue(TEMPLATE_TICKET, fields=["description"])
     if issue_data.get("error"):
         print(
@@ -554,11 +637,21 @@ def _set_jira_components(ticket_key: str, jira_components: list[str]) -> dict:
 
     Returns {ok: bool, action: str, ...}.
     """
-    normalized = conforma_jira_ops.normalize_conforma_components(
-        "RHOAIENG", jira_components
-    )
+    normalized = conforma_jira_ops.normalize_conforma_components("RHAI", jira_components)
     payload = {"fields": {"components": [{"name": c} for c in normalized]}}
     put_result = _jira_rest_put(f"issue/{ticket_key}", payload)
+    if not isinstance(put_result, dict) or put_result.get("ok") is not True:
+        return {
+            "action": "set_jira_components",
+            "ticket_key": ticket_key,
+            "components": normalized,
+            "ok": False,
+            "error": (
+                put_result.get("error", "component update failed")
+                if isinstance(put_result, dict)
+                else "component update result was malformed"
+            ),
+        }
     return {
         "action": "set_jira_components",
         "ticket_key": ticket_key,
@@ -612,7 +705,7 @@ def create_ticket(
 ) -> dict:
     """Create a Jira ticket in the specified project.
 
-    For RHOAIENG tickets, purpose controls the ticket type:
+    For RHAI tickets, purpose controls the ticket type:
       - "violation_report": Blocker Bug describing the Conforma violation
       - "remediation": Blocker Bug for tracking the component fix
       - "approval": Blocker Task for Senior Management exception approval
@@ -635,9 +728,9 @@ def create_ticket(
             "ticket_url": None,
         }
 
-    # --- Jira Component resolution (RHOAIENG only, mandatory) ---
+    # --- Jira Component resolution (RHAI only, mandatory) ---
     jira_components_unmapped: list[str] = []
-    if project == "RHOAIENG" and not jira_components:
+    if project == "RHAI" and not jira_components:
         try:
             jira_components, jira_components_unmapped = _resolve_jira_components_from_catalog(components)
         except Exception as exc:
@@ -657,11 +750,11 @@ def create_ticket(
                 "jira_components_unmapped": jira_components_unmapped,
             }
 
-    if project == "RHOAIENG" and not jira_components:
+    if project == "RHAI" and not jira_components:
         return {
             "status": "failed",
             "error": (
-                "Jira Component is required for RHOAIENG tickets. "
+                "Jira Component is required for RHAI tickets. "
                 "Provide --jira-components or ensure the component-maturity catalog is available."
             ),
             "project": project,
@@ -683,9 +776,9 @@ def create_ticket(
         summary = f"{tag_prefix}{purpose_tag}{rule} - {comp_str} - {rhoai_version} - {summary_context}"
     else:
         summary = f"{tag_prefix}{purpose_tag}{rule} - {comp_str} - {rhoai_version}"
-    labels = [PROVENANCE_LABEL, VIOLATION_LABEL]
+    labels = [CONFORMA_LABEL, PROVENANCE_LABEL, VIOLATION_LABEL]
 
-    if project == "RHOAIENG" and purpose == "violation_report":
+    if project == "RHAI" and purpose == "violation_report":
         exception_label = build_exception_label(rule, components)
         labels.append(exception_label)
         description_adf = _build_rhoaieng_violation_report_description(
@@ -708,7 +801,7 @@ def create_ticket(
         }
         if fix_target_version:
             issue_json["additionalAttributes"]["fixVersions"] = [fix_target_version]
-    elif project == "RHOAIENG" and purpose == "remediation":
+    elif project == "RHAI" and purpose == "remediation":
         exception_label = build_exception_label(rule, components)
         labels.append(exception_label)
         description_adf = _build_rhoaieng_remediation_description(
@@ -732,7 +825,7 @@ def create_ticket(
         }
         if fix_target_version:
             issue_json["additionalAttributes"]["fixVersions"] = [fix_target_version]
-    elif project == "RHOAIENG":
+    elif project == "RHAI":
         fetch_template_description()
         exception_label = build_exception_label(rule, components)
         labels.append(exception_label)
@@ -813,6 +906,14 @@ def create_ticket(
         labels=labels,
         priority=priority_name,
     )
+    if not isinstance(create_result, dict):
+        return {
+            "status": "failed",
+            "project": project,
+            "error": "Jira create result was malformed",
+            "ticket_key": None,
+            "ticket_url": None,
+        }
     if create_result.get("error"):
         return {
             "status": "failed",
@@ -824,57 +925,120 @@ def create_ticket(
 
     ticket_key = create_result.get("key")
     ticket_url = create_result.get("url")
+    if not isinstance(ticket_key, str) or not ticket_key.strip():
+        return {
+            "status": "failed",
+            "project": project,
+            "error": "Jira create result did not contain a ticket key",
+            "ticket_key": None,
+            "ticket_url": ticket_url,
+        }
 
     # --- Post-creation: apply all fields with retry ---
-    if ticket_key:
-        apply_result = _apply_and_verify(
-            ticket_key=ticket_key,
-            project=project,
-            summary=summary,
-            labels=labels,
-            rhoaieng_url=rhoaieng_url,
-            psx_url=psx_url,
-            link_to=link_to,
-            rule=rule,
-            components=components,
-            rhoai_version=rhoai_version,
-            effective_until=effective_until,
-            exception_scope=exception_scope,
-            exception_risk=exception_risk,
-            exception_remediation=exception_remediation,
-            exception_impact=exception_impact,
-            authorized_party=authorized_party,
-        )
-    else:
+    apply_result = _apply_and_verify(
+        ticket_key=ticket_key,
+        project=project,
+        summary=summary,
+        labels=labels,
+        rhoaieng_url=rhoaieng_url,
+        psx_url=psx_url,
+        link_to=link_to,
+        rule=rule,
+        components=components,
+        rhoai_version=rhoai_version,
+        effective_until=effective_until,
+        exception_scope=exception_scope,
+        exception_risk=exception_risk,
+        exception_remediation=exception_remediation,
+        exception_impact=exception_impact,
+        authorized_party=authorized_party,
+    )
+    apply_result_valid = isinstance(apply_result, dict)
+    if not isinstance(apply_result, dict):
         apply_result = {"operations": [], "verification": None}
 
-    # --- Post-creation: set assignee ---
-    if ticket_key and assignee:
-        assignee_result = _set_assignee(ticket_key, assignee)
-        apply_result.setdefault("operations", []).append(assignee_result)
-
-    # --- Post-creation: set Jira Component (RHOAIENG only) ---
-    if ticket_key and project == "RHOAIENG" and jira_components:
+    # --- Post-creation: set Jira Component (RHAI only) ---
+    post_creation_operations: list[dict] = []
+    if ticket_key and project == "RHAI" and jira_components:
         comp_result = _set_jira_components(ticket_key, jira_components)
         apply_result.setdefault("operations", []).append(comp_result)
+        post_creation_operations.append(comp_result)
 
     # --- Post-creation: add watchers ---
     watcher_result = None
-    if ticket_key:
-        is_psx = project in ("PSX", "OCPEXCEPT")
-        all_watchers = list(PSX_MANDATORY_WATCHERS) if is_psx else []
-        if watcher_names:
-            for name in watcher_names:
-                if name not in all_watchers:
-                    all_watchers.append(name)
-        if all_watchers:
-            batch = _add_jira_watchers([ticket_key], all_watchers)
-            watcher_result = batch.get("tickets", [None])[0]
-            if watcher_result:
-                apply_result.setdefault("operations", []).append(watcher_result)
+    is_psx = project in ("PSX", "OCPEXCEPT")
+    all_watchers = list(PSX_MANDATORY_WATCHERS) if is_psx else []
+    if watcher_names:
+        for name in watcher_names:
+            if name not in all_watchers:
+                all_watchers.append(name)
+    if all_watchers:
+        batch = _add_jira_watchers([ticket_key], all_watchers)
+        tickets = batch.get("tickets") if isinstance(batch, dict) else None
+        watcher_result = tickets[0] if isinstance(tickets, list) and tickets else None
+        if watcher_result:
+            watcher_ok = isinstance(watcher_result, dict) and (
+                watcher_result.get("ok") is True or watcher_result.get("status") in ("updated", "no_change")
+            )
+            watcher_operation = {**watcher_result, "ok": watcher_ok} if isinstance(watcher_result, dict) else None
+            if watcher_operation is not None:
+                apply_result.setdefault("operations", []).append(watcher_operation)
+                post_creation_operations.append(watcher_operation)
+            else:
+                watcher_result = None
+                watcher_operation = None
+            if watcher_operation is None:
+                watcher_operation = {
+                    "action": "add_watchers",
+                    "ticket_key": ticket_key,
+                    "watchers": all_watchers,
+                    "ok": False,
+                    "error": "watcher operation result was malformed",
+                }
+                apply_result.setdefault("operations", []).append(watcher_operation)
+                post_creation_operations.append(watcher_operation)
+        else:
+            watcher_operation = {
+                "action": "add_watchers",
+                "ticket_key": ticket_key,
+                "watchers": all_watchers,
+                "ok": False,
+                "error": "watcher operation result was malformed",
+            }
+            apply_result.setdefault("operations", []).append(watcher_operation)
+            post_creation_operations.append(watcher_operation)
 
-    return {
-        "status": "created",
+    post_creation_operations_ok = all(
+        isinstance(operation, dict) and operation.get("ok") is True for operation in post_creation_operations
+    )
+    expected_links = []
+    link_target = _resolve_link_target(project, rhoaieng_url, psx_url)
+    if link_target:
+        expected_links.append(link_target)
+    if link_to:
+        expected_links.append(link_to)
+    final_verification = _normalize_verification(
+        _verify_ticket_state(
+            ticket_key,
+            expected_labels=labels,
+            expected_links=expected_links or None,
+            expected_description_min_nodes=15 if project in ("PSX", "OCPEXCEPT") else None,
+            expected_authorized_party=bool(authorized_party),
+            expected_components=jira_components if project == "RHAI" else None,
+        )
+    )
+    apply_result["verification"] = final_verification
+
+    verification = apply_result.get("verification")
+    creation_verified = bool(
+        ticket_key
+        and apply_result_valid
+        and post_creation_operations_ok
+        and isinstance(verification, dict)
+        and verification.get("verified") is True
+    )
+    result = {
+        "status": "created" if creation_verified else "failed",
         "project": project,
         "ticket_key": ticket_key,
         "ticket_url": ticket_url,
@@ -888,6 +1052,9 @@ def create_ticket(
         "verification": apply_result.get("verification"),
         "operations": apply_result.get("operations", []),
     }
+    if not creation_verified:
+        result["error"] = "Ticket creation final verification did not confirm the required state"
+    return result
 
 
 def _set_labels_rest(ticket_key: str, labels: list[str]) -> dict:
@@ -918,9 +1085,22 @@ def _enforce_labels(ticket_key: str, required_labels: list[str]) -> dict:
     Returns structured dict with what was attempted and the result.
     """
     data = _jira_rest_get(f"issue/{ticket_key}", fields="labels")
-    existing: list[str] = []
-    if data:
-        existing = data.get("fields", {}).get("labels", [])
+    if not isinstance(data, dict) or not isinstance(data.get("fields"), dict):
+        return {
+            "ok": False,
+            "action": "enforce_labels",
+            "ticket_key": ticket_key,
+            "error": "cannot read ticket labels",
+        }
+
+    existing = data["fields"].get("labels")
+    if not isinstance(existing, list) or any(not isinstance(label, str) for label in existing):
+        return {
+            "ok": False,
+            "action": "enforce_labels",
+            "ticket_key": ticket_key,
+            "error": "ticket labels are malformed",
+        }
 
     missing = [lbl for lbl in required_labels if lbl not in existing]
     if not missing:
@@ -929,43 +1109,89 @@ def _enforce_labels(ticket_key: str, required_labels: list[str]) -> dict:
             "action": "enforce_labels",
             "ticket_key": ticket_key,
             "already_present": True,
+            "labels_verified": True,
         }
 
-    all_labels = list(set(existing + required_labels))
+    all_labels = list(dict.fromkeys(existing + required_labels))
     put_result = _jira_rest_put(f"issue/{ticket_key}", {"fields": {"labels": all_labels}})
 
-    if not put_result["ok"]:
+    if not isinstance(put_result, dict) or put_result.get("ok") is not True:
         update_result = jira_ops.update_issue(ticket_key, labels=all_labels)
+        if not isinstance(update_result, dict) or update_result.get("error"):
+            return {
+                "ok": False,
+                "action": "enforce_labels",
+                "ticket_key": ticket_key,
+                "method": "jira_ops_fallback",
+                "error": (
+                    update_result.get("error", "label update failed")
+                    if isinstance(update_result, dict)
+                    else "label update result was malformed"
+                ),
+            }
+        method = "jira_ops_fallback"
+    else:
+        method = "rest_api"
+
+    readback = _jira_rest_get(f"issue/{ticket_key}", fields="labels")
+    readback_fields = readback.get("fields") if isinstance(readback, dict) else None
+    readback_labels = readback_fields.get("labels") if isinstance(readback_fields, dict) else None
+    if (
+        not isinstance(readback_labels, list)
+        or any(not isinstance(label, str) for label in readback_labels)
+        or any(label not in readback_labels for label in required_labels)
+    ):
         return {
-            "ok": not update_result.get("error"),
+            "ok": False,
             "action": "enforce_labels",
             "ticket_key": ticket_key,
-            "method": "jira_ops_fallback",
-            "error": update_result.get("error", ""),
+            "method": method,
+            "labels_set": all_labels,
+            "error": "label write could not be verified",
         }
 
     return {
         "ok": True,
         "action": "enforce_labels",
         "ticket_key": ticket_key,
-        "method": "rest_api",
+        "method": method,
         "labels_set": all_labels,
+        "labels_verified": True,
     }
 
 
 def _verify_link_exists(ticket_key: str, target_key: str) -> bool:
     """Verify a link exists between ticket_key and target_key via REST API."""
     data = _jira_rest_get(f"issue/{ticket_key}", fields="issuelinks")
-    if not data:
-        return True  # Can't verify, assume success
+    if not isinstance(data, dict):
+        return False
 
-    links = data.get("fields", {}).get("issuelinks", [])
-    for link in links:
-        inward = link.get("inwardIssue", {}).get("key", "")
-        outward = link.get("outwardIssue", {}).get("key", "")
-        if target_key in (inward, outward):
-            return True
-    return False
+    fields = data.get("fields") if isinstance(data, dict) else None
+    raw_links = fields.get("issuelinks") if isinstance(fields, dict) else None
+    links, valid = _extract_issue_link_keys(raw_links)
+    return valid and target_key in links
+
+
+def _extract_issue_link_keys(raw_links: object) -> tuple[set[str], bool]:
+    """Extract linked issue keys without raising on malformed Jira data."""
+    if not isinstance(raw_links, list):
+        return set(), False
+    keys: set[str] = set()
+    for link in raw_links:
+        if not isinstance(link, dict):
+            return set(), False
+        directions = [direction for direction in ("inwardIssue", "outwardIssue") if direction in link]
+        if not directions:
+            return set(), False
+        for direction in directions:
+            issue = link[direction]
+            if not isinstance(issue, dict):
+                return set(), False
+            key = issue.get("key")
+            if not isinstance(key, str) or not key:
+                return set(), False
+            keys.add(key)
+    return keys, True
 
 
 def _apply_and_verify(
@@ -1052,12 +1278,14 @@ def _apply_and_verify(
         operations.append(desc_result)
 
     # --- Step 4: Verify final state ---
-    verification = _verify_ticket_state(
-        ticket_key,
-        expected_labels=labels,
-        expected_links=expected_links if expected_links else None,
-        expected_description_min_nodes=15 if project in ("PSX", "OCPEXCEPT") else None,
-        expected_authorized_party=bool(authorized_party),
+    verification = _normalize_verification(
+        _verify_ticket_state(
+            ticket_key,
+            expected_labels=labels,
+            expected_links=expected_links if expected_links else None,
+            expected_description_min_nodes=15 if project in ("PSX", "OCPEXCEPT") else None,
+            expected_authorized_party=bool(authorized_party),
+        )
     )
 
     # --- Step 5: Retry unmet expectations ---
@@ -1112,12 +1340,14 @@ def _apply_and_verify(
             import time
 
             time.sleep(2)
-            verification = _verify_ticket_state(
-                ticket_key,
-                expected_labels=labels,
-                expected_links=expected_links if expected_links else None,
-                expected_description_min_nodes=(15 if project in ("PSX", "OCPEXCEPT") else None),
-                expected_authorized_party=bool(authorized_party),
+            verification = _normalize_verification(
+                _verify_ticket_state(
+                    ticket_key,
+                    expected_labels=labels,
+                    expected_links=expected_links if expected_links else None,
+                    expected_description_min_nodes=(15 if project in ("PSX", "OCPEXCEPT") else None),
+                    expected_authorized_party=bool(authorized_party),
+                )
             )
             if verification["verified"]:
                 break
@@ -1134,12 +1364,12 @@ def _apply_and_verify(
 def _resolve_link_target(project: str, rhoaieng_url: str | None, psx_url: str | None) -> str | None:
     """Determine which ticket to link the newly created one to.
 
-    PSX/OCPEXCEPT tickets link to the RHOAIENG ticket.
-    RHOAIENG tickets link to the PSX ticket if available.
+    PSX/OCPEXCEPT tickets link to the legacy RHOAIENG ticket.
+    RHAI tickets link to the PSX ticket if available.
     """
     if project in ("PSX", "OCPEXCEPT") and rhoaieng_url:
         return _extract_key_from_url(rhoaieng_url)
-    if project == "RHOAIENG" and psx_url:
+    if project == "RHAI" and psx_url:
         return _extract_key_from_url(psx_url)
     return None
 
@@ -1151,11 +1381,13 @@ def _link_tickets(from_key: str, to_key: str, link_type: str = "Related") -> boo
     """
     _ensure_jira_env()
     link_result = jira_ops.link_issues(from_key, to_key, link_type=link_type)
-    if link_result.get("ok"):
+    if not isinstance(link_result, dict):
+        return False
+    if link_result.get("ok") is True:
         return True
 
     error = link_result.get("error", "")
-    if "already exists" in error.lower():
+    if isinstance(error, str) and "already exists" in error.lower():
         return True
 
     return False
@@ -1240,16 +1472,24 @@ def reconcile_ticket(
     """
     data = _jira_rest_get(
         f"issue/{ticket_key}",
-        fields="summary,labels,issuelinks,description,customfield_10938,components",
+        fields="summary,labels,issuelinks,description,customfield_10938,components,project,status",
     )
-    if not data:
+    if not isinstance(data, dict):
         return {
             "status": "failed",
             "ticket_key": ticket_key,
             "error": f"Cannot read {ticket_key} via REST API -- check auth",
         }
 
-    fields = data.get("fields", {})
+    fields = data.get("fields")
+    validation = _validate_reconciliation_fields(project, fields)
+    if not validation["ok"]:
+        return {
+            "status": "failed",
+            "ticket_key": ticket_key,
+            "error": validation["error"],
+        }
+    assert isinstance(fields, dict)
     operations: list[dict] = []
 
     _build_summary(
@@ -1262,34 +1502,44 @@ def reconcile_ticket(
     )
 
     # Determine expected labels
-    labels = [PROVENANCE_LABEL, VIOLATION_LABEL]
+    labels = [CONFORMA_LABEL, PROVENANCE_LABEL, VIOLATION_LABEL]
     if rule:
         labels.append(build_exception_label(rule, components))
 
-    # --- Reconcile labels ---
-    existing_labels = fields.get("labels", [])
-    missing_labels = [lb for lb in labels if lb not in existing_labels]
-    if missing_labels:
-        r = _enforce_labels(ticket_key, labels)
-        operations.append(r)
-
-    # --- Reconcile links ---
+    # Determine expected links and validate their shape before any write.
     expected_links: list[str] = []
     link_target = _resolve_link_target(project, rhoaieng_url, psx_url)
     if link_target:
         expected_links.append(link_target)
     if link_to:
         expected_links.append(link_to)
-
+    actual_keys: set[str] = set()
     if expected_links:
-        actual_keys: set[str] = set()
-        for link in fields.get("issuelinks", []):
-            k = link.get("inwardIssue", {}).get("key", "")
-            if k:
-                actual_keys.add(k)
-            k = link.get("outwardIssue", {}).get("key", "")
-            if k:
-                actual_keys.add(k)
+        actual_keys, links_are_valid = _extract_issue_link_keys(fields.get("issuelinks"))
+        if not links_are_valid:
+            return {
+                "status": "failed",
+                "ticket_key": ticket_key,
+                "error": "Jira issue links are missing or malformed",
+            }
+
+    # --- Reconcile labels ---
+    existing_labels = fields.get("labels", [])
+    if not isinstance(existing_labels, list) or any(not isinstance(label, str) for label in existing_labels):
+        return {
+            "status": "failed",
+            "ticket_key": ticket_key,
+            "error": "Jira issue labels are missing or malformed",
+        }
+    missing_labels = [lb for lb in labels if lb not in existing_labels]
+    label_gate_ok = True
+    if missing_labels:
+        r = _enforce_labels(ticket_key, labels)
+        operations.append(r)
+        label_gate_ok = isinstance(r, dict) and r.get("ok") is True
+
+    # --- Reconcile links ---
+    if expected_links:
         for target in expected_links:
             if target not in actual_keys:
                 ok = _link_tickets(ticket_key, target)
@@ -1326,9 +1576,22 @@ def reconcile_ticket(
         else:
             description_filled = True
 
-    # --- Reconcile Jira Components (RHOAIENG only) ---
-    if project == "RHOAIENG":
-        existing_components = [c.get("name", "") for c in fields.get("components", [])]
+    # --- Reconcile Jira Components (RHAI only) ---
+    expected_components: list[str] | None = None
+    component_failed = False
+    if project == "RHAI":
+        existing_components_raw = fields.get("components", [])
+        if not isinstance(existing_components_raw, list) or any(
+            not isinstance(component, dict) or not isinstance(component.get("name"), str)
+            for component in existing_components_raw
+        ):
+            return {
+                "status": "failed",
+                "ticket_key": ticket_key,
+                "error": "Jira issue components are missing or malformed",
+            }
+        existing_components = [component["name"] for component in existing_components_raw]
+        expected_components = existing_components
         target_components = jira_components
         if not target_components:
             try:
@@ -1351,9 +1614,43 @@ def reconcile_ticket(
                 pass
         if target_components:
             merged = sorted(set(existing_components) | set(target_components))
+            expected_components = merged
             if set(merged) != set(existing_components):
                 comp_result = _set_jira_components(ticket_key, merged)
                 operations.append(comp_result)
+                component_failed = not isinstance(comp_result, dict) or comp_result.get("ok") is not True
+
+    # --- Reopen closed RHAI tickets ---
+    expected_status: str | None = None
+    reopen_blocked = False
+    transition_failed = False
+    if project == "RHAI":
+        current_status = validation["status_name"]
+        if current_status.strip().lower() in conforma_constants.CLOSED_STATUS_NAMES:
+            if not label_gate_ok:
+                reopen_blocked = True
+                transition_ok = False
+                transition_error = "conforma label could not be verified"
+            else:
+                transition_result = jira_ops.transition_issue(ticket_key, REFINEMENT_STATUS)
+                transition_ok = isinstance(transition_result, dict) and transition_result.get("ok") is True
+                transition_error = (
+                    transition_result.get("error", "")
+                    if isinstance(transition_result, dict)
+                    else "transition result was malformed"
+                )
+                transition_failed = not transition_ok
+            operations.append(
+                {
+                    "action": "reopen",
+                    "ticket_key": ticket_key,
+                    "target_status": REFINEMENT_STATUS,
+                    "ok": transition_ok,
+                    "error": transition_error,
+                }
+            )
+            if transition_ok:
+                expected_status = REFINEMENT_STATUS
 
     # --- Reconcile authorized party ---
     authorized_party_set = False
@@ -1367,16 +1664,22 @@ def reconcile_ticket(
             authorized_party_set = True
 
     # --- Final verification ---
-    verification = _verify_ticket_state(
-        ticket_key,
-        expected_labels=labels,
-        expected_links=expected_links if expected_links else None,
-        expected_description_min_nodes=15 if project in ("PSX", "OCPEXCEPT") else None,
-        expected_authorized_party=bool(authorized_party),
+    verification = _normalize_verification(
+        _verify_ticket_state(
+            ticket_key,
+            expected_labels=labels,
+            expected_links=expected_links if expected_links else None,
+            expected_description_min_nodes=15 if project in ("PSX", "OCPEXCEPT") else None,
+            expected_authorized_party=bool(authorized_party),
+            expected_status=expected_status,
+            expected_components=expected_components,
+        )
     )
 
     return {
-        "status": "reconciled" if verification["verified"] else "partial",
+        "status": "reconciled"
+        if verification["verified"] and not reopen_blocked and not transition_failed and not component_failed
+        else "partial",
         "ticket_key": ticket_key,
         "ticket_url": f"https://redhat.atlassian.net/browse/{ticket_key}",
         "operations": operations,
@@ -1405,12 +1708,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--violation-jira-url",
         default=None,
-        help="RHOAIENG violation report ticket URL",
+        help="RHAI violation report ticket URL",
     )
     parser.add_argument(
         "--remediation-jira-url",
         default=None,
-        help="RHOAIENG remediation ticket URL",
+        help="RHAI remediation ticket URL",
     )
     parser.add_argument(
         "--remediation-plan-url",
@@ -1420,9 +1723,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--approval-jira-url",
         default=None,
-        help="RHOAIENG approval ticket URL",
+        help="RHAI approval ticket URL",
     )
-    parser.add_argument("--psx-url", default=None, help="PSX ticket URL (for RHOAIENG back-ref)")
+    parser.add_argument("--psx-url", default=None, help="PSX ticket URL (for RHAI back-reference)")
     parser.add_argument(
         "--link-to",
         default=None,
@@ -1466,7 +1769,7 @@ def parse_args() -> argparse.Namespace:
         "--purpose",
         default="approval",
         choices=["violation_report", "remediation", "approval"],
-        help="RHOAIENG ticket purpose: violation_report (Blocker Bug), remediation (Blocker Bug), approval (Blocker Task)",
+        help="RHAI ticket purpose: violation_report (Blocker Bug), remediation (Blocker Bug), approval (Blocker Task)",
     )
     parser.add_argument(
         "--fix-target-version",
@@ -1484,7 +1787,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Comma-separated Jira Component names to set on the ticket. "
             "Auto-resolved from the component-maturity catalog if not provided. "
-            "Required for RHOAIENG tickets."
+            "Required for RHAI tickets."
         ),
     )
     parser.add_argument(

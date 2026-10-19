@@ -685,6 +685,7 @@ def _jira_creation_run(
         "actions": [],
         "dry_run": True,
         "proposed_creations": proposals if proposals is not None else [{"summary": "ticket"}],
+        "proposed_checklist_updates": [],
         "created": [],
         "skipped": [],
         "failed": [],
@@ -707,13 +708,13 @@ def _jira_creation_run(
     if include_question:
         preview["user_question"] = {
             "question_text": (
-                "Create these 1 Jira ticket(s) with the labels shown below?\n"
+                "Apply the proposed Jira ticket changes?\n"
                 "| Ticket | labels |\n"
                 "|---|---|\n"
                 "| one | conforma |\n"
                 "Second line stays unchanged."
             ),
-            "question_options": ["Yes, create Jira tickets", "No, do not create Jira tickets"],
+            "question_options": ["Yes, apply Jira changes", "No, do not change Jira"],
         }
     preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
     context.setdefault("steps", {})["jira_sync"] = jira_step or {"status": status, "preview": preview}
@@ -731,13 +732,13 @@ def test_present_jira_creation_relays_persisted_question_verbatim(tmp_path: Path
         "pending_confirmation\n"
         "END_JIRA_CREATION_STATUS\n"
         "BEGIN_JIRA_CREATION_QUESTION\n"
-        "Create these 1 Jira ticket(s) with the labels shown below?\n"
+        "Apply the proposed Jira ticket changes?\n"
         "| Ticket | labels |\n"
         "|---|---|\n"
         "| one | conforma |\n"
         "Second line stays unchanged.\n\n"
-        "- Yes, create Jira tickets\n"
-        "- No, do not create Jira tickets\n"
+        "- Yes, apply Jira changes\n"
+        "- No, do not change Jira\n"
         "END_JIRA_CREATION_QUESTION\n"
     )
 
@@ -749,6 +750,20 @@ def test_present_jira_creation_reports_no_action_when_no_proposals(tmp_path: Pat
 
     assert output == ("BEGIN_JIRA_CREATION_STATUS\nno_action_required\nEND_JIRA_CREATION_STATUS\n")
     assert "BEGIN_JIRA_CREATION_QUESTION" not in output
+
+
+def test_present_jira_creation_requires_confirmation_for_checklist_updates(tmp_path: Path):
+    run_dir = _jira_creation_run(tmp_path, proposals=[], include_question=True)
+    context = conforma_context_ops.load(run_dir)
+    preview = context["steps"]["jira_sync"]["preview"]
+    preview["proposed_checklist_updates"] = [{"key": "RHAI-1"}]
+    preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
+    conforma_context_ops.create(run_dir, context)
+
+    output = mod.present_jira_creation(run_dir)
+
+    assert "pending_confirmation" in output
+    assert "Yes, apply Jira changes" in output
 
 
 def test_present_jira_creation_fails_when_preview_has_no_question(tmp_path: Path):

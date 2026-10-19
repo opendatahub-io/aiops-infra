@@ -469,7 +469,7 @@ def main() -> int:
     else:
         jira_args = [
             "--project",
-            "RHOAIENG",
+            "RHAI",
             "--purpose",
             "violation_report",
             "--rule",
@@ -502,7 +502,7 @@ def main() -> int:
 
         if jira_result.get("status") == "failed":
             print(json.dumps(result, indent=2))
-            print(f"\nFailed to create RHOAIENG violation report ticket: {jira_result.get('error')}", file=sys.stderr)
+            print(f"\nFailed to create RHAI violation report ticket: {jira_result.get('error')}", file=sys.stderr)
             return 1
 
         violation_report_url = jira_result.get("ticket_url")
@@ -525,7 +525,7 @@ def main() -> int:
 
             jira_args = [
                 "--project",
-                "RHOAIENG",
+                "RHAI",
                 "--purpose",
                 "remediation",
                 "--rule",
@@ -559,7 +559,7 @@ def main() -> int:
 
             if jira_result.get("status") == "failed":
                 print(json.dumps(result, indent=2))
-                print(f"\nFailed to create RHOAIENG remediation ticket: {jira_result.get('error')}", file=sys.stderr)
+                print(f"\nFailed to create RHAI remediation ticket: {jira_result.get('error')}", file=sys.stderr)
                 return 1
 
             remediation_url = jira_result.get("ticket_url")
@@ -576,7 +576,7 @@ def main() -> int:
             else:
                 jira_args = [
                     "--project",
-                    "RHOAIENG",
+                    "RHAI",
                     "--purpose",
                     "approval",
                     "--rule",
@@ -615,7 +615,7 @@ def main() -> int:
 
                 if jira_result.get("status") == "failed":
                     print(json.dumps(result, indent=2))
-                    print(f"\nFailed to create RHOAIENG approval ticket: {jira_result.get('error')}", file=sys.stderr)
+                    print(f"\nFailed to create RHAI approval ticket: {jira_result.get('error')}", file=sys.stderr)
                     return 1
 
                 approval_url = jira_result.get("ticket_url")

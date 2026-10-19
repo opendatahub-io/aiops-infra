@@ -563,13 +563,13 @@ class TestMainCoverage:
         }
         _run_main(monkeypatch, validation, results)
         assert ce.main() == 1
-        assert "Failed to create RHOAIENG violation report ticket" in capsys.readouterr().err
+        assert "Failed to create RHAI violation report ticket" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         ("step", "message"),
         [
-            ({"step": "rhoaieng_remediation_jira"}, "Failed to create RHOAIENG remediation ticket"),
-            ({"step": "rhoaieng_approval_jira"}, "Failed to create RHOAIENG approval ticket"),
+            ({"step": "rhoaieng_remediation_jira"}, "Failed to create RHAI remediation ticket"),
+            ({"step": "rhoaieng_approval_jira"}, "Failed to create RHAI approval ticket"),
             ({"step": "psx_exception_jira"}, "Failed to create PSX ticket"),
             ({"step": "exception_merge_request"}, "Failed to create GitLab MR"),
         ],
@@ -670,6 +670,39 @@ class TestMainCoverage:
             ),
         )
         assert ce.main() == 0
+
+    def test_implicit_jira_tickets_use_rhai_project(self, monkeypatch):
+        steps = [
+            {"step": "rhoaieng_remediation_jira"},
+            {"step": "rhoaieng_approval_jira"},
+        ]
+        validation = _valid_validation(workflow_steps=steps)
+        jira_calls = []
+
+        _set_main_args(monkeypatch, "--dry-run")
+        import component_catalog_ops
+
+        monkeypatch.setattr(component_catalog_ops, "ensure_catalog_repo", lambda: {"ok": True})
+
+        def run_script(name, script_args):
+            if name == "validate_inputs.py":
+                return validation
+            if name == "verify_auth.py":
+                return {"passed": True, "checks": []}
+            if name == "create_jira_ticket.py":
+                jira_calls.append(script_args)
+                return {"status": "completed", "ticket_url": f"https://jira/TICKET-{len(jira_calls)}"}
+            return {"status": "completed"}
+
+        monkeypatch.setattr(ce, "run_script", run_script)
+
+        assert ce.main() == 0
+        assert [args[args.index("--purpose") + 1] for args in jira_calls] == [
+            "violation_report",
+            "remediation",
+            "approval",
+        ]
+        assert all(args[args.index("--project") + 1] == "RHAI" for args in jira_calls)
 
     @pytest.mark.parametrize("step_name", ["rhoaieng_remediation_jira", "psx_exception_jira"])
     def test_non_dry_run_generated_ticket_without_url_continues(self, monkeypatch, step_name):
