@@ -22,7 +22,7 @@
 | [Phase 3.1 — Audit date-consumer fixtures](#phase-31-audit-date-consumer-fixtures) | [x] Complete |
 | [Phase 3.2 — Verify consumer behavior](#phase-32-verify-consumer-behavior) | [x] Complete |
 | [Phase 4.1 — Correct release-source documentation](#phase-41-correct-release-source-documentation) | [x] Complete |
-| [Phase 4.2 — Run final repository checks](#phase-42-run-final-repository-checks) | [x] Verification complete; integration pending |
+| [Phase 4.2 — Run final repository checks](#phase-42-run-final-repository-checks) | [x] Complete, including integration verification |
 
 ## Context and Problem
 
@@ -207,7 +207,7 @@ The release-data migration targets are present in the current `skill/conforma` b
 - [x] Run the strict script coverage gate with `python3 tests/check_script_coverage.py --min 99 --strict` — all discovered scripts passed, including every modified script.
 - [x] Run `git diff --check`, inspect the full diff, and confirm unrelated pre-existing edits are not staged or included.
 - [x] Confirm the test commands and results in each phase's handover.
-- [ ] After integration succeeds, verify the target branch contains the implementation and passing gate evidence. Move this plan to `.agents/done/` in a lifecycle-only commit, remove the feature worktree, and update the linked Vikunja task only after the plan move is verified.
+- [x] Fast-forwarded `skill/conforma` from `54f1e04` to `aeca48a`. The integrated target passed the full repository gate; this document is moved to `.agents/done/` in the lifecycle-only commit. Remove the feature worktree and update the linked Vikunja task after verifying this move.
 
 **Definition of Done:** All owner tests and the full default suite pass; each modified script passes strict coverage; stale schema references are removed; `git diff --check` passes; only this migration's files are included in the feature change; the integrated target branch is verified; the plan is moved to `.agents/done/`; and the feature worktree is removed. The current hook will also run its full suite and repository safeguards at each commit.
 
@@ -216,22 +216,22 @@ The release-data migration targets are present in the current `skill/conforma` b
 - **Implementation branch:** `fix/conforma-release-data-schema-migration`.
 - **Implementation worktree:** `../aiops-infra.worktrees/conforma-release-data-schema-migration`, created from `skill/conforma` at the source baseline before implementation. Keep worktrees beside the repository in a sibling `<repo>.worktrees/` directory, never inside the repository. The current checkout is a normal working tree on `skill/conforma` with unrelated edits and must not be used for implementation.
 - **Baseline:** `skill/conforma` at `54f1e04a2c3979f72aece75859799275d05574b8`, verified on 2026-11-03. The fetched `origin/main` lacks this plan's implementation targets; do not use it as the implementation base or rebase onto it.
-- **Integration target:** `skill/conforma`. After the user reviews the completed implementation and explicitly authorizes integration, rebase onto the latest `skill/conforma`, resolve conflicts, run the full repository gate, and merge only if it passes. Do not push or publish without explicit authorization.
-- **Worktree rule:** Use one separate worktree for this feature. Do not modify or stage the unrelated pre-existing changes in the current checkout.
+- **Integration target:** `skill/conforma`, authorized by the user on 2026-11-05. The feature was a direct fast-forward from `54f1e04` to `aeca48a`. The fetched remote tracking branch was behind the local target and was not used to replace the current integration target. Do not push or publish without explicit authorization.
+- **Worktree rule:** Implementation used `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/conforma-release-data-schema-migration`; integration used `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/skill-conforma-integration` because the repository root is configured as bare. The feature worktree will be removed after this plan move is verified. The repository root files were left untouched.
 - **Hook setup:** Check `git config --get core.hooksPath`; if it is not `.githooks`, run `git config core.hooksPath .githooks` in the implementation worktree. Never bypass the hook with `--no-verify`.
 - **If a test fails or coverage falls below the required floor:** Stop that step, record the exact command and output in this document, fix the underlying issue if the step remains possible, and do not claim the phase is done until the owner test and gate pass.
 - **If a gate fails or a step is impossible:** Stop that step, record the blocker and its impact in the handover and final report, continue with independent steps, and leave any remaining decision for the user at the end.
 - **Plan validation:** The repository does not contain `tools/plan_law.py`; no result from that tool can be claimed. Use the repository checks documented above and an independent plan review. `tools/test-impact-inputs.json` is also absent, so list test files and exact commands in this document.
-- **Completion and integration:** Keep the plan in `.agents/in_progress/` with its checklist state and handover. Present the completed, committed work and verification results for review; obtain explicit user authorization before integration. After integration is verified, make the required lifecycle-only commit moving the plan to `.agents/done/`, remove the feature worktree, and update the linked task as complete.
-- **Review status:** Implementation and verification are complete and committed on the owning branch for user review. Keep integration pending until the user explicitly authorizes it.
+- **Completion and integration:** The user authorized integration after reviewing the committed implementation and verification. Integration is verified on local `skill/conforma` at `aeca48a`; no push was performed. This lifecycle-only commit moves the plan to `.agents/done/`. Remove the feature worktree and update the linked task after verifying the plan move.
+- **Integration status:** The implementation is integrated on local `skill/conforma` at `aeca48a` and has not been pushed.
 
 ## Handover
 
 - **Plan review:** Complete. The latest independent review found the plan ready for implementation. Implementation and validation were completed after that plan review.
 - **Verified source:** The `main` release-data file fetched through `scripts/github_ops.py` contains top-level `product` and `releases` keys and 46 release records. Individual release records currently have a `supported` boolean; the removed shape is the old top-level `supported[]` collection. Supported RHOAI release identifiers include `rhoai-2.25`, `rhoai-3.4`, `rhoai-3.5`, `rhoai-3.6`, and `rhoai-3.7-ea1`. The RHOAI 3.6 record confirms support dates 2026-12-02 and 2027-09-02, code freeze 2026-10-30, upcoming release 2026-12-02, and later 3.6.1 milestones.
 - **Focused verification:** The migration owner suite passed with 846 tests. `tests/unit/test_release_dates.py` passed with 131 tests. Ruff passed for every changed Python script and owner test.
-- **Full verification:** `python3 -m pytest` passed with 4,693 tests and 4 skips. `python3 tests/check_script_coverage.py --min 99 --strict` passed; `scripts/release_dates.py` had 100% line, branch, and callable coverage, and all other discovered scripts also passed.
+- **Full verification on the integrated target:** `python3 -m pytest` passed with 4,693 tests and 4 skips. Ruff check and format checks passed for all 14 changed Python files. Test ownership checks, all repository and Conforma safeguards, and `python3 tests/check_script_coverage.py --min 99 --strict` passed; `scripts/release_dates.py` had 100% line, branch, and callable coverage, and all other discovered scripts also passed.
 - **Pre-commit staging repair:** The hook inherited Git's `GIT_DIR`, `GIT_WORK_TREE`, and index variables into pytest, which allowed test subprocesses to clear the staged index. `.githooks/pre-commit` now unsets hook-only variables before running tests; `tests/unit/test_pre_commit_hook.py` guards this behavior.
-- **Diff review:** `git diff --check` passed. Changes are confined to the migration, its tests and docs, the shared coverage-gate fresh-worktree repair, and two TODO links that pointed to a user-specific missing plan. The primary checkout's unrelated edits are not present in this worktree.
+- **Diff review:** `git diff --check` passed. The feature commit contains only the migration, its tests and docs, the shared coverage-gate fresh-worktree repair, and two TODO links that pointed to a user-specific missing plan. The repository root was not modified during integration.
 - **Coverage repair:** An initial strict run found two untested release-reader branches. Owner tests now cover a milestone with no date and the defensive missing-record path; the final strict gate passes without coverage exclusions.
 - **Independent review:** Five fresh, read-only reviews examined successive plan revisions. The final review found no remaining concrete issues. Reviewers did not edit files or run product tests.
