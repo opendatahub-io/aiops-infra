@@ -14,6 +14,20 @@ import conforma_context_ops
 import resolve_release_context as mod
 
 
+def _release_record(release_id: str, milestones: list[dict], *, support_ends: str | None = None) -> dict:
+    return {
+        "release_id": release_id,
+        "product": "rhoai",
+        "supported": True,
+        "support_ends": support_ends,
+        "milestones": milestones,
+    }
+
+
+def _release_data(*records: dict) -> dict:
+    return {"releases": list(records)}
+
+
 # ---------------------------------------------------------------------------
 # extract_environment tests (pure logic, no mocks)
 # ---------------------------------------------------------------------------
@@ -248,36 +262,24 @@ def mock_env(monkeypatch):
     monkeypatch.setattr(
         mod.release_dates,
         "_fetch_release_data",
-        lambda: {
-            "supported": [
-                {
-                    "version": "3.4",
-                    "products": {
-                        "rhoai": {
-                            "milestones": [
-                                {"type": "ga", "date": "2026-10-14"},
-                                {"type": "ga_code_freeze", "date": "2026-08-01"},
-                            ]
-                        }
-                    },
-                },
-                {
-                    "version": "3.5",
-                    "products": {
-                        "rhoai": {
-                            "milestones": [
-                                {"type": "ga", "date": "2026-11-14"},
-                                {"type": "ga_code_freeze", "date": "2026-10-01"},
-                                {"type": "ea1", "date": "2026-08-15"},
-                                {"type": "ea1_code_freeze", "date": "2026-07-15"},
-                                {"type": "ea2", "date": "2026-09-15"},
-                                {"type": "ea2_code_freeze", "date": "2026-08-15"},
-                            ]
-                        }
-                    },
-                },
-            ]
-        },
+        lambda: _release_data(
+            _release_record(
+                "rhoai-3.4",
+                [
+                    {"type": "release", "version": "3.4", "date_start": "2026-10-14", "upcoming": True},
+                    {"type": "code_freeze", "version": "3.4", "date_start": "2026-08-01", "upcoming": False},
+                ],
+            ),
+            _release_record(
+                "rhoai-3.5",
+                [
+                    {"type": "release", "version": "3.5", "date_start": "2026-11-14", "upcoming": True},
+                    {"type": "code_freeze", "version": "3.5", "date_start": "2026-10-01", "upcoming": False},
+                    {"type": "release", "version": "3.5.1", "date_start": "2026-09-01", "upcoming": True},
+                ],
+                support_ends="2027-01-05",
+            ),
+        ),
     )
 
 
@@ -305,9 +307,7 @@ class TestResolve:
         assert result["environment"] == "prod"
         assert "Context Confirmation" in result["confirmation_display"]
         assert result["target_version"] == "rhoai-3.5-ea.1 GA RELEASE"
-        assert result["confirmation"]["conforma_violation_jira_url"].startswith(
-            "https://redhat.atlassian.net/issues?"
-        )
+        assert result["confirmation"]["conforma_violation_jira_url"].startswith("https://redhat.atlassian.net/issues?")
         assert "conforma-violation JIRAs for this release" in result["confirmation_display"]
 
     @pytest.mark.parametrize("target_result", [None, RuntimeError("Jira unavailable")])
@@ -412,21 +412,15 @@ class TestResolve:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.4",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [
-                                        {"type": "ga", "date": "2026-10-14"},
-                                        {"type": "ga_code_freeze", "date": "2026-08-01"},
-                                    ]
-                                }
-                            },
-                        }
-                    ]
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.4",
+                        [
+                            {"type": "release", "version": "3.4", "date_start": "2026-10-14", "upcoming": True},
+                            {"type": "code_freeze", "version": "3.4", "date_start": "2026-08-01", "upcoming": False},
+                        ],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.4")
@@ -1133,18 +1127,12 @@ class TestUpcomingReleaseDate:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.5",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [{"type": "ga", "date": "2026-08-15", "version": "3.5"}],
-                                }
-                            },
-                        }
-                    ],
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.5",
+                        [{"type": "release", "date_start": "2026-08-15", "version": "3.5", "upcoming": True}],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.5")
@@ -1158,18 +1146,12 @@ class TestUpcomingReleaseDate:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.5",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [{"type": "ga", "date": "2026-08-15", "version": "3.5"}],
-                                }
-                            },
-                        }
-                    ],
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.5",
+                        [{"type": "release", "date_start": "2026-08-15", "version": "3.5", "upcoming": True}],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.5")
@@ -1180,7 +1162,7 @@ class TestUpcomingReleaseDate:
         assert "based on [rhai-release-data.yaml]" in result["confirmation_display"]
         assert "Product Pages" in result["confirmation_display"]
 
-    def test_upcoming_release_date_none_omits_row(self):
+    def test_release_data_fetch_failure_returns_explicit_error(self):
         with (
             patch.object(mod, "list_version_dirs", return_value=["v3.5"]),
             patch.object(mod.release_dates, "_fetch_release_data", return_value=None),
@@ -1188,7 +1170,8 @@ class TestUpcomingReleaseDate:
             result = mod.resolve("3.5")
 
         assert result["status"] == "error"
-        assert "Upcoming release date is required" in result["confirmation_display"]
+        assert "Release data lookup failed" in result["confirmation_display"]
+        assert "must contain a releases list" in result["confirmation_display"]
 
 
 # ---------------------------------------------------------------------------
@@ -1219,21 +1202,15 @@ class TestCodeFreezeDate:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.5",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [
-                                        {"type": "ga", "date": "2026-08-20", "version": "3.5"},
-                                        {"type": "ga_code_freeze", "date": "2026-07-24", "version": "3.5"},
-                                    ],
-                                }
-                            },
-                        }
-                    ],
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.5",
+                        [
+                            {"type": "release", "date_start": "2026-08-20", "version": "3.5", "upcoming": True},
+                            {"type": "code_freeze", "date_start": "2026-07-24", "version": "3.5", "upcoming": False},
+                        ],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.5")
@@ -1247,21 +1224,15 @@ class TestCodeFreezeDate:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.5",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [
-                                        {"type": "ga", "date": "2026-08-20", "version": "3.5"},
-                                        {"type": "ga_code_freeze", "date": "2026-07-24", "version": "3.5"},
-                                    ],
-                                }
-                            },
-                        }
-                    ],
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.5",
+                        [
+                            {"type": "release", "date_start": "2026-08-20", "version": "3.5", "upcoming": True},
+                            {"type": "code_freeze", "date_start": "2026-07-24", "version": "3.5", "upcoming": False},
+                        ],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.5")
@@ -1271,7 +1242,7 @@ class TestCodeFreezeDate:
         assert "based on [rhai-release-data.yaml]" in result["confirmation_display"]
         assert "Product Pages" in result["confirmation_display"]
 
-    def test_code_freeze_date_none_but_upcoming_date_missing_stops_workflow(self):
+    def test_release_data_failure_stops_workflow_before_date_rendering(self):
         with (
             patch.object(mod, "list_version_dirs", return_value=["v3.5"]),
             patch.object(mod.release_dates, "_fetch_release_data", return_value=None),
@@ -1279,7 +1250,7 @@ class TestCodeFreezeDate:
             result = mod.resolve("3.5")
 
         assert result["status"] == "error"
-        assert "Upcoming release date is required" in result["confirmation_display"]
+        assert "Release data lookup failed" in result["confirmation_display"]
 
     def test_code_freeze_after_upcoming_release_shows_already_passed(self):
         with (
@@ -1287,21 +1258,15 @@ class TestCodeFreezeDate:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.3",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [
-                                        {"type": "ga", "date": "2026-07-09", "version": "3.3.5"},
-                                        {"type": "ga_code_freeze", "date": "2026-07-31", "version": "3.3"},
-                                    ],
-                                }
-                            },
-                        }
-                    ],
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.3",
+                        [
+                            {"type": "release", "date_start": "2026-07-09", "version": "3.3", "upcoming": True},
+                            {"type": "code_freeze", "date_start": "2026-07-31", "version": "3.3", "upcoming": False},
+                        ],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.3")
@@ -1317,20 +1282,12 @@ class TestCodeFreezeDate:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.3",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [
-                                        {"type": "ga", "date": "2026-07-09", "version": "3.3.5"},
-                                    ],
-                                }
-                            },
-                        }
-                    ],
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.3",
+                        [{"type": "release", "date_start": "2026-07-09", "version": "3.3", "upcoming": True}],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.3")
@@ -1339,7 +1296,7 @@ class TestCodeFreezeDate:
         assert result["code_freeze_date"] is None
         assert result["code_freeze_already_passed"] is False
         display = result["confirmation_display"]
-        assert "Unknown — no ga_code_freeze milestone was found for 3.3 in [rhai-release-data.yaml]" in display
+        assert "Unknown — no code_freeze milestone was found for 3.3 in [rhai-release-data.yaml]" in display
         assert (
             "https://github.com/red-hat-data-services/rhods-devops-infra/blob/main/src/config/rhai-release-data.yaml"
             in display
@@ -1351,21 +1308,15 @@ class TestCodeFreezeDate:
             patch.object(
                 mod.release_dates,
                 "_fetch_release_data",
-                return_value={
-                    "supported": [
-                        {
-                            "version": "3.5",
-                            "products": {
-                                "rhoai": {
-                                    "milestones": [
-                                        {"type": "ga", "date": "2026-08-20", "version": "3.5"},
-                                        {"type": "ga_code_freeze", "date": "2026-07-24", "version": "3.5"},
-                                    ],
-                                }
-                            },
-                        }
-                    ],
-                },
+                return_value=_release_data(
+                    _release_record(
+                        "rhoai-3.5",
+                        [
+                            {"type": "release", "date_start": "2026-08-20", "version": "3.5", "upcoming": True},
+                            {"type": "code_freeze", "date_start": "2026-07-24", "version": "3.5", "upcoming": False},
+                        ],
+                    )
+                ),
             ),
         ):
             result = mod.resolve("3.5")

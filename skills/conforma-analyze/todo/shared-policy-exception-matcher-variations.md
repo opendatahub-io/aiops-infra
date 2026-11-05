@@ -2,8 +2,6 @@
 
 Status: **NOT STARTED**
 
-Related plan: [aiops-infra shared Conforma policy exception matcher and scoped mutation](/home/wznoinsk/.claude/plans/aiops-infra-shared-conforma-policy-exception-matcher.md)
-
 ## Goal
 
 Ensure the shared Conforma policy exception parser and matcher covers the real

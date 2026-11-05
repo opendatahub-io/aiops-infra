@@ -570,6 +570,34 @@ def test_main_propagates_strict_mode_to_check_and_report(monkeypatch, capsys):
     assert capsys.readouterr().out == "deterministic report\n"
 
 
+def test_main_creates_missing_temporary_root(monkeypatch, tmp_path, capsys):
+    repo_root = tmp_path / "repository"
+    repo_root.mkdir()
+    assert not (repo_root / "tmp").exists()
+
+    class Result:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_subprocess_run(command, **_kwargs):
+        report_path = Path(command[command.index("-o") + 1])
+        report_path.write_text('{"files": {}}', encoding="utf-8")
+        return Result()
+
+    monkeypatch.setattr(gate, "REPO_ROOT", repo_root)
+    monkeypatch.setattr(gate, "_relative", lambda path: path.relative_to(repo_root).as_posix())
+    monkeypatch.setattr(gate, "discover_targets", lambda: ([repo_root / "scripts/example.py"], []))
+    monkeypatch.setattr(gate, "run_coverage", lambda _data_file: 0)
+    monkeypatch.setattr(gate.subprocess, "run", fake_subprocess_run)
+    monkeypatch.setattr(gate, "check_targets", lambda *_args, **_kwargs: [{"status": "PASS"}])
+    monkeypatch.setattr(gate, "format_report", lambda *_args, **_kwargs: "coverage report\n")
+    monkeypatch.setattr(sys, "argv", ["check_script_coverage.py"])
+
+    assert gate.main() == 0
+    assert capsys.readouterr().out == "coverage report\n"
+
+
 def test_main_scope_prefix_and_discover_only(monkeypatch, capsys):
     targets = [gate.REPO_ROOT / "skills/conforma-demo/scripts/example.py"]
     monkeypatch.setattr(gate, "discover_targets", lambda: (targets, []))

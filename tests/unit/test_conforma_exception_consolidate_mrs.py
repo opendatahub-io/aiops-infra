@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 
 consolidate_mrs = importlib.import_module("consolidate_mrs")
+release_dates = importlib.import_module("release_dates")
 
 
 class TestChildRuntimeFailureMarker:
@@ -407,6 +408,25 @@ class TestConsolidate:
             result = consolidate_mrs.consolidate("https://jira/PSX-1", "rule", "prod")
         assert result["status"] == "failed"
         assert "Cannot parse version-specs from MR !2" in result["error"]
+
+    def test_fails_when_effective_until_validation_cannot_read_release_data(self):
+        mrs = [_mr(1), _mr(2)]
+        error_message = "rhai-release-data.yaml must contain a releases list"
+        with (
+            patch("consolidate_mrs._get_gitlab_token", return_value="token"),
+            patch("consolidate_mrs.find_open_mrs", return_value=mrs),
+            patch(
+                "consolidate_mrs.extract_version_specs_from_mr",
+                side_effect=[_spec("rhoai-3.3"), _spec("rhoai-3.4")],
+            ),
+            patch(
+                "preflight_check.validate_effective_until_date",
+                side_effect=release_dates.ReleaseDataError(error_message),
+            ),
+        ):
+            result = consolidate_mrs.consolidate("https://jira/PSX-1", "rule", "prod")
+
+        assert result == {"status": "failed", "error": error_message}
 
     def test_skips_when_existing_consolidated_mr_is_the_only_mr(self):
         existing = _mr(9, url="https://gitlab.example.com/project/merge_requests/9")

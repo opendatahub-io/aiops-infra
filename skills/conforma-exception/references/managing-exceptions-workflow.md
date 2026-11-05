@@ -219,7 +219,7 @@ This creates a GitLab MR that removes the expired exception block and its preced
 
 When the user asks to handle expired exceptions (or analyze all exceptions):
 
-1. **Run `conforma-analyze`**: Invoke the sibling skill to fetch and parse violation reports. Releases are auto-detected from `rhods-devops-infra/rhoai-release-data.yaml` (all supported versions including EA/in-development). An exception is still needed if the violation persists in any release, even if resolved in older versions.
+1. **Run `conforma-analyze`**: Invoke the sibling skill to fetch and parse violation reports. Release discovery reads `rhods-devops-infra/src/config/rhai-release-data.yaml` through the shared release-data reader and selects supported RHOAI records by `product` and `supported` (including in-development releases marked supported). An exception is still needed if the violation persists in any release, even if resolved in older versions.
 
 2. **Find exceptions**: Run `manage_exceptions.py --find-expired` (expired only) or `--find-all` (expired + active) to list exceptions.
 

@@ -62,12 +62,11 @@ patterns:
     notes: "Only matches when auth is confirmed working -- not a VPN/config issue"
 
   - id: release-data-yaml-shape-change
-    exception_type: ["KeyError", "TypeError", "YAMLError"]
-    message_keywords: ["rhoai-release-data"]
-    script_keywords: ["fetch_csv_reports"]
-    affected_skill: conforma-analyze
+    exception_type: ["ReleaseDataError"]
+    message_keywords: ["rhai-release-data.yaml"]
+    affected_skill: "*"
     severity: critical
-    title_hint: "rhoai-release-data.yaml structure changed"
+    title_hint: "RHOAI release data could not be fetched or validated"
 
   - id: target-file-not-found-in-policy-repo
     exception_type: ["FileNotFoundError"]

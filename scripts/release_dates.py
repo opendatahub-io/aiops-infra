@@ -8,7 +8,7 @@ the rhods-devops-infra repository (canonical upstream source).
 Public API
 ----------
 get_eos_date(release)
-    Raw support_end date string (YYYY-MM-DD) or None.
+    Raw support_ends date string (YYYY-MM-DD) or None.
 
 get_effective_until(release)
     Exception effectiveUntil timestamp (RFC3339) = EOS + 7 day buffer, or None.
@@ -35,7 +35,7 @@ import argparse
 import json
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 try:
@@ -66,98 +66,191 @@ RELEASE_DATA_LINK = f"[{_RELEASE_DATA_FILE}]({_RELEASE_DATA_URL})"
 _release_data_cache: dict | None = None
 
 
+class ReleaseDataError(ValueError):
+    """Raised when canonical release data cannot be loaded or is malformed."""
+
+
 def _release_to_base_version(release: str) -> str:
     """Extract the base version number from a release branch name.
 
     Examples: "rhoai-3.5" → "3.5", "rhoai-3.5-ea.2" → "3.5", "rhoai-2.25" → "2.25".
     """
-    return re.sub(r"^rhoai-", "", release).split("-ea.")[0]
+    version = re.sub(r"^rhoai-", "", release)
+    return re.sub(r"-ea\.?[0-9]+$", "", version)
 
 
-def _release_to_milestone_type(release: str) -> str:
-    """Determine the milestone type to look for based on the release string.
-
-    "rhoai-3.5" → "ga", "rhoai-3.5-ea.2" → "ea2", "rhoai-3.5-ea.1" → "ea1".
-    """
-    stripped = re.sub(r"^rhoai-", "", release)
-    ea_match = re.search(r"-ea\.?(\d+)$", stripped)
+def _release_to_record_id(release: str) -> str:
+    """Normalize a release branch to its release_id spelling in the source file."""
+    version = re.sub(r"^rhoai-", "", release)
+    ea_match = re.fullmatch(r"(.+)-ea\.?([0-9]+)", version)
     if ea_match:
-        return f"ea{ea_match.group(1)}"
-    return "ga"
+        version = f"{ea_match.group(1)}-ea{ea_match.group(2)}"
+    return f"rhoai-{version}"
 
 
 def _fetch_release_data() -> dict | None:
-    """Fetch and cache rhai-release-data.yaml from GitHub."""
+    """Fetch, validate, and cache rhai-release-data.yaml from GitHub."""
     global _release_data_cache
     if _release_data_cache is not None:
         return _release_data_cache
 
     if _yaml is None:
-        print("WARNING: PyYAML not available, cannot fetch release data", file=sys.stderr)
-        return None
+        raise ReleaseDataError("PyYAML is not available; cannot read rhai-release-data.yaml")
 
     try:
         import github_ops
-    except ImportError:
-        print("WARNING: github_ops not available, cannot fetch release data", file=sys.stderr)
-        return None
-
-    result = github_ops.get_file(_RELEASE_DATA_REPO, _RELEASE_DATA_PATH, ref=_RELEASE_DATA_BRANCH)
-    if "error" in result:
-        print(f"WARNING: Failed to fetch rhai-release-data.yaml: {result['error']}", file=sys.stderr)
-        return None
+    except ImportError as error:
+        raise ReleaseDataError("github_ops is not available; cannot fetch rhai-release-data.yaml") from error
 
     try:
-        data = _yaml.safe_load(result["content"])
-    except Exception:
-        print("WARNING: Failed to parse rhai-release-data.yaml", file=sys.stderr)
-        return None
+        result = github_ops.get_file(_RELEASE_DATA_REPO, _RELEASE_DATA_PATH, ref=_RELEASE_DATA_BRANCH)
+    except Exception as error:
+        raise ReleaseDataError(f"Failed to fetch {_RELEASE_DATA_FILE}: {error}") from error
+    if not isinstance(result, dict):
+        raise ReleaseDataError(f"Failed to fetch {_RELEASE_DATA_FILE}: GitHub returned an invalid response")
+    if "error" in result:
+        raise ReleaseDataError(f"Failed to fetch {_RELEASE_DATA_FILE}: {result['error']}")
+    content = result.get("content")
+    if not isinstance(content, str):
+        raise ReleaseDataError(f"Failed to fetch {_RELEASE_DATA_FILE}: response has no file content")
 
-    if not isinstance(data, dict):
-        return None
+    try:
+        data = _yaml.safe_load(content)
+    except Exception as error:
+        raise ReleaseDataError(f"Failed to parse {_RELEASE_DATA_FILE}: {error}") from error
+
+    _release_records(data)
 
     _release_data_cache = data
     return data
 
 
-def get_upcoming_release_date(release: str) -> Optional[str]:
-    """Return the upcoming release date (YYYY-MM-DD) for a release.
-
-    Fetches rhai-release-data.yaml from rhods-devops-infra and finds the
-    milestone date matching the release type: GA date for GA queries
-    (e.g. "rhoai-3.5"), EA2 date for EA2 queries (e.g. "rhoai-3.5-ea.2").
-
-    Falls back to ``upcoming_release.date`` if no matching milestone exists.
-    Returns None when the data cannot be fetched or no date is found.
-    """
-    data = _fetch_release_data()
-    if data is None:
+def _date_string(value: object, field: str, release_id: str) -> str | None:
+    """Validate an optional ISO date and normalize YAML date objects."""
+    if value is None:
         return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if not isinstance(value, str):
+        raise ReleaseDataError(f"{field} for {release_id} must be an ISO date")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as error:
+        raise ReleaseDataError(f"{field} for {release_id} must be an ISO date") from error
+    if parsed.isoformat() != value:
+        raise ReleaseDataError(f"{field} for {release_id} must use YYYY-MM-DD")
+    return value
 
-    base_version = _release_to_base_version(release)
-    target_type = _release_to_milestone_type(release)
 
-    for entry in data.get("supported", []):
-        if not isinstance(entry, dict):
-            continue
-        if str(entry.get("version", "")) != base_version:
-            continue
-        try:
-            rhoai = entry["products"]["rhoai"]
-        except (KeyError, TypeError):
-            return None
+def _release_records(data: object) -> list[dict]:
+    """Validate release selectors and return the canonical release records."""
+    if not isinstance(data, dict) or not isinstance(data.get("releases"), list):
+        raise ReleaseDataError(f"{_RELEASE_DATA_FILE} must contain a releases list")
+    records = data["releases"]
+    seen_ids: set[str] = set()
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise ReleaseDataError(f"release at index {index} must be a mapping")
+        release_id = record.get("release_id")
+        product = record.get("product")
+        supported = record.get("supported")
+        if not isinstance(release_id, str) or not release_id.strip():
+            raise ReleaseDataError(f"release at index {index} must have a non-empty release_id")
+        if not isinstance(product, str) or not product.strip():
+            raise ReleaseDataError(f"{release_id} must have a non-empty product")
+        if not isinstance(supported, bool):
+            raise ReleaseDataError(f"{release_id} must have a boolean supported field")
+        if release_id in seen_ids:
+            raise ReleaseDataError(f"duplicate release_id: {release_id}")
+        seen_ids.add(release_id)
+    return records
 
-        for milestone in rhoai.get("milestones", []):
-            if not isinstance(milestone, dict):
-                continue
-            if milestone.get("type") == target_type:
-                date_val = milestone.get("date")
-                if date_val:
-                    return str(date_val)
 
-        return None
+def _validate_release_details(record: dict) -> None:
+    """Validate optional dates and milestones on a matched release record."""
+    release_id = record["release_id"]
+    for field in ("support_starts", "support_ends"):
+        _date_string(record.get(field), field, release_id)
+    milestones = record.get("milestones")
+    if milestones is None:
+        return
+    if not isinstance(milestones, list):
+        raise ReleaseDataError(f"milestones for {release_id} must be a list")
+    for index, milestone in enumerate(milestones):
+        if not isinstance(milestone, dict):
+            raise ReleaseDataError(f"milestone {index} for {release_id} must be a mapping")
+        milestone_type = milestone.get("type")
+        if not isinstance(milestone_type, str) or not milestone_type.strip():
+            raise ReleaseDataError(f"milestone {index} for {release_id} must have a non-empty type")
+        if "version" in milestone and (not isinstance(milestone["version"], str) or not milestone["version"].strip()):
+            raise ReleaseDataError(f"milestone {index} for {release_id} has an invalid version")
+        if "upcoming" in milestone and not isinstance(milestone["upcoming"], bool):
+            raise ReleaseDataError(f"milestone {index} for {release_id} has a non-boolean upcoming value")
+        _date_string(milestone.get("date_start"), f"milestone {index} date_start", release_id)
 
+
+def list_supported_releases(product: str = "rhoai") -> list[str]:
+    """Return supported release identifiers for a product in source order."""
+    records = _release_records(_fetch_release_data())
+    return [record["release_id"] for record in records if record["product"] == product and record["supported"]]
+
+
+def _release_record(data: object, release: str) -> dict | None:
+    """Find a RHOAI record by its exact release identifier and validate its details."""
+    records = _release_records(data)
+    release_id = _release_to_record_id(release)
+    matching = next(
+        (record for record in records if record["release_id"] == release_id and record["product"] == "rhoai"),
+        None,
+    )
+    if matching is None:
+        base_release_id = f"rhoai-{_release_to_base_version(release)}"
+        matching = next(
+            (record for record in records if record["release_id"] == base_release_id and record["product"] == "rhoai"),
+            None,
+        )
+    if matching is not None:
+        _validate_release_details(matching)
+        return matching
     return None
+
+
+def _matching_milestones(record: dict, release: str, milestone_type: str) -> list[dict]:
+    """Select milestones by type and exact version when versions are present."""
+    milestones = record.get("milestones") or []
+    ea_match = re.search(r"-ea\.?([0-9]+)$", release)
+    if ea_match:
+        ea_milestone_type = f"ea{ea_match.group(1)}_{milestone_type}"
+        if any(item["type"] == ea_milestone_type for item in milestones):
+            milestone_type = ea_milestone_type
+    candidates = [item for item in milestones if item["type"] == milestone_type]
+    versioned = [item for item in candidates if item.get("version") is not None]
+    if versioned:
+        version = _release_to_base_version(release)
+        return [item for item in versioned if item["version"] == version]
+    return candidates
+
+
+def _first_milestone_date(milestones: list[dict], require_upcoming: bool = False) -> str | None:
+    """Return the earliest start date from matching milestones."""
+    dates = []
+    for milestone in milestones:
+        if require_upcoming and milestone.get("upcoming") is not True:
+            continue
+        value = _date_string(milestone.get("date_start"), "date_start", "selected release")
+        if value:
+            dates.append(value)
+    return min(dates) if dates else None
+
+
+def get_upcoming_release_date(release: str) -> Optional[str]:
+    """Return the upcoming release date (YYYY-MM-DD) for a release."""
+    record = _release_record(_fetch_release_data(), release)
+    if record is None:
+        return None
+    return _first_milestone_date(_matching_milestones(record, release, "release"), require_upcoming=True)
 
 
 # ---------------------------------------------------------------------------
@@ -168,26 +261,19 @@ def get_upcoming_release_date(release: str) -> Optional[str]:
 def _get_eos_from_remote(release: str) -> Optional[str]:
     """Try to extract end-of-support date from rhai-release-data.yaml.
 
-    Looks for ``support.end_of_support`` on the matching version entry.
+    Looks for ``support_ends`` on the matching release record.
     Returns YYYY-MM-DD or None if the field does not exist.
     """
-    data = _fetch_release_data()
-    if data is None:
+    record = _release_record(_fetch_release_data(), release)
+    if record is None:
         return None
-
-    base_version = _release_to_base_version(release)
-
-    for entry in data.get("supported", []):
-        if not isinstance(entry, dict):
-            continue
-        if str(entry.get("version", "")) != base_version:
-            continue
-        support = entry.get("support", {})
-        if isinstance(support, dict) and "end_of_support" in support:
-            return str(support["end_of_support"])
+    support_ends = _date_string(record.get("support_ends"), "support_ends", record["release_id"])
+    if support_ends is not None or _release_to_record_id(release) == f"rhoai-{_release_to_base_version(release)}":
+        return support_ends
+    base_record = _release_record(_fetch_release_data(), _release_to_base_version(release))
+    if base_record is None:
         return None
-
-    return None
+    return _date_string(base_record.get("support_ends"), "support_ends", base_record["release_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -227,14 +313,11 @@ def get_eos_date_with_source(release: str) -> tuple[Optional[str], str]:
 def get_code_freeze_date(release: str) -> Optional[str]:
     """Return the code freeze date (YYYY-MM-DD) for a release.
 
-    Looks for ``{type}_code_freeze`` milestone in rhai-release-data.yaml
-    (e.g. ``ga_code_freeze`` for GA, ``ea1_code_freeze`` for EA1).
-    Falls back to generic ``code_freeze`` milestone for GA queries only
-    (used by older releases like 3.3-3.4).
+    Selects the matching ``code_freeze`` milestone and returns ``date_start``.
+    Past code-freeze milestones remain useful to consumers.
 
-    Returns None when the data cannot be fetched, the version is not found,
-    or the milestone is absent (e.g. code freeze date already past and
-    removed from the YAML).
+    Raises ReleaseDataError when canonical data cannot be fetched or validated.
+    Returns None when the release or milestone is absent from valid data.
     """
     date, _, _ = get_code_freeze_date_with_details(release)
     return date
@@ -243,43 +326,14 @@ def get_code_freeze_date(release: str) -> Optional[str]:
 def get_code_freeze_date_with_details(release: str) -> tuple[Optional[str], str, str]:
     """Return code-freeze date, source link, and a deterministic lookup reason."""
     data = _fetch_release_data()
-    if data is None:
-        return None, "", f"could not fetch or parse {_RELEASE_DATA_FILE}"
-
+    record = _release_record(data, release)
     base_version = _release_to_base_version(release)
-    target_type = _release_to_milestone_type(release)
-    code_freeze_type = f"{target_type}_code_freeze"
-
-    for entry in data.get("supported", []):
-        if not isinstance(entry, dict):
-            continue
-        if str(entry.get("version", "")) != base_version:
-            continue
-        try:
-            rhoai = entry["products"]["rhoai"]
-        except (KeyError, TypeError):
-            return None, "", f"RHOAI release data has no product metadata for {base_version}"
-
-        for milestone in rhoai.get("milestones", []):
-            if not isinstance(milestone, dict):
-                continue
-            if milestone.get("type") == code_freeze_type:
-                date_val = milestone.get("date")
-                if date_val:
-                    return str(date_val), RELEASE_DATA_LINK, ""
-
-        if target_type == "ga":
-            for milestone in rhoai.get("milestones", []):
-                if not isinstance(milestone, dict):
-                    continue
-                if milestone.get("type") == "code_freeze":
-                    date_val = milestone.get("date")
-                    if date_val:
-                        return str(date_val), RELEASE_DATA_LINK, ""
-
-        return None, "", f"no {code_freeze_type} milestone was found for {base_version}"
-
-    return None, "", f"release {base_version} was not found in {_RELEASE_DATA_FILE}"
+    if record is None:
+        return None, "", f"release {base_version} was not found in {_RELEASE_DATA_FILE}"
+    found_date = _first_milestone_date(_matching_milestones(record, release, "code_freeze"))
+    if found_date:
+        return found_date, RELEASE_DATA_LINK, ""
+    return None, "", f"no code_freeze milestone was found for {base_version}"
 
 
 def get_code_freeze_date_with_source(release: str) -> tuple[Optional[str], str]:
@@ -302,25 +356,15 @@ def get_upcoming_release_date_with_source(release: str) -> tuple[Optional[str], 
 def get_upcoming_release_date_with_details(release: str) -> tuple[Optional[str], str, str]:
     """Return upcoming release date, source link, and a deterministic reason."""
     data = _fetch_release_data()
-    if data is None:
-        return None, "", f"could not fetch or parse {_RELEASE_DATA_FILE}"
-
+    record = _release_record(data, release)
     base_version = _release_to_base_version(release)
-    target_type = _release_to_milestone_type(release)
-    for entry in data.get("supported", []):
-        if not isinstance(entry, dict) or str(entry.get("version", "")) != base_version:
-            continue
-        try:
-            rhoai = entry["products"]["rhoai"]
-        except (KeyError, TypeError):
-            return None, "", f"RHOAI release data has no product metadata for {base_version}"
-        for milestone in rhoai.get("milestones", []):
-            if not isinstance(milestone, dict):
-                continue
-            if milestone.get("type") == target_type and milestone.get("date"):
-                return str(milestone["date"]), RELEASE_DATA_LINK, ""
-        return None, "", f"no {target_type} milestone was found for {base_version}"
-    return None, "", f"release {base_version} was not found in {_RELEASE_DATA_FILE}"
+    if record is None:
+        return None, "", f"release {base_version} was not found in {_RELEASE_DATA_FILE}"
+    candidates = _matching_milestones(record, release, "release")
+    found_date = _first_milestone_date(candidates, require_upcoming=True)
+    if found_date:
+        return found_date, RELEASE_DATA_LINK, ""
+    return None, "", f"no upcoming release milestone was found for {base_version}"
 
 
 def get_effective_until(release: str) -> Optional[str]:
@@ -405,29 +449,29 @@ def validate_effective_until_date(version: str, provided_date: str) -> dict:
 
 
 def list_all() -> list[dict]:
-    """Return all known releases with their EOS and effectiveUntil dates."""
-    data = _fetch_release_data()
-    if data is None:
-        return []
+    """Return supported RHOAI releases with current support and milestone dates."""
+    releases = [
+        record["release_id"]
+        for record in _release_records(_fetch_release_data())
+        if record["product"] == "rhoai" and record["supported"]
+    ]
     rows = []
-    for entry in data.get("supported", []):
-        if not isinstance(entry, dict):
+    for release in releases:
+        record = _release_record(_fetch_release_data(), release)
+        if record is None:
             continue
-        version = str(entry.get("version", ""))
-        if not version:
-            continue
-        release = f"rhoai-{version}"
-        eos = _get_eos_from_remote(release)
         rows.append(
             {
-                "release": release,
-                "end_of_support": eos,
+                "release_id": release,
+                "support_starts": _date_string(record.get("support_starts"), "support_starts", release),
+                "support_ends": _date_string(record.get("support_ends"), "support_ends", release),
                 "effective_until": get_effective_until(release),
+                "code_freeze_date": get_code_freeze_date(release),
                 "upcoming_release_date": get_upcoming_release_date(release),
                 "source": "rhai-release-data",
             }
         )
-    return sorted(rows, key=lambda r: r["release"])
+    return sorted(rows, key=lambda r: r["release_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -442,40 +486,44 @@ def main() -> int:
     group.add_argument("--list", action="store_true", help="List all known releases")
     args = parser.parse_args()
 
-    if args.list:
-        json.dump(list_all(), sys.stdout, indent=2)
-        print()
-        return 0
+    try:
+        if args.list:
+            json.dump(list_all(), sys.stdout, indent=2)
+            print()
+            return 0
 
-    eos = get_eos_date(args.release)
-    if eos is None:
+        eos = get_eos_date(args.release)
+        if eos is None:
+            print(
+                json.dumps(
+                    {
+                        "release": args.release,
+                        "end_of_support": None,
+                        "effective_until": None,
+                        "source": "unknown",
+                        "note": f"No EOS date configured for {args.release}.",
+                    },
+                    indent=2,
+                )
+            )
+            return 1
+
         print(
             json.dumps(
                 {
                     "release": args.release,
-                    "end_of_support": None,
-                    "effective_until": None,
-                    "source": "unknown",
-                    "note": f"No EOS date configured for {args.release}.",
+                    "end_of_support": eos,
+                    "effective_until": get_effective_until(args.release),
+                    "upcoming_release_date": get_upcoming_release_date(args.release),
+                    "source": "rhai-release-data",
                 },
                 indent=2,
             )
         )
+        return 0
+    except ReleaseDataError as error:
+        print(f"Error: {error}", file=sys.stderr)
         return 1
-
-    print(
-        json.dumps(
-            {
-                "release": args.release,
-                "end_of_support": eos,
-                "effective_until": get_effective_until(args.release),
-                "upcoming_release_date": get_upcoming_release_date(args.release),
-                "source": "rhai-release-data",
-            },
-            indent=2,
-        )
-    )
-    return 0
 
 
 if __name__ == "__main__":

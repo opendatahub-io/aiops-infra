@@ -34,6 +34,8 @@ import sys
 from pathlib import Path
 
 import conforma_policy_ops
+import jira_ops
+import release_dates as _release_dates
 
 _SKILL_DIR = Path(__file__).resolve().parent.parent
 WORK_DIR = _SKILL_DIR / ".work"
@@ -51,11 +53,6 @@ HARD_RULES = {
     "old_style_exception_handling": "leave_intact_append_new_with_componentNames",
     "matching_componentNames_exception_handling": "extend_effectiveUntil_in_place",
 }
-
-import release_dates as _release_dates
-
-
-import jira_ops
 
 
 def _extract_ticket_key(url: str) -> str | None:
@@ -671,7 +668,12 @@ def run_preflight(
 
     # 5. Resolve effectiveUntil dates
     if versions:
-        dates = resolve_effective_until_dates(versions)
+        try:
+            dates = resolve_effective_until_dates(versions)
+        except _release_dates.ReleaseDataError as exc:
+            output["status"] = "error"
+            output["error"] = str(exc)
+            return output
         output["effective_until"] = dates
         missing_dates = [v for v, d in dates.items() if d["effectiveUntil"] is None]
         if missing_dates:
@@ -826,7 +828,7 @@ def main() -> int:
         environment=args.environment,
     )
     print(json.dumps(result, indent=2))
-    return 0
+    return 1 if result.get("status") == "error" or result.get("error") else 0
 
 
 if __name__ == "__main__":

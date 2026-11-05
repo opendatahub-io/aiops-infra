@@ -335,8 +335,7 @@ def _format_resolved(
         if code_freeze_reason and "rhai-release-data.yaml" not in code_freeze_reason:
             reason = f"{code_freeze_reason} in [rhai-release-data.yaml]({release_dates.RELEASE_DATA_LINK})"
         lines.append(
-            f"| **Code freeze ({version_label})** | Unknown — {reason}; "
-            f"source: {release_dates.RELEASE_DATA_LINK} |"
+            f"| **Code freeze ({version_label})** | Unknown — {reason}; source: {release_dates.RELEASE_DATA_LINK} |"
         )
     if upcoming_release_date:
         upcoming_source_text = f" based on {upcoming_release_source}," if upcoming_release_source else ""
@@ -573,13 +572,17 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
             relevant_policy = [f for f in relevant_policy if f"-{environment}." in f]
         release_branch = version_to_release(v)
         konflux_app = version_to_konflux_app(v)
-        eos_date, eos_source = release_dates.get_eos_date_with_source(release_branch)
-        upcoming_release_date, upcoming_release_source, upcoming_release_reason = (
-            release_dates.get_upcoming_release_date_with_details(release_branch)
-        )
-        code_freeze_date, code_freeze_source, code_freeze_reason = release_dates.get_code_freeze_date_with_details(
-            release_branch
-        )
+        try:
+            eos_date, eos_source = release_dates.get_eos_date_with_source(release_branch)
+            upcoming_release_date, upcoming_release_source, upcoming_release_reason = (
+                release_dates.get_upcoming_release_date_with_details(release_branch)
+            )
+            code_freeze_date, code_freeze_source, code_freeze_reason = release_dates.get_code_freeze_date_with_details(
+                release_branch
+            )
+        except release_dates.ReleaseDataError as exc:
+            display = _format_error([f"Release data lookup failed: {exc}"])
+            return {"status": "error", "confirmation_display": display}
         try:
             target_version = conforma_jira_ops.resolve_target_version(release_branch)
         except Exception as exc:

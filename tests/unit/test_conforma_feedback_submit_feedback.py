@@ -70,7 +70,7 @@ class TestLoadingAndClassification:
             ("TypeError", "Failed to parse response", "github_ops.py", True),
             ("JSONDecodeError", "Invalid JSON output", "cli_runner.py", True),
             ("RuntimeError", "git fetch failed: remote unreachable", "manage_exceptions.py", True),
-            ("YAMLError", "rhoai-release-data shape changed", "fetch_csv_reports.py", True),
+            ("ReleaseDataError", "rhai-release-data.yaml failed schema validation", "fetch_csv_reports.py", True),
             ("FileNotFoundError", "Target file not found", "create_gitlab_mr.py", True),
             ("ValueError", "query.py disappeared", "component_catalog_ops.py", False),
             ("FileNotFoundError", "unrelated", "component_catalog_ops.py", False),
@@ -284,10 +284,16 @@ class TestFromError:
     def test_remote_error_is_returned(self):
         error = {"error": "not a repository"}
         with patch.object(submit_feedback, "detect", return_value=error):
-            assert submit_feedback.from_error(
-                skill_name="skill", workflow_step="step", script_path="script.py",
-                error_type="RuntimeError", error_message="boom"
-            ) == error
+            assert (
+                submit_feedback.from_error(
+                    skill_name="skill",
+                    workflow_step="step",
+                    script_path="script.py",
+                    error_type="RuntimeError",
+                    error_message="boom",
+                )
+                == error
+            )
 
     def test_full_error_context_and_root_cause(self):
         with patch.object(submit_feedback, "detect", return_value=_GITLAB_REMOTE):
@@ -313,8 +319,11 @@ class TestFromError:
     def test_error_defaults_and_no_root_cause(self):
         with patch.object(submit_feedback, "detect", return_value=_GITHUB_REMOTE):
             result = submit_feedback.from_error(
-                skill_name="skill", workflow_step="step", script_path="script.py",
-                error_type="KeyError", error_message="missing"
+                skill_name="skill",
+                workflow_step="step",
+                script_path="script.py",
+                error_type="KeyError",
+                error_message="missing",
             )
         assert result["title"] == "[infra] skill: KeyError"
         assert "Root Cause Analysis" not in result["body"]
@@ -451,14 +460,47 @@ class TestParseArgs:
             ["detect", "--remote", "upstream", "--cwd", "/tmp/repo"],
             ["check-issues", "--repo-path", "g/r", "--platform", "gitlab", "--host", "gitlab.example"],
             ["classify-error", "--exception-type", "KeyError", "--error-message", "bad", "--script-path", "x.py"],
-            ["from-error", "--skill-name", "s", "--workflow-step", "w", "--script-path", "x.py", "--error-type", "E", "--error-message", "m", "--root-cause", "r", "--title-hint", "h"],
-            ["search-existing", "--repo-path", "g/r", "--platform", "github", "--label", "bug", "--title-keywords", "oops", "--host", "h"],
+            [
+                "from-error",
+                "--skill-name",
+                "s",
+                "--workflow-step",
+                "w",
+                "--script-path",
+                "x.py",
+                "--error-type",
+                "E",
+                "--error-message",
+                "m",
+                "--root-cause",
+                "r",
+                "--title-hint",
+                "h",
+            ],
+            [
+                "search-existing",
+                "--repo-path",
+                "g/r",
+                "--platform",
+                "github",
+                "--label",
+                "bug",
+                "--title-keywords",
+                "oops",
+                "--host",
+                "h",
+            ],
             ["submit", "--repo-path", "g/r", "--platform", "gitlab", "--title", "t", "--body", "b", "--host", "h"],
         ],
     )
     def test_remaining_commands_parse(self, argv):
         assert submit_feedback.parse_args(argv).command in {
-            "detect", "check-issues", "classify-error", "from-error", "search-existing", "submit"
+            "detect",
+            "check-issues",
+            "classify-error",
+            "from-error",
+            "search-existing",
+            "submit",
         }
 
 
@@ -476,8 +518,49 @@ class TestMain:
         ],
     )
     def test_dispatches_and_prints_json(self, command, result, capsys):
-        with patch.object(submit_feedback, "parse_args") as parse, patch.object(submit_feedback, "detect", return_value=result), patch.object(submit_feedback, "check_issues", return_value=result), patch.object(submit_feedback, "gather_context", return_value=result), patch.object(submit_feedback, "classify_error", return_value=result), patch.object(submit_feedback, "from_error", return_value=result), patch.object(submit_feedback, "search_existing", return_value=result), patch.object(submit_feedback, "submit", return_value=result):
-            parse.return_value = type("Args", (), {"command": command, "cwd": None, "remote": "origin", "repo_path": "repo", "platform": "github", "host": None, "skill_name": "skill", "issue_type": "bug", "summary": "summary", "expected": "expected", "actual": "actual", "error_output": "N/A", "severity": "major", "additional_context": "N/A", "exception_type": "RuntimeError", "error_type": "RuntimeError", "error_message": "error", "script_path": "script.py", "workflow_step": "step", "traceback": "N/A", "reproduction_command": "N/A", "root_cause": None, "title_hint": None, "title_keywords": None, "labels": None, "title": "title", "body": "body"})()
+        with (
+            patch.object(submit_feedback, "parse_args") as parse,
+            patch.object(submit_feedback, "detect", return_value=result),
+            patch.object(submit_feedback, "check_issues", return_value=result),
+            patch.object(submit_feedback, "gather_context", return_value=result),
+            patch.object(submit_feedback, "classify_error", return_value=result),
+            patch.object(submit_feedback, "from_error", return_value=result),
+            patch.object(submit_feedback, "search_existing", return_value=result),
+            patch.object(submit_feedback, "submit", return_value=result),
+        ):
+            parse.return_value = type(
+                "Args",
+                (),
+                {
+                    "command": command,
+                    "cwd": None,
+                    "remote": "origin",
+                    "repo_path": "repo",
+                    "platform": "github",
+                    "host": None,
+                    "skill_name": "skill",
+                    "issue_type": "bug",
+                    "summary": "summary",
+                    "expected": "expected",
+                    "actual": "actual",
+                    "error_output": "N/A",
+                    "severity": "major",
+                    "additional_context": "N/A",
+                    "exception_type": "RuntimeError",
+                    "error_type": "RuntimeError",
+                    "error_message": "error",
+                    "script_path": "script.py",
+                    "workflow_step": "step",
+                    "traceback": "N/A",
+                    "reproduction_command": "N/A",
+                    "root_cause": None,
+                    "title_hint": None,
+                    "title_keywords": None,
+                    "labels": None,
+                    "title": "title",
+                    "body": "body",
+                },
+            )()
             submit_feedback.main([command])
         assert capsys.readouterr().out.strip() == __import__("json").dumps(result, indent=2)
 
@@ -488,8 +571,9 @@ class TestMain:
         assert "Unknown command" in capsys.readouterr().out
 
     def test_script_entrypoint_executes_main(self, capsys):
-        with patch.object(submit_feedback.git_ops, "detect_remote", return_value=_GITHUB_REMOTE), patch.object(
-            sys, "argv", ["submit_feedback.py", "detect"]
+        with (
+            patch.object(submit_feedback.git_ops, "detect_remote", return_value=_GITHUB_REMOTE),
+            patch.object(sys, "argv", ["submit_feedback.py", "detect"]),
         ):
             runpy.run_path(str(Path(submit_feedback.__file__).resolve()), run_name="__main__")
         assert "github" in capsys.readouterr().out

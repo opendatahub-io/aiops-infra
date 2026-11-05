@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _setup_env  # noqa: F401, E402
 
 import conforma_context_ops  # noqa: E402
+import release_dates  # noqa: E402
 import requests  # noqa: E402
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -462,53 +463,9 @@ def fetch_nightly_comparison(
     }
 
 
-RELEASE_DATA_REPO = "red-hat-data-services/rhods-devops-infra"
-RELEASE_DATA_PATH = "src/config/rhoai-release-data.yaml"
-
-
 def fetch_supported_releases() -> list[str]:
-    """Fetch the list of supported release branches from rhods-devops-infra.
-
-    Downloads rhoai-release-data.yaml via raw.githubusercontent.com and
-    returns the `branch` field from each entry in the `supported` list.
-    """
-    import yaml
-
-    token = _get_github_token()
-    if not token:
-        return []
-
-    url = f"{RAW_DOWNLOAD_BASE}/{RELEASE_DATA_REPO}/main/{RELEASE_DATA_PATH}"
-    try:
-        resp = requests.get(
-            url,
-            headers={"Authorization": f"token {token}"},
-            timeout=30,
-        )
-        if resp.status_code != 200:
-            return []
-        content = resp.text
-    except requests.RequestException:
-        return []
-
-    try:
-        data = yaml.safe_load(content)
-    except Exception:
-        return []
-
-    releases = []
-    for entry in data.get("supported", []):
-        if isinstance(entry, dict):
-            for value in entry.values():
-                if isinstance(value, dict) and "branch" in value:
-                    releases.append(value["branch"])
-                    break
-            else:
-                branch = entry.get("branch")
-                if branch:
-                    releases.append(branch)
-
-    return releases
+    """Return supported RHOAI releases selected by the shared release reader."""
+    return release_dates.list_supported_releases(product="rhoai")
 
 
 def _create_timestamped_output_dir() -> Path:
@@ -661,15 +618,17 @@ def main() -> int:
         releases = [r.strip() for r in args.releases.split(",") if r.strip()]
     elif args.fetch_all:
         print(
-            f"Fetching supported releases from {RELEASE_DATA_REPO}...",
+            "Fetching supported RHOAI releases from rhai-release-data.yaml...",
             file=sys.stderr,
         )
-        releases = fetch_supported_releases()
+        try:
+            releases = fetch_supported_releases()
+        except release_dates.ReleaseDataError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
         if not releases:
             print(
-                "Error: could not fetch supported releases from "
-                f"{RELEASE_DATA_REPO}/{RELEASE_DATA_PATH}.\n"
-                "Provide releases manually with --releases rhoai-2.25,rhoai-3.3,...",
+                "Error: no supported RHOAI releases were found in src/config/rhai-release-data.yaml.",
                 file=sys.stderr,
             )
             return 1

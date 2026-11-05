@@ -12,6 +12,7 @@ import pytest
 
 import conforma_context_ops
 import fetch_csv_reports
+import release_dates
 
 
 class TestGetGithubToken:
@@ -351,62 +352,17 @@ class TestCsvUrls:
 
 
 class TestFetchSupportedReleases:
-    def setup_method(self):
-        fetch_csv_reports._github_token_cache = None
-
-    def test_no_token(self):
-        fetch_csv_reports._github_token_cache = ""
-        releases = fetch_csv_reports.fetch_supported_releases()
-        assert releases == []
-
-    def test_parses_yaml_response(self):
-        fetch_csv_reports._github_token_cache = "token123"
-        yaml_content = (
-            "supported:\n  - rhoai-3.4:\n      branch: rhoai-3.4\n  - rhoai-3.5:\n      branch: rhoai-3.5-ea.1\n"
-        )
-        resp = MagicMock(status_code=200)
-        resp.text = yaml_content
-        with patch("fetch_csv_reports.requests.get", return_value=resp):
-            releases = fetch_csv_reports.fetch_supported_releases()
-        assert "rhoai-3.4" in releases
-        assert "rhoai-3.5-ea.1" in releases
-
-    def test_http_failure(self):
-        fetch_csv_reports._github_token_cache = "token123"
-        resp = MagicMock(status_code=404)
-        with patch("fetch_csv_reports.requests.get", return_value=resp):
-            releases = fetch_csv_reports.fetch_supported_releases()
-        assert releases == []
-
-    def test_request_failure(self):
-        fetch_csv_reports._github_token_cache = "token123"
-        with patch(
-            "fetch_csv_reports.requests.get", side_effect=fetch_csv_reports.requests.RequestException("offline")
-        ):
-            assert fetch_csv_reports.fetch_supported_releases() == []
-
-    def test_parses_direct_branch_and_ignores_other_entries(self):
-        fetch_csv_reports._github_token_cache = "token123"
-        response = MagicMock(status_code=200, text="supported:\n  - branch: rhoai-3.6\n  - ignored\n")
-        with patch("fetch_csv_reports.requests.get", return_value=response):
+    def test_delegates_to_shared_supported_release_selector(self):
+        with patch.object(release_dates, "list_supported_releases", return_value=["rhoai-3.6"]) as selector:
             assert fetch_csv_reports.fetch_supported_releases() == ["rhoai-3.6"]
+        selector.assert_called_once_with(product="rhoai")
 
-    def test_ignores_empty_direct_branch(self):
-        fetch_csv_reports._github_token_cache = "token123"
-        response = MagicMock(status_code=200, text="supported:\n  - branch: \n")
-        with patch("fetch_csv_reports.requests.get", return_value=response):
-            assert fetch_csv_reports.fetch_supported_releases() == []
-
-    def test_invalid_yaml(self):
-        fetch_csv_reports._github_token_cache = "token123"
-        resp = MagicMock(status_code=200)
-        resp.text = "not: valid: yaml: [[["
-        with patch("fetch_csv_reports.requests.get", return_value=resp):
-            releases = fetch_csv_reports.fetch_supported_releases()
-        assert releases == []
-
-    def teardown_method(self):
-        fetch_csv_reports._github_token_cache = None
+    def test_propagates_release_data_error(self):
+        with patch.object(
+            release_dates, "list_supported_releases", side_effect=release_dates.ReleaseDataError("bad data")
+        ):
+            with pytest.raises(release_dates.ReleaseDataError, match="bad data"):
+                fetch_csv_reports.fetch_supported_releases()
 
 
 class TestOutputDirectory:
@@ -955,7 +911,22 @@ class TestMainRemainingPaths:
         )
         monkeypatch.setattr(fetch_csv_reports, "fetch_supported_releases", lambda: [])
         assert fetch_csv_reports.main() == 1
-        assert "could not fetch supported releases" in capsys.readouterr().err
+        assert "no supported RHOAI releases were found" in capsys.readouterr().err
+
+    def test_all_flag_reports_release_data_error_at_command_boundary(self, tmp_path, monkeypatch, capsys):
+        error_message = "rhai-release-data.yaml must contain a releases list"
+        monkeypatch.setattr(
+            "sys.argv",
+            ["fetch_csv_reports.py", "--all", "--environment", "prod", "--output-dir", str(tmp_path)],
+        )
+
+        def raise_release_data_error():
+            raise release_dates.ReleaseDataError(error_message)
+
+        monkeypatch.setattr(fetch_csv_reports, "fetch_supported_releases", raise_release_data_error)
+
+        assert fetch_csv_reports.main() == 1
+        assert error_message in capsys.readouterr().err
 
     def test_empty_releases_list_is_rejected(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(

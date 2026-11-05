@@ -2,8 +2,6 @@
 
 Status: **NOT STARTED**
 
-Plan: [aiops-infra shared Conforma policy exception matcher and scoped mutation](/home/wznoinsk/.claude/plans/aiops-infra-shared-conforma-policy-exception-matcher.md)
-
 ## Goal
 
 Extend and remove component-scoped policy exceptions safely using YAML
