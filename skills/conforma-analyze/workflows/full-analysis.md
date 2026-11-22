@@ -268,7 +268,7 @@ python3 scripts/bootstrap_conforma_runtime.py
 
    The script reads violations YAML, CSV path, release, environment, clone directory, metadata file, and output path from `context.yaml` automatically. The script manages the `~/.conforma/konflux-release-data` clone (fresh fetch + reset). It enforces the repo clone policy: it will `git fetch` any existing clone and abort if the remote is unreachable (e.g. VPN down). Never silently use stale data.
 
-    The coverage check always invokes published-policy `ec validate image` using the policy tenant and policy-file references resolved during context confirmation. It can take several minutes and MUST use the long-task runner (see the "Long-running steps" rule below) — do NOT run it as a plain foreground command, and do NOT improvise a `nohup`/`sleep`/`ps` polling loop. The old `--run-ec-validation` flag is retained only as a deprecated compatibility spelling and is not required.
+    The coverage check always invokes published-policy `ec validate image` using policy files resolved during context confirmation. It refreshes the policy clone, then reads each selected manifest's `metadata.namespace` and `metadata.name` to construct its published policy reference; the release source tenant is not used as the policy namespace. The check can take several minutes and MUST use the long-task runner (see the "Long-running steps" rule below) — do NOT run it as a plain foreground command, and do NOT improvise a `nohup`/`sleep`/`ps` polling loop. The old `--run-ec-validation` flag is retained only as a deprecated compatibility spelling and is not required.
 
     ```bash
     # 1. Launch the coverage check in the background (Bash description: "Cross-reference violations with exceptions, Merge Requests, Jira, Slack"):

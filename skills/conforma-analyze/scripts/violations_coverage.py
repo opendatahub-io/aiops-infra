@@ -28,6 +28,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import yaml
+
 import component_alias_ops
 import conforma_ec_validate
 import conforma_jira_ops
@@ -459,25 +461,42 @@ def _run_ec_coverage(
     }
 
 
-def _published_policy_reference(policy_tenant: str, policy_file: str) -> str:
-    """Build the published Enterprise Contract policy reference."""
-    tenant = policy_tenant.strip()
-    policy_name = Path(policy_file).name
-    if not tenant:
+def _published_policy_reference(policy_path: Path) -> str:
+    """Build a published policy reference from the local policy manifest metadata."""
+    if policy_path.suffix != ".yaml":
         raise conforma_ec_validate.EcValidateError(
-            "Cannot run published-policy ec coverage: the resolved Conforma policy tenant is missing."
+            f"Cannot build published-policy reference from unexpected policy file name: {policy_path.name}"
         )
-    if not policy_name.endswith(".yaml"):
+    try:
+        policy_data = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise conforma_ec_validate.EcValidateError(f"Cannot read policy manifest {policy_path}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise conforma_ec_validate.EcValidateError(f"Cannot parse policy manifest {policy_path}: {exc}") from exc
+
+    metadata = policy_data.get("metadata") if isinstance(policy_data, dict) else None
+    if not isinstance(metadata, dict):
         raise conforma_ec_validate.EcValidateError(
-            f"Cannot build published-policy reference from unexpected policy file name: {policy_file}"
+            f"Cannot build published-policy reference from {policy_path}: metadata must be a mapping."
         )
-    return f"{tenant}/{Path(policy_name).stem}"
+    namespace = metadata.get("namespace")
+    if not isinstance(namespace, str) or not namespace.strip():
+        raise conforma_ec_validate.EcValidateError(
+            f"Cannot build published-policy reference from {policy_path}: metadata.namespace is missing."
+        )
+    policy_name = metadata.get("name")
+    if not isinstance(policy_name, str) or not policy_name.strip():
+        raise conforma_ec_validate.EcValidateError(
+            f"Cannot build published-policy reference from {policy_path}: metadata.name is missing."
+        )
+    return f"{namespace.strip()}/{policy_name.strip()}"
 
 
 def _run_published_ec_coverage(
     csv_path: str,
     policy_files: list[str],
-    policy_tenant: str,
+    clone_dir: str | None,
+    environment: str,
 ) -> dict:
     """Run one Enterprise Contract validation per published policy.
 
@@ -488,17 +507,28 @@ def _run_published_ec_coverage(
     """
     if not policy_files:
         raise conforma_ec_validate.EcValidateError("No published policy files were resolved for ec coverage.")
-    if not policy_tenant.strip():
+    if not clone_dir:
         raise conforma_ec_validate.EcValidateError(
-            "Cannot run published-policy ec coverage: the resolved Conforma policy tenant is missing."
+            "Cannot resolve published policy references without the refreshed policy clone."
         )
+
+    policy_paths = [Path(policy_file).name for policy_file in policy_files]
+    source_paths = _find_all_policy_file_paths(clone_dir, policy_paths, environment)
+    source_by_name = {path.name: path for path in source_paths}
+    missing_policy_files = sorted(set(policy_paths) - set(source_by_name))
+    if missing_policy_files:
+        raise conforma_ec_validate.EcValidateError(
+            "Cannot locate confirmed policy files in the refreshed policy clone: " + ", ".join(missing_policy_files)
+        )
+    policy_references_by_file = {
+        policy_path: _published_policy_reference(source_by_name[policy_path]) for policy_path in policy_paths
+    }
 
     work_dir = Path(csv_path).parent / "ec-validate"
     work_dir.mkdir(parents=True, exist_ok=True)
     ec_binary = conforma_ec_validate.ensure_ec_binary()
     spec_path, all_entries = conforma_ec_validate.build_snapshot_from_csv(csv_path, str(work_dir / "spec.json"))
 
-    policy_paths = [Path(policy_file).name for policy_file in policy_files]
     mapping_rules = _load_component_policy_mapping()
     component_groups = _group_components_by_policy(
         list(dict.fromkeys(entry["name"] for entry in all_entries)),
@@ -521,7 +551,7 @@ def _run_published_ec_coverage(
         assigned = set(component_groups.get(Path(policy_path), []))
         if not assigned:
             continue
-        policy_reference = _published_policy_reference(policy_tenant, policy_path)
+        policy_reference = policy_references_by_file[policy_path]
         policy_references[policy_path] = policy_reference
         for component in assigned:
             policy_by_component[component] = policy_path
@@ -647,7 +677,6 @@ def check_violations_coverage(
     self_service_files: list[str] | None = None,
     discovery_dir: str | Path | None = None,
     run_ec_validation: bool = True,
-    policy_tenant: str | None = None,
 ) -> dict:
     """Batch coverage check: read a violations YAML and check each violation's components
     against existing exceptions in the policy file. Enterprise Contract
@@ -742,9 +771,6 @@ def check_violations_coverage(
     prefetched_slack: dict = {}
 
     def _fetch_mrs():
-        if mrs_cached:
-            _log(f"  [Merge Requests] Reusing {_MR_DISCOVERY_FILENAME}")
-            return "mrs", prefetched_mrs
         t0 = time.monotonic()
         _log(f"  [Merge Requests] Searching GitLab for {len(all_rules)} rules...")
         result = conforma_mr_ops.prefetch_open_mrs(all_rules, relevant_policy_files=policy_files)
@@ -753,9 +779,6 @@ def check_violations_coverage(
         return "mrs", result
 
     def _fetch_jira():
-        if jira_cached:
-            _log(f"  [Jira] Reusing {_JIRA_DISCOVERY_FILENAME}")
-            return "jira", prefetched_jira
         t0 = time.monotonic()
         _log(f"  [Jira] Searching Jira tickets for {len(all_rules)} rules...")
         result = conforma_jira_ops.prefetch_open_jira_tickets(
@@ -799,7 +822,7 @@ def check_violations_coverage(
                     prefetched_jira = result
                     if jira_artifact_path:
                         _save_discovery_artifact(jira_artifact_path, jira_query, result)
-                elif key == "slack":
+                else:
                     prefetched_slack = result
         _log(f"All prefetches complete ({time.monotonic() - t_start:.1f}s)")
 
@@ -818,7 +841,7 @@ def check_violations_coverage(
     ec_validation: dict | None = None
     if run_ec_validation and csv_path:
         t0 = time.monotonic()
-        ec_result = _run_published_ec_coverage(csv_path, policy_files, policy_tenant or "")
+        ec_result = _run_published_ec_coverage(csv_path, policy_files, clone_dir, environment)
         ec_violations = ec_result["violations"]
         ec_successes = ec_result["successes"]
         ec_validation = ec_result["validation"]
@@ -1318,8 +1341,6 @@ def main() -> int:
         )
         return 1
 
-    policy_tenant = conforma_context_ops.get(run_dir, "resolve.tenant", None) if context else None
-
     output_file = args.output
     if output_file is None and run_dir:
         output_file = str(Path(run_dir) / "coverage.json")
@@ -1341,7 +1362,6 @@ def main() -> int:
         self_service_files=ssf,
         discovery_dir=run_dir,
         run_ec_validation=True,
-        policy_tenant=policy_tenant,
     )
     output_json = json.dumps(result, indent=2)
     if output_file:
