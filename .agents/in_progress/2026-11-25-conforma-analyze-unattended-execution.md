@@ -183,7 +183,7 @@
 - [x] **Step 2: Implement shared write authorization.** `resolve_write_authorization()` requires the requested run to be active, validates action state and the current preview fingerprint, distinguishes user confirmation from unattended policy, and persists the authorization record before returning success.
 - [x] **Step 3: Run focused owner tests.** `python3 -m pytest tests/unit/test_init_conforma_run.py tests/unit/test_conforma_context_ops.py tests/unit/test_conforma_context_ops_extended.py -q` passed: 126 tests.
 - [x] **Step 4: Run strict coverage for changed scripts.** `python3 tests/check_script_coverage.py --min 99 --strict` passed all discovered scripts. `scripts/conforma_context_ops.py` and `scripts/init_conforma_run.py` both reported 100% line, branch, and callable coverage.
-- [ ] **Step 5: Record the green change unit.** Update the phase checklist and handover, stage only these scripts, owner tests, the approved specification, and this plan, then commit. The repository pre-commit hook will run the full default suite and safeguards; do not bypass it.
+- [x] **Step 5: Record the green change unit.** Committed as `483badc Implement run-scoped Conforma write authorization`; the repository pre-commit hook passed its full default suite and safeguards.
 
 **Definition of done:** The active run explicitly records its mode, old contexts remain interactive, and every caller receives a deterministic authorization decision bound to its own current preview.
 
@@ -230,11 +230,11 @@
 - `healthy` maps to `continue`; `no_runs` maps to warning plus `continue`; `in_progress` maps to `wait`; `unhealthy`, `error`, monitor failure, and timeout map to `stop`.
 - The existing monitor command and bounded wait remain the only way to wait. The agent receives the next exact command from the deterministic runner.
 
-- [ ] **Step 1: Add one failing test per health state.** Assert the action and the persisted reason for `healthy`, `no_runs`, `in_progress`, `unhealthy`, and `error`.
-- [ ] **Step 2: Add monitor outcome tests.** Cover completion, continued progress, timeout, and failed monitor result; assert that only completion returns to the health check and failures stop.
-- [ ] **Step 3: Run the owner tests.** Run `python3 -m pytest tests/unit/test_conforma_tooling_health_check_tooling_health.py -q` and confirm the new state mapping fails before implementation.
-- [ ] **Step 4: Implement the unattended action mapping.** Preserve current interactive questions and existing report-health semantics.
-- [ ] **Step 5: Run tests and strict coverage.** Re-run the owner test command and `python3 tests/check_script_coverage.py --min 99 --strict`; update the plan and commit only the green script, owner tests, and plan.
+- [x] **Step 1: Add one failing test per health state.** Added the five health-state action and reason cases. The first run failed with 10 failures because action mapping and persistence were absent.
+- [x] **Step 2: Add monitor outcome tests.** Added valid and malformed monitor target cases. Existing `tests/unit/test_run_github_workflow.py` covers success, failed conclusions, polling errors, and timeout; existing `tests/unit/test_run_long_task.py` covers successful completion, continued progress, and failed target state. Phase 4.1 will pin the agent workflow rule to rerun health only after a successful monitor result.
+- [x] **Step 3: Run the owner tests.** `python3 -m pytest tests/unit/test_conforma_tooling_health_check_tooling_health.py -q` passed: 88 tests.
+- [x] **Step 4: Implement the unattended action mapping.** Preserved interactive output. Unattended output now adds stable reasons, warns on `no_runs`, validates monitor targets, emits bounded monitor launch commands, and records step status as completed, in progress, or failed.
+- [x] **Step 5: Run tests and strict coverage.** The owner tests passed. `python3 tests/check_script_coverage.py --min 99 --strict` passed; `check_tooling_health.py` reported 100% line, branch, and callable coverage. Ruff passed for the modified script and owner test.
 
 **Definition of done:** Unattended runs wait only through the bounded monitor for in-progress work and stop on unsafe health outcomes without asking whether to continue.
 

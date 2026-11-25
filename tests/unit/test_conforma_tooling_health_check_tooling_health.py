@@ -1073,3 +1073,177 @@ def test_module_entrypoint_executes_main(monkeypatch):
         with pytest.raises(SystemExit) as exc_info:
             runpy.run_path(check_tooling_health.__file__, run_name="__main__")
     assert exc_info.value.code == 0
+
+
+class TestUnattendedHealthActions:
+    @pytest.mark.parametrize(
+        ("health", "expected_action", "expected_reason"),
+        [
+            ("healthy", "continue", "reporter_healthy"),
+            ("no_runs", "continue", "no_reporter_runs"),
+            ("in_progress", "wait", "reporter_run_in_progress"),
+            ("unhealthy", "stop", "reporter_unhealthy"),
+            ("error", "stop", "tooling_health_error"),
+        ],
+    )
+    def test_health_states_map_to_unattended_actions(self, health, expected_action, expected_reason):
+        tools = (
+            [
+                {
+                    "health": {"status": "in_progress"},
+                    "latest_run": {"id": 735},
+                    "workflow_url": "https://github.com/org/repo/actions/workflows/check.yaml",
+                }
+            ]
+            if health == "in_progress"
+            else []
+        )
+        result = check_tooling_health.apply_execution_mode(
+            {"overall_health": health, "tools": tools, "question_text": "continue?"},
+            "unattended_all_writes",
+        )
+
+        assert result["unattended_action"] == expected_action
+        assert result["unattended_reason"] == expected_reason
+        assert "question_text" not in result
+
+    def test_in_progress_emits_exact_long_task_monitor_command(self):
+        result = check_tooling_health.apply_execution_mode(
+            {
+                "overall_health": "in_progress",
+                "tools": [
+                    {
+                        "health": {"status": "in_progress"},
+                        "latest_run": {"id": 735},
+                        "workflow_url": "https://github.com/org/repo/actions/workflows/check.yaml",
+                    }
+                ],
+            },
+            "unattended_all_writes",
+        )
+
+        assert result["unattended_action"] == "wait"
+        assert result["monitor_launch_commands"] == [
+            "~/.conforma/bin/conforma_run.sh scripts/run_long_task.py launch tooling-health-monitor "
+            "scripts/run_github_workflow.py -- monitor --repo-url https://github.com/org/repo "
+            "--run-id 735 --timeout 60 --poll-interval 60"
+        ]
+
+    def test_in_progress_without_monitor_target_stops(self):
+        result = check_tooling_health.apply_execution_mode(
+            {"overall_health": "in_progress", "tools": []},
+            "unattended_all_writes",
+        )
+
+        assert result["unattended_action"] == "stop"
+        assert result["unattended_reason"] == "monitor_target_unavailable"
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            {"health": {"status": "in_progress"}, "latest_run": {"id": 735}},
+            {
+                "health": {"status": "in_progress"},
+                "latest_run": {"id": 735},
+                "workflow_url": "https://example.com/org/repo/actions/workflows/check.yaml",
+            },
+            {
+                "health": {"status": "in_progress"},
+                "latest_run": {"id": "735"},
+                "workflow_url": "https://github.com/org/repo/actions/workflows/check.yaml",
+            },
+            {
+                "health": {"status": "in_progress"},
+                "latest_run": {"id": 735},
+                "workflow_url": "https://github.com/org/repo;touch-pwned/actions/workflows/check.yaml",
+            },
+        ],
+    )
+    def test_malformed_monitor_target_stops(self, tool):
+        result = check_tooling_health.apply_execution_mode(
+            {"overall_health": "in_progress", "tools": [tool]},
+            "unattended_all_writes",
+        )
+
+        assert result["unattended_action"] == "stop"
+        assert result["unattended_reason"] == "monitor_target_unavailable"
+
+    def test_no_runs_action_includes_warning(self):
+        result = check_tooling_health.apply_execution_mode(
+            {"overall_health": "no_runs", "tools": []},
+            "unattended_all_writes",
+        )
+
+        assert "No conforma-reporter runs were found" in result["unattended_warning"]
+
+    def test_interactive_result_is_unchanged(self):
+        original = {"overall_health": "in_progress", "question_text": "wait?"}
+
+        assert check_tooling_health.apply_execution_mode(original, "interactive") is original
+
+    def test_invalid_mode_and_unknown_health_stop(self):
+        invalid_mode = check_tooling_health.apply_execution_mode(
+            {"overall_health": "healthy", "question_text": "continue?"},
+            "unexpected",
+        )
+        unknown_health = check_tooling_health.apply_execution_mode(
+            {"overall_health": "unknown", "question_options": ["continue"]},
+            "unattended_all_writes",
+        )
+
+        assert invalid_mode["unattended_action"] == "stop"
+        assert invalid_mode["unattended_reason"] == "invalid_execution_mode"
+        assert "question_text" not in invalid_mode
+        assert unknown_health["unattended_action"] == "stop"
+        assert unknown_health["unattended_reason"] == "unknown_tooling_health"
+        assert "question_options" not in unknown_health
+
+    @pytest.mark.parametrize(
+        ("health", "expected_action", "expected_status"),
+        [
+            ("healthy", "continue", "completed"),
+            (
+                "in_progress",
+                "wait",
+                "in_progress",
+            ),
+            ("error", "stop", "failed"),
+        ],
+    )
+    def test_main_persists_unattended_action_and_reason(
+        self, health, expected_action, expected_status, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(
+            run_dir,
+            {
+                "execution_mode": "unattended_all_writes",
+                "application": {"release": "rhoai-3.5"},
+                "environment": "prod",
+            },
+        )
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setattr("sys.argv", ["check_tooling_health.py"])
+        tools = (
+            [
+                {
+                    "health": {"status": "in_progress"},
+                    "latest_run": {"id": 735},
+                    "workflow_url": "https://github.com/org/repo/actions/workflows/check.yaml",
+                }
+            ]
+            if health == "in_progress"
+            else []
+        )
+        with patch(
+            "check_tooling_health.check_all_tools",
+            return_value={"release": "rhoai-3.5", "overall_health": health, "tools": tools},
+        ):
+            assert check_tooling_health.main() == 0
+
+        context = conforma_context_ops.load(run_dir)
+        persisted = json.loads((run_dir / "tooling-health.json").read_text())
+        assert context["steps"]["tooling_health"]["unattended_action"] == expected_action
+        assert context["steps"]["tooling_health"]["status"] == expected_status
+        assert persisted["unattended_action"] == expected_action

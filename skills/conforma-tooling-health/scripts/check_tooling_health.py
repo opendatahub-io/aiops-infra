@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _setup_env  # noqa: F401, E402
@@ -497,6 +499,81 @@ def check_all_tools(
     return result
 
 
+def _monitor_launch_command(tool: dict) -> str | None:
+    """Build the bounded monitor command for one in-progress workflow run."""
+    latest_run = tool.get("latest_run")
+    workflow_url = tool.get("workflow_url")
+    if not isinstance(latest_run, dict) or not isinstance(workflow_url, str):
+        return None
+
+    run_id = latest_run.get("id")
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        return None
+
+    parsed_url = urlsplit(workflow_url)
+    path_parts = [part for part in parsed_url.path.split("/") if part]
+    if (
+        parsed_url.scheme != "https"
+        or parsed_url.netloc != "github.com"
+        or len(path_parts) < 5
+        or path_parts[2:4] != ["actions", "workflows"]
+        or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in path_parts)
+    ):
+        return None
+
+    repo_url = f"https://github.com/{path_parts[0]}/{path_parts[1]}"
+    return (
+        "~/.conforma/bin/conforma_run.sh scripts/run_long_task.py launch tooling-health-monitor "
+        "scripts/run_github_workflow.py -- monitor "
+        f"--repo-url {repo_url} --run-id {run_id} --timeout 60 --poll-interval 60"
+    )
+
+
+def apply_execution_mode(result: dict, execution_mode: str) -> dict:
+    """Attach deterministic unattended health actions while preserving interactive results."""
+    if execution_mode == "interactive":
+        return result
+
+    output = result.copy()
+    output.pop("question_text", None)
+    output.pop("question_options", None)
+    if execution_mode != "unattended_all_writes":
+        output["unattended_action"] = "stop"
+        output["unattended_reason"] = "invalid_execution_mode"
+        return output
+
+    health = output.get("overall_health")
+    actions = {
+        "healthy": ("continue", "reporter_healthy"),
+        "no_runs": ("continue", "no_reporter_runs"),
+        "unhealthy": ("stop", "reporter_unhealthy"),
+        "error": ("stop", "tooling_health_error"),
+    }
+    if health in actions:
+        output["unattended_action"], output["unattended_reason"] = actions[health]
+        if health == "no_runs":
+            output["unattended_warning"] = "No conforma-reporter runs were found; a violation report may not exist."
+        return output
+
+    if health == "in_progress":
+        tools_in_progress = [
+            tool for tool in output.get("tools", []) if tool.get("health", {}).get("status") == "in_progress"
+        ]
+        monitor_commands = [_monitor_launch_command(tool) for tool in tools_in_progress]
+        if not tools_in_progress or any(command is None for command in monitor_commands):
+            output["unattended_action"] = "stop"
+            output["unattended_reason"] = "monitor_target_unavailable"
+            return output
+        output["unattended_action"] = "wait"
+        output["unattended_reason"] = "reporter_run_in_progress"
+        output["monitor_launch_commands"] = monitor_commands
+        return output
+
+    output["unattended_action"] = "stop"
+    output["unattended_reason"] = "unknown_tooling_health"
+    return output
+
+
 def _compute_overall_health(tools: list[dict]) -> str:
     """Compute worst health status across all tools."""
     if not tools:
@@ -573,6 +650,8 @@ def main() -> int:
 
     catalog_path = Path(args.catalog) if args.catalog else None
     result = check_all_tools(release, environment=environment, max_runs=args.max_runs, catalog_path=catalog_path)
+    execution_mode = context.get("execution_mode", "interactive") if context else "interactive"
+    result = apply_execution_mode(result, execution_mode)
 
     output_json = json.dumps(result, indent=2)
 
@@ -586,7 +665,17 @@ def main() -> int:
 
     if run_dir:
         step_outputs: dict = {"health_json": "tooling-health.json"}
-        conforma_context_ops.update_step(run_dir, "tooling_health", "completed", **step_outputs)
+        if "unattended_action" in result:
+            step_outputs["unattended_action"] = result["unattended_action"]
+            step_outputs["unattended_reason"] = result["unattended_reason"]
+            step_status = {
+                "continue": "completed",
+                "wait": "in_progress",
+                "stop": "failed",
+            }[result["unattended_action"]]
+        else:
+            step_status = "completed"
+        conforma_context_ops.update_step(run_dir, "tooling_health", step_status, **step_outputs)
 
     return 0
 
