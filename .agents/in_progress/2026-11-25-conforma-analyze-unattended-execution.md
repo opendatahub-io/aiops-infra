@@ -105,7 +105,7 @@
 | [Phase 0.1 — Verify source, worktree, and existing confirmation plan](#phase-01-verify-source-worktree-and-existing-confirmation-plan) | [x] |
 | [Phase 1.1 — Add execution-mode context contract tests](#phase-11-add-execution-mode-context-contract-tests) | [x] |
 | [Phase 1.2 — Persist the explicit mode and provide shared authorization](#phase-12-persist-the-explicit-mode-and-provide-shared-authorization) | [x] |
-| [Phase 2.1 — Make prerequisites and release resolution deterministic](#phase-21-make-prerequisites-and-release-resolution-deterministic) | [ ] |
+| [Phase 2.1 — Make prerequisites and release resolution deterministic](#phase-21-make-prerequisites-and-release-resolution-deterministic) | [x] |
 | [Phase 2.2 — Define unattended tooling-health transitions](#phase-22-define-unattended-tooling-health-transitions) | [ ] |
 | [Phase 3.1 — Enforce Jira authorization and explicit apply behavior](#phase-31-enforce-jira-authorization-and-explicit-apply-behavior) | [ ] |
 | [Phase 3.2 — Enforce guide publication authorization](#phase-32-enforce-guide-publication-authorization) | [ ] |
@@ -205,13 +205,14 @@
 - Release-context output in unattended mode accepts only a validated `resolved` state. A resolved state records `accepted_by_policy: unattended_all_writes`; ambiguous, list, not-found, error, and invalid states return terminal status with no question.
 - The presenter emits the resolved context and its accepted status but omits `BEGIN_CONTEXT_CONFIRMATION_QUESTION` in unattended mode. Interactive output remains unchanged.
 
-- [ ] **Step 1: Test required prerequisite failure.** Add cases where missing required GitHub, GitLab, Jira, Konflux, or local runtime prerequisites produce `stop` with verbatim remediation and no attempt to run later stages.
-- [ ] **Step 2: Test optional Slack behavior.** When Slack is unavailable in unattended mode, assert the result records Slack coverage disabled and emits no `user_question`; keep current interactive question behavior.
-- [ ] **Step 3: Test release resolution states.** Add cases for validated resolved context, ambiguous candidates, no release found, empty release list, and validation errors. Only the validated resolved case may be accepted by unattended policy.
-- [ ] **Step 4: Test presenter output.** Assert unattended resolved output contains the complete context display and accepted status without a question marker; assert interactive output still contains its existing question marker.
-- [ ] **Step 5: Run focused tests.** Run `python3 -m pytest tests/unit/test_verify_conforma_prerequisites.py tests/unit/test_resolve_release_context.py tests/unit/test_resolve_release_context_extended.py tests/unit/test_conforma_analyze_present_conforma_output.py -q`.
-- [ ] **Step 6: Implement the deterministic transitions.** Make each modified script read the active run mode and persist its decision. Do not choose a release candidate or expose credentials in output.
-- [ ] **Step 7: Re-run focused tests and coverage.** Re-run the command from Step 5, then run `python3 tests/check_script_coverage.py --min 99 --strict`. Update the checklist and commit only the green scripts, their owner tests, and this plan.
+- [x] **Step 1: Test required prerequisite failure.** Added required-check failures for Python dependencies, GitLab, Konflux, GitHub, Quay, and Jira; each requires `stop`, preserved remediation, and a failed persisted stage.
+- [x] **Step 2: Test optional Slack behavior.** Added unattended Slack-disabled and all-pass cases that require a deterministic action and no `user_question`, while existing interactive question tests remain.
+- [x] **Step 3: Test release resolution states.** Added tests for validated resolved context, ambiguous candidates, not-found/error states, an empty version list, invalid mode, a malformed resolved context, and main-command propagation from the active run.
+- [x] **Step 4: Test presenter output.** Added tests for unattended acceptance, stop action, missing acceptance rejection, invalid policy fields, and absence of question markers. Existing interactive question-marker tests remain.
+- [x] **Step 5: Run focused tests.** Before implementation, the command from this phase produced 18 expected failures and 322 passes. After implementation, it passed 344 tests; Ruff passed for all seven modified Python files.
+- [x] **Step 6: Implement the deterministic transitions.** Prerequisite, release, and presenter scripts read the active run mode, persist unattended actions, and suppress questions only in unattended mode. They do not choose a release candidate or expose credentials.
+- [x] **Step 7a: Re-run focused tests.** The command from Step 5 passed: 350 tests. Ruff passed for all seven modified Python files. `present_conforma_output.py` owner coverage is 100% line and branch.
+- [x] **Step 7b: Run strict coverage.** `python3 tests/check_script_coverage.py --min 99 --strict` passed for all discovered scripts. The prerequisite, release-context, and presenter scripts each exceeded 99% line, branch, and callable coverage.
 
 **Definition of done:** Missing required prerequisites and unresolved releases stop with exact remediation; optional Slack is visibly disabled without prompting; a validated release is accepted only for the explicitly unattended run.
 

@@ -385,6 +385,79 @@ class TestResolve:
         assert "Version Not Found" in result["confirmation_display"]
         assert "v3.4" in result["available_versions"]
 
+    def test_unattended_resolved_context_is_accepted_without_question(self, mock_env):
+        with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
+            result = mod.resolve("3.4")
+
+        unattended = mod.apply_execution_mode(result, "unattended_all_writes")
+
+        assert unattended["status"] == "resolved"
+        assert unattended["accepted_by_policy"] == "unattended_all_writes"
+        assert unattended["unattended_action"] == "continue"
+        assert "question_text" not in unattended
+        assert "question_options" not in unattended
+
+    def test_unattended_ambiguous_context_stops_without_question(self, mock_env):
+        with patch.object(mod, "list_version_dirs", return_value=["v3.6-ea.1", "v3.6-ea.2"]):
+            result = mod.resolve("3.6")
+
+        unattended = mod.apply_execution_mode(result, "unattended_all_writes")
+
+        assert unattended["status"] == "ambiguous"
+        assert unattended["unattended_action"] == "stop"
+        assert "question_text" not in unattended
+        assert "question_options" not in unattended
+
+    @pytest.mark.parametrize("status", ["not_found", "error"])
+    def test_unattended_failure_context_stops_without_question(self, status):
+        result = mod.apply_execution_mode(
+            {"status": status, "confirmation_display": "deterministic result"},
+            "unattended_all_writes",
+        )
+
+        assert result["status"] == status
+        assert result["unattended_action"] == "stop"
+        assert "question_text" not in result
+
+    def test_unattended_empty_version_list_stops_without_question(self):
+        result = mod.apply_execution_mode(
+            {"status": "list", "versions": [], "confirmation_display": "No versions available."},
+            "unattended_all_writes",
+        )
+
+        assert result["unattended_action"] == "stop"
+        assert "question_text" not in result
+
+    def test_unattended_invalid_resolved_context_is_rejected(self):
+        result = mod.apply_execution_mode(
+            {"status": "resolved", "confirmation_display": "unvalidated context"},
+            "unattended_all_writes",
+        )
+
+        assert result["status"] == "error"
+        assert result["unattended_action"] == "stop"
+        assert "accepted_by_policy" not in result
+
+    def test_interactive_mode_keeps_resolved_confirmation(self, mock_env):
+        with patch.object(mod, "list_version_dirs", return_value=["v3.4"]):
+            result = mod.resolve("3.4")
+
+        interactive = mod.apply_execution_mode(result, "interactive")
+
+        assert interactive["status"] == "resolved"
+        assert interactive["question_text"]
+        assert "unattended_action" not in interactive
+
+    def test_invalid_execution_mode_returns_terminal_error(self):
+        result = mod.apply_execution_mode(
+            {"status": "resolved", "confirmation_display": "display"},
+            "automatic",
+        )
+
+        assert result["status"] == "error"
+        assert result["unattended_action"] == "stop"
+        assert "question_text" not in result
+
     def test_missing_cluster_domain(self, monkeypatch):
         monkeypatch.delenv("KONFLUX_CLUSTER_DOMAIN", raising=False)
         monkeypatch.delenv("KONFLUX_TENANT", raising=False)

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import ANY, patch
 
 import konflux_environment
+import conforma_context_ops
 import pytest
 import verify_conforma_prerequisites as prereqs
 
@@ -1127,3 +1128,86 @@ class TestMainJsonOutput:
         with pytest.raises(SystemExit) as raised:
             exec(compile(entrypoint, prereqs.__file__, "exec"), {"__name__": "__main__", "main": lambda: 0})
         assert raised.value.code == 0
+
+
+class TestUnattendedPrerequisiteOutcomes:
+    @pytest.mark.parametrize("required_name", ["python_deps", "gitlab", "konflux", "github", "quay", "jira"])
+    def test_required_failure_stops_and_preserves_remediation(self, tmp_path, monkeypatch, capsys, required_name):
+        checks = [
+            _make_check(name != required_name, name, error=f"{name} failed", fix=f"repair {name}")
+            for name in ("python_deps", "gitlab", "konflux", "github", "quay", "jira")
+        ] + [_make_check(False, "slack", optional=True, fix="optional slack fix")]
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(run_dir, {"execution_mode": "unattended_all_writes"})
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setattr("sys.argv", ["verify_conforma_prerequisites.py", "--format", "json"])
+
+        with patch.object(prereqs, "run_all_checks", return_value=checks):
+            exit_code = prereqs.main()
+
+        output = json.loads(capsys.readouterr().out)
+        context = conforma_context_ops.load(run_dir)
+        assert exit_code == 1
+        assert output["unattended_action"] == "stop"
+        assert "user_question" not in output
+        assert f"repair {required_name}" in output["display"]
+        assert context["steps"]["prerequisites"]["status"] == "failed"
+
+    def test_missing_slack_continues_without_question_and_records_disabled_coverage(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        checks = [_make_check(True, name) for name in ("python_deps", "gitlab", "konflux", "github", "jira")]
+        checks.append(_make_check(False, "slack", optional=True, error="not installed"))
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(run_dir, {"execution_mode": "unattended_all_writes"})
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setattr("sys.argv", ["verify_conforma_prerequisites.py", "--format", "json"])
+
+        with patch.object(prereqs, "run_all_checks", return_value=checks):
+            exit_code = prereqs.main()
+
+        output = json.loads(capsys.readouterr().out)
+        step = conforma_context_ops.get(run_dir, "steps.prerequisites")
+        assert exit_code == 0
+        assert output["unattended_action"] == "continue_without_slack"
+        assert "user_question" not in output
+        assert step["slack_available"] is False
+        assert step["slack_coverage"] == "disabled"
+
+    def test_all_prerequisites_pass_records_continue(self, tmp_path, monkeypatch, capsys):
+        checks = [_make_check(True, name) for name in ("python_deps", "gitlab", "konflux", "github", "jira", "slack")]
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(run_dir, {"execution_mode": "unattended_all_writes"})
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setattr("sys.argv", ["verify_conforma_prerequisites.py", "--format", "json"])
+
+        with patch.object(prereqs, "run_all_checks", return_value=checks):
+            exit_code = prereqs.main()
+
+        output = json.loads(capsys.readouterr().out)
+        assert exit_code == 0
+        assert output["unattended_action"] == "continue"
+        assert "user_question" not in output
+
+    def test_invalid_execution_mode_is_a_required_failure(self, tmp_path, monkeypatch, capsys):
+        checks = [
+            _make_check(True, name) for name in ("python_deps", "gitlab", "konflux", "github", "quay", "jira", "slack")
+        ]
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(run_dir, {"execution_mode": "automatic"})
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setattr("sys.argv", ["verify_conforma_prerequisites.py", "--format", "json"])
+
+        with patch.object(prereqs, "run_all_checks", return_value=checks):
+            exit_code = prereqs.main()
+
+        output = json.loads(capsys.readouterr().out)
+        assert exit_code == 1
+        assert output["passed"] is False
+        assert output["unattended_action"] == "stop"
+        assert any(check["name"] == "execution_mode" and not check["ok"] for check in output["checks"])
+        assert "unsupported execution mode" in output["display"]

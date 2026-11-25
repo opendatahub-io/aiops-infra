@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -568,6 +569,111 @@ def test_present_context_confirmation_emits_failure_display_without_question(tmp
     assert mod.BEGIN_CONTEXT_QUESTION_MARKER not in output
 
 
+def test_present_unattended_resolved_context_includes_acceptance_without_question(tmp_path: Path):
+    result = _context_result("resolved")
+    result.pop("question_text")
+    result.pop("question_options")
+    result.update(
+        {
+            "execution_mode": "unattended_all_writes",
+            "accepted_by_policy": "unattended_all_writes",
+            "unattended_action": "continue",
+        }
+    )
+
+    output = mod.present_context_confirmation(_context_run(tmp_path, result))
+
+    assert "Accepted by unattended policy: unattended_all_writes" in output
+    assert "UNATTENDED_ACTION: continue" in output
+    assert mod.BEGIN_CONTEXT_QUESTION_MARKER not in output
+
+
+def test_present_unattended_ambiguous_context_stops_without_question(tmp_path: Path):
+    result = _context_result("ambiguous")
+    result.pop("question_text")
+    result.pop("question_options")
+    result.update({"execution_mode": "unattended_all_writes", "unattended_action": "stop"})
+
+    output = mod.present_context_confirmation(_context_run(tmp_path, result))
+
+    assert "UNATTENDED_ACTION: stop" in output
+    assert mod.BEGIN_CONTEXT_QUESTION_MARKER not in output
+
+
+def test_present_unattended_resolved_context_requires_policy_acceptance(tmp_path: Path):
+    result = _context_result("resolved")
+    result.pop("question_text")
+    result.pop("question_options")
+    result["execution_mode"] = "unattended_all_writes"
+
+    with pytest.raises(ValueError, match="accepted_by_policy"):
+        mod.present_context_confirmation(_context_run(tmp_path, result))
+
+
+def test_validate_unattended_unresolved_context_rejects_policy_acceptance():
+    result = _context_result("ambiguous")
+    result.pop("question_text")
+    result.pop("question_options")
+    result.update(
+        {
+            "execution_mode": "unattended_all_writes",
+            "accepted_by_policy": "unattended_all_writes",
+            "unattended_action": "stop",
+        }
+    )
+
+    assert "only a resolved result may be accepted by unattended policy" in mod.validate_context_result(result)
+
+
+@pytest.mark.parametrize(
+    ("result", "expected_error"),
+    [
+        (
+            {"status": "error", "confirmation_display": "display", "execution_mode": "automatic"},
+            "execution_mode is unsupported",
+        ),
+        (
+            {
+                **_context_result("ambiguous"),
+                "execution_mode": "unattended_all_writes",
+                "unattended_action": "stop",
+            },
+            "must not contain a question",
+        ),
+        (
+            {
+                "status": "ambiguous",
+                "confirmation_display": "display",
+                "execution_mode": "unattended_all_writes",
+                "unattended_action": "continue",
+            },
+            "unresolved unattended result requires unattended_action: stop",
+        ),
+        (
+            {
+                "status": "ambiguous",
+                "confirmation_display": "display",
+                "execution_mode": "unattended_all_writes",
+                "accepted_by_policy": "human_confirmation",
+                "unattended_action": "stop",
+            },
+            "accepted_by_policy is unsupported",
+        ),
+        (
+            {
+                "status": "error",
+                "confirmation_display": "display",
+                "execution_mode": "interactive",
+                "unattended_action": "stop",
+            },
+            "interactive resolver result must not contain unattended policy fields",
+        ),
+    ],
+)
+def test_validate_context_result_rejects_unattended_contract_errors(result, expected_error):
+    assert expected_error in "\n".join(mod.validate_context_result(result))
+
+
 def test_present_context_confirmation_accepts_empty_version_list_without_question(tmp_path: Path):
     result = {
         "status": "list",
@@ -741,6 +847,16 @@ def test_present_jira_creation_relays_persisted_question_verbatim(tmp_path: Path
         "- No, do not change Jira\n"
         "END_JIRA_CREATION_QUESTION\n"
     )
+
+
+def test_present_jira_creation_rejects_malformed_checklist_updates(tmp_path: Path):
+    run_dir = tmp_path / "run"
+    conforma_context_ops.create(run_dir, {})
+    malformed_preview = {"proposed_creations": [], "proposed_checklist_updates": "invalid"}
+
+    with patch.object(jira_ops, "validate_jira_creation_preview", return_value=malformed_preview):
+        with pytest.raises(jira_ops.JiraCreationPreviewError, match="proposed_checklist_updates must be a list"):
+            mod.present_jira_creation(run_dir)
 
 
 def test_present_jira_creation_reports_no_action_when_no_proposals(tmp_path: Path):

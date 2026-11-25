@@ -928,7 +928,27 @@ def main() -> int:
     if args.json:
         args.output_format = "json"
 
+    run_dir = None
+    execution_mode = "interactive"
+    try:
+        import conforma_context_ops
+
+        run_dir = conforma_context_ops.discover_run_dir()
+        execution_mode = conforma_context_ops.get(run_dir, "execution_mode", "interactive")
+    except FileNotFoundError:
+        pass
+
     results = run_all_checks()
+    mode_valid = execution_mode in ("interactive", "unattended_all_writes")
+    if not mode_valid:
+        results.append(
+            {
+                "ok": False,
+                "name": "execution_mode",
+                "error": "The active run has an unsupported execution mode.",
+                "fix": ("Start a new run with --execution-mode interactive or --execution-mode unattended-all-writes."),
+            }
+        )
     required_ok = all(r["ok"] for r in results if not r.get("optional"))
 
     slack_result = next(
@@ -936,15 +956,32 @@ def main() -> int:
         None,
     )
     slack_available = slack_result["ok"] if slack_result else False
-    try:
-        import conforma_context_ops
+    unattended_action = None
+    if not mode_valid or execution_mode == "unattended_all_writes":
+        if not mode_valid or not required_ok:
+            unattended_action = "stop"
+        elif not slack_available:
+            unattended_action = "continue_without_slack"
+        else:
+            unattended_action = "continue"
 
-        run_dir = conforma_context_ops.discover_run_dir()
+    try:
+        if run_dir is None:
+            import conforma_context_ops
+
+            run_dir = conforma_context_ops.discover_run_dir()
+        step_status = "completed" if required_ok else "failed"
+        step_outputs = {
+            "slack_available": slack_available,
+            "slack_coverage": "enabled" if slack_available else "disabled",
+        }
+        if unattended_action is not None:
+            step_outputs["unattended_action"] = unattended_action
         conforma_context_ops.update_step(
             run_dir,
             "prerequisites",
-            "completed",
-            slack_available=slack_available,
+            step_status,
+            **step_outputs,
         )
     except (FileNotFoundError, ImportError):
         pass
@@ -959,7 +996,10 @@ def main() -> int:
             "checks": results,
             "passed": required_ok,
         }
-        if slack_warn:
+        if unattended_action is not None:
+            output["unattended_action"] = unattended_action
+            output["execution_mode"] = execution_mode
+        if slack_warn and execution_mode == "interactive":
             error_detail = slack_warn.get("error", "no credentials found")
             output["user_question"] = {
                 "question_text": (

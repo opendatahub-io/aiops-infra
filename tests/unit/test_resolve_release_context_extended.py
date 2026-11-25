@@ -4,6 +4,7 @@ list_all, and main() branches missed by the base test file.
 
 from __future__ import annotations
 
+import json
 import runpy
 import sys
 from unittest.mock import MagicMock, patch
@@ -280,3 +281,26 @@ class TestMainMergeMode:
         monkeypatch.setattr(sys, "argv", ["resolve_release_context.py"])
         with pytest.raises(SystemExit):
             mod.main()
+
+    def test_main_applies_active_unattended_mode_and_persists_terminal_result(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        conforma_context_ops.create(
+            run_dir,
+            {"user_query": "rhoai-3.6", "execution_mode": "unattended_all_writes"},
+        )
+        conforma_context_ops.set_active(run_dir)
+        monkeypatch.setattr(sys, "argv", ["resolve_release_context.py"])
+        unresolved = {
+            "status": "ambiguous",
+            "confirmation_display": "Several releases match.",
+            "question_text": "Select one.",
+            "question_options": ["First", "Second"],
+        }
+
+        with patch.object(mod, "resolve", return_value=unresolved) as mock_resolve:
+            assert mod.main() == 1
+
+        assert mock_resolve.call_args[0][0] == "rhoai-3.6"
+        assert "question_text" not in json.loads(capsys.readouterr().out)
+        assert conforma_context_ops.get(run_dir, "steps.resolve.result.unattended_action") == "stop"

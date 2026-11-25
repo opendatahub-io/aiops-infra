@@ -703,6 +703,40 @@ def resolve(query: str, environment_override: str | None = None) -> dict:
     }
 
 
+def apply_execution_mode(result: dict, execution_mode: str) -> dict:
+    """Apply the active run's interaction policy to a resolver result."""
+    if execution_mode == "interactive":
+        return result
+
+    output = result.copy()
+    output["execution_mode"] = execution_mode
+    output.pop("question_text", None)
+    output.pop("question_options", None)
+
+    if execution_mode != "unattended_all_writes":
+        output["status"] = "error"
+        output["confirmation_display"] = _format_error(["Invalid execution_mode in the active run context."])
+        output["unattended_action"] = "stop"
+        return output
+
+    if output.get("status") == "resolved":
+        validation_errors = validate_resolved_context(output)
+        if validation_errors:
+            output["status"] = "error"
+            output["confirmation_display"] = _format_error(
+                ["Resolved context validation failed:"] + [f"  - {error}" for error in validation_errors]
+            )
+            output["validation_errors"] = validation_errors
+            output["unattended_action"] = "stop"
+            return output
+        output["accepted_by_policy"] = "unattended_all_writes"
+        output["unattended_action"] = "continue"
+        return output
+
+    output["unattended_action"] = "stop"
+    return output
+
+
 def list_all() -> dict:
     """List all available versions without matching."""
     konflux_environment.load()
@@ -779,7 +813,7 @@ def create_rundir(output_dir: str) -> str:
     return str(rundir)
 
 
-def _ensure_result_run(args: argparse.Namespace) -> Path | None:
+def _ensure_result_run(args: argparse.Namespace, execution_mode: str) -> Path | None:
     """Return an active run for non-resolved results when one can be created."""
     try:
         return conforma_context_ops.discover_run_dir()
@@ -795,7 +829,7 @@ def _ensure_result_run(args: argparse.Namespace) -> Path | None:
         rundir_path = Path(create_rundir(str(base_dir)))
         conforma_context_ops.create(
             rundir_path,
-            {"user_query": args.query or ""},
+            {"user_query": args.query or "", "execution_mode": execution_mode},
         )
     conforma_context_ops.set_active(rundir_path)
     return rundir_path
@@ -823,8 +857,15 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    execution_mode = "interactive"
+    try:
+        active_run = conforma_context_ops.discover_run_dir(args.output_dir)
+        execution_mode = conforma_context_ops.get(active_run, "execution_mode", "interactive")
+    except FileNotFoundError:
+        pass
+
     if args.list:
-        result = list_all()
+        result = apply_execution_mode(list_all(), execution_mode)
     else:
         query = args.query
         if query is None:
@@ -833,7 +874,7 @@ def main() -> int:
                 query = conforma_context_ops.get(run_dir, "user_query")
             except (FileNotFoundError, KeyError):
                 parser.error("--query is required when no context.yaml with user_query exists")
-        result = resolve(query, environment_override=args.environment)
+        result = apply_execution_mode(resolve(query, environment_override=args.environment), execution_mode)
 
     result_status = result.get("status")
     if result_status == "resolved":
@@ -897,7 +938,7 @@ def main() -> int:
 
             rundir_path = Path(rundir)
             if not existing_context.is_file():
-                conforma_context_ops.create(rundir_path, {})
+                conforma_context_ops.create(rundir_path, {"execution_mode": execution_mode})
             conforma_context_ops.set_active(rundir_path)
             conforma_context_ops.put(rundir_path, "steps.resolve.result", result.copy())
             for key, value in context_data.items():
@@ -905,7 +946,7 @@ def main() -> int:
 
         result["rundir"] = str(rundir_path)
     else:
-        result_run_dir = _ensure_result_run(args)
+        result_run_dir = _ensure_result_run(args, execution_mode)
         if result_run_dir is not None:
             conforma_context_ops.put(result_run_dir, "steps.resolve.result", result)
             result["rundir"] = str(result_run_dir)
@@ -913,7 +954,7 @@ def main() -> int:
     json.dump(result, sys.stdout, indent=2)
     print()
 
-    if result["status"] in ("error", "not_found"):
+    if result["status"] in ("error", "not_found") or result.get("unattended_action") == "stop":
         return 1
     return 0
 

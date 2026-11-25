@@ -228,6 +228,11 @@ def validate_context_result(result: object) -> list[str]:
         return ["steps.resolve.result must be a mapping"]
 
     errors: list[str] = []
+    execution_mode = result.get("execution_mode", "interactive")
+    if execution_mode not in ("interactive", "unattended_all_writes"):
+        errors.append("steps.resolve.result.execution_mode is unsupported")
+    unattended = execution_mode == "unattended_all_writes"
+
     status = result.get("status")
     if not isinstance(status, str) or not status:
         errors.append("steps.resolve.result.status must be a non-empty string")
@@ -255,9 +260,28 @@ def validate_context_result(result: object) -> list[str]:
         errors.append("confirmation_display must not contain presentation markers")
 
     versions = result.get("versions")
-    requires_question = status_kind in {"resolved", "ambiguous"} or (
-        status_kind == "list" and isinstance(versions, list) and bool(versions)
+    requires_question = not unattended and (
+        status_kind in {"resolved", "ambiguous"}
+        or (status_kind == "list" and isinstance(versions, list) and bool(versions))
     )
+    has_question = "question_text" in result or "question_options" in result
+    if unattended:
+        if has_question:
+            errors.append("unattended resolver result must not contain a question")
+        if status_kind == "resolved":
+            if result.get("accepted_by_policy") != "unattended_all_writes":
+                errors.append("resolved unattended result requires accepted_by_policy: unattended_all_writes")
+            if result.get("unattended_action") != "continue":
+                errors.append("resolved unattended result requires unattended_action: continue")
+        elif result.get("unattended_action") != "stop":
+            errors.append("unresolved unattended result requires unattended_action: stop")
+        if result.get("accepted_by_policy") not in (None, "unattended_all_writes"):
+            errors.append("steps.resolve.result.accepted_by_policy is unsupported")
+        if status_kind != "resolved" and result.get("accepted_by_policy") is not None:
+            errors.append("only a resolved result may be accepted by unattended policy")
+    elif "accepted_by_policy" in result or "unattended_action" in result:
+        errors.append("interactive resolver result must not contain unattended policy fields")
+
     if requires_question:
         question = result.get("question_text")
         if not isinstance(question, str) or not question:
@@ -269,14 +293,9 @@ def validate_context_result(result: object) -> list[str]:
             or any(not isinstance(option, str) or not option for option in options)
         ):
             errors.append(f"{status} result requires a non-empty question_options list of strings")
-    elif status_kind in {"not_found", "error"} and ("question_text" in result or "question_options" in result):
+    elif not unattended and status_kind in {"not_found", "error"} and has_question:
         errors.append(f"{status} result must not contain a question")
-    elif (
-        status_kind == "list"
-        and isinstance(versions, list)
-        and not versions
-        and ("question_text" in result or "question_options" in result)
-    ):
+    elif not unattended and status_kind == "list" and isinstance(versions, list) and not versions and has_question:
         errors.append("empty list result must not contain a question")
     if status_kind == "resolved":
         for field in ("release", "version_dir", "environment"):
@@ -346,7 +365,11 @@ def present_context_confirmation(run_dir: Path) -> str:
     if not display.endswith("\n"):
         output += "\n"
     output += f"{END_CONTEXT_MARKER}\n"
-    if "question_text" in result and "question_options" in result:
+    if result.get("execution_mode") == "unattended_all_writes":
+        if "accepted_by_policy" in result:
+            output += f"Accepted by unattended policy: {result['accepted_by_policy']}\n"
+        output += f"UNATTENDED_ACTION: {result['unattended_action']}\n"
+    elif "question_text" in result and "question_options" in result:
         question = result["question_text"]
         options = "\n".join(f"- {option}" for option in result["question_options"])
         output += f"{BEGIN_CONTEXT_QUESTION_MARKER}\n{question}\n\n{options}\n{END_CONTEXT_QUESTION_MARKER}\n"
