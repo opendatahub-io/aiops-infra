@@ -1,0 +1,376 @@
+# Conforma Analyze Unattended Execution Implementation Plan
+
+> **For agentic workers:** Execute this plan on the owning branch. The user approved it and authorized in-session implementation on 2026-11-25. Keep each implementation change and this plan's checklist and handover together in green commits. Do not run live Jira writes or publish a guide during validation.
+
+**Goal:** Let Codex complete `conforma-analyze` and guide regeneration without waiting for user answers when a run explicitly selects `unattended_all_writes`, while keeping `interactive` as the default and enforcing all write authorization in scripts.
+
+**Architecture:** Persist an explicit execution mode in the active run's `context.yaml`. Shared context operations resolve authorization from that mode or a recorded interactive confirmation and the exact current preview. Existing analysis scripts own deterministic unattended decisions for prerequisite, release, health, Jira, and guide-publication stages. The agent remains a sequential command runner that presents script-generated output verbatim.
+
+**Tech Stack:** Python 3.11, the existing YAML run context, `argparse`, pytest, `coverage.py --branch`, repository callable coverage analysis, and `~/.conforma/bin/conforma_run.sh`.
+
+**Specification:** [2026-11-22 Conforma Analyze Unattended Execution Design](../../docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md). The user approved the specification on 2026-11-25.
+
+## Brief
+
+- **Intent:** Enable an explicitly selected unattended run mode for `conforma-analyze`, with script-enforced authorization for its existing Jira and GitHub writes and deterministic stop conditions for unresolved inputs or failures.
+- **Owning branch:** `feat/conforma-analyze-unattended`, based on `skill/conforma` at `d65a1c6`; integration target: `skill/conforma` after re-verification.
+- **Worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/feat/conforma-analyze-unattended`.
+- **Default-branch brief:** Created on `main` at `c2d0398` in `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/main-component-offboarding-integration` before expanding this same document on the owning branch. This local `main` is one commit ahead and 15 behind fetched `origin/main` at `75ac1b3`; preserve that state and reverify before implementation.
+- **Specification:** `docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md`.
+- **Continue on the owning branch:** Implement this same plan document in the named worktree. The user approved the plan and selected in-session execution on 2026-11-25.
+
+## Global Constraints
+
+- `interactive` remains the default. Only an explicit run-level selection of `unattended_all_writes` authorizes unattended Jira and GitHub writes.
+- Do not select unattended mode from an environment variable, inferred request text, a previous run, or an active-run symlink alone. Persist the mode in the context created for this run.
+- Do not record unattended policy authorization as if the user confirmed an individual action. Record the authorization source separately from the decision state.
+- Every external write requires the current run's valid authorization and a complete, current preview or generated artifact. Missing, stale, altered, malformed, or incomplete state blocks the write.
+- Existing preview fingerprints, per-ticket reconciliation, bounded retry behavior, read-back verification, and duplicate prevention remain in force.
+- Preserve the existing interactive confirmation gates. Interactive direct script calls must also require persisted user confirmation before writing.
+- Required authentication, dependencies, repository access, and `~/.conforma/` access must be available before the workflow starts. Never ask for secrets in chat or copy them into `context.yaml` or reports.
+- Slack remains optional. Unattended runs record that Slack coverage was disabled when credentials are unavailable; they never silently omit the source.
+- Ambiguous release selection, required prerequisite failure, unsafe tooling health, failed required stages, and invalid report validation produce terminal deterministic outcomes. The agent never guesses or switches to manual analysis.
+- Keep dependent workflow steps sequential. Use the existing long-task runner and its emitted wait commands. Do not add manual polling or parallel shell execution.
+- Use `~/.conforma/bin/conforma_run.sh` for Conforma commands. If the wrapper is unavailable, stop with deterministic setup remediation; do not execute a direct `python3` workflow fallback.
+- Keep analysis, coverage, source data, and report semantics unchanged. Do not add new Jira or GitHub actions.
+- No live Jira mutations, GitHub guide publication, or cleanup calls are allowed during implementation verification. Mock external clients in tests.
+- Every added or modified script has its conventionally derived owner test. Every modified script must exceed 99% line, branch, and callable coverage without excluding executable code.
+- Preserve all existing user changes in the original `skill/conforma` worktree. Before implementation, inspect its staged, unstaged, and untracked changes and resolve overlap on the owning worktree without discarding or committing those changes.
+- The current `.githooks/pre-commit` runs the complete default test suite and repository safeguards before every commit. It does not support the requested focused-per-commit and full-at-merge cadence. Do not bypass the hook.
+- Do not push, publish, or integrate without showing the completed changes and verification results and receiving explicit user authorization.
+
+## Review Focus
+
+1. A new run without a mode uses `interactive`; an explicit unattended selection is persisted in that run only.
+2. A resolved release may proceed unattended only after the existing structured validation passes. Ambiguous, missing, and empty release selections stop without choosing a candidate.
+3. Missing required credentials stop before any analysis or external write. Missing optional Slack credentials disable Slack coverage with a recorded warning.
+4. `healthy` and `no_runs` tooling outcomes follow their documented behavior; `in_progress` waits through the bounded monitor; `unhealthy`, `error`, timeout, or monitor failure stop without a proceed prompt.
+5. Jira label and ticket writes require either persisted interactive confirmation or unattended policy authorization tied to the exact preview fingerprint.
+6. Guide publication requires the same active run's authorization and the current validated guide. A direct script or function call cannot bypass this check.
+7. Required failures and partial write outcomes cannot produce a successful complete status or trigger later writes. Re-running reconciles existing results without duplicating tickets, labels, comments, guide publication, or cleanup.
+8. The unattended skill path has no `AskQuestion`, Claude Code permission-dialog, or Bash-description dependency, and the workflow-step count agrees with the actual workflow.
+
+---
+
+## Plan Ownership and Baseline
+
+- **Owning branch:** `feat/conforma-analyze-unattended`.
+- **Owning worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/feat/conforma-analyze-unattended`.
+- **Source baseline:** `skill/conforma` at `d65a1c6bd9bda8dc68d6ca0b1c62b4f7070f1378`, after the required fetch. The feature worktree was created from this commit.
+- **Source branch tracking state:** The fetched `origin/skill/conforma` is at `3e5fd13`; local `skill/conforma` is 56 commits ahead. Do not push these commits or use the remote tracking branch as the source baseline.
+- **Integration target:** `skill/conforma`, because the fetched `origin/main` at `75ac1b3` does not contain the Conforma analysis skill or its workflow scripts. Recheck the target and source files immediately before implementation and before integration.
+- **Existing related work:** `.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md` and `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md` describe fail-closed Jira confirmation state. This plan extends that state model with `unattended_policy_authorized`; implement the shared state model once, update the existing record to point here when implementation begins, and keep this as the sole active implementation plan for the combined authorization work.
+- **User worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra` is on `skill/conforma` at the same source commit and contains unrelated staged, unstaged, and untracked changes. The implementation worktree does not contain those edits. Inspect them before implementing overlapping paths and retain them for later integration.
+- **Specification state:** The approved design document is present but uncommitted in the owning worktree. Include it with the first green implementation unit; do not create a plan-only implementation commit.
+- **Plan start:** The user approved the plan and requested in-session implementation on 2026-11-25. Move this same file to `.agents/in_progress/` and update the skill TODO link without changing the plan filename.
+- **Implementation approval:** The user approved in-session implementation on 2026-11-25. The plan is in `.agents/in_progress/`, and implementation has started in this worktree.
+- **Integration approval:** The user's plan approval does not authorize merging or pushing implementation. Obtain explicit integration authorization after presenting the implementation and verification results.
+
+## File Map
+
+| File | Responsibility |
+|---|---|
+| `scripts/init_conforma_run.py` | Accept and persist the explicit execution mode when creating a run. |
+| `scripts/conforma_context_ops.py` | Validate the execution mode, record action authorization, and resolve whether a write is authorized for the active run and exact preview. |
+| `scripts/resolve_release_context.py` | Record resolved context as accepted by unattended policy only after current context validation; stop on ambiguous or missing release data. |
+| `scripts/verify_conforma_prerequisites.py` | Disable optional Slack coverage without prompting in unattended mode and return terminal remediation for required failures. |
+| `skills/conforma-tooling-health/scripts/check_tooling_health.py` | Emit deterministic unattended actions for healthy, no-runs, in-progress, and unsafe health states. |
+| `scripts/conforma_jira_ticket_ops.py` | Guard Jira labeling and ticket mutations with persisted authorization and preview validation; make Jira apply behavior explicit. |
+| `skills/conforma-analyze/scripts/submit_resolution_guide.py` | Default to preview-only behavior and require active-run authorization for guide publication and its existing cleanup and Jira comments. |
+| `skills/conforma-analyze/scripts/generate_resolution_guide.py` | Reject failed required stages and produce deterministic final run outcome data. |
+| `skills/conforma-analyze/scripts/present_conforma_output.py` | Present mode-aware deterministic output without emitting an interactive question for unattended runs. |
+| `skills/conforma-analyze/SKILL.md` | Define the mode and correct the mismatch between the stated and actual workflow step counts. |
+| `skills/conforma-analyze/workflows/full-analysis.md` | Specify the ordered, no-question unattended path and preserve interactive behavior. |
+| `skills/conforma-analyze/workflows/regenerate-guide.md` | Apply the active run's authorization rules to guide regeneration and publication. |
+| `skills/conforma-analyze/README.md` | Document one-time prerequisites and how to select the execution mode without exposing credentials. |
+| `skills/references/script-output-presentation.md` | Define the deterministic final artifact and output contract for unattended execution. |
+| `skills/conforma-analyze/todo/conforma-analyze-unattended-execution.md` | Track this skill-level outstanding work item. |
+| `skills/conforma-analyze/todo/README.md` | Index the new active skill TODO. |
+| `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md` | Record that its shared state-model work is consolidated into this plan and archive it after implementation. |
+| `tests/unit/test_init_conforma_run.py` | Owner tests for run-mode parsing, defaulting, validation, and persistence. |
+| `tests/unit/test_conforma_context_ops.py` | Owner tests for context mode and write-authorization decisions. |
+| `tests/unit/test_resolve_release_context.py` and `tests/unit/test_resolve_release_context_extended.py` | Tests for resolved, ambiguous, missing, and invalid unattended release context. |
+| `tests/unit/test_verify_conforma_prerequisites.py` | Tests for required prerequisite failure and optional Slack disablement. |
+| `tests/unit/test_conforma_tooling_health_check_tooling_health.py` | Owner tests for deterministic unattended health actions and monitor outcomes. |
+| `tests/unit/test_conforma_jira_ticket_ops.py` | Owner tests for Jira preview authorization, apply gating, stale previews, and no-write failures. |
+| `tests/unit/test_conforma_analyze_submit_resolution_guide.py` | Owner tests for preview-only default, authorized submission, direct-call rejection, and no-write failures. |
+| `tests/unit/test_conforma_analyze_generate_resolution_guide.py` | Owner tests for terminal stage failures and final run outcome rendering. |
+| `tests/unit/test_conforma_analyze_present_conforma_output.py` | Owner tests for mode-aware output and no unattended question markers. |
+| `tests/unit/test_conforma_analyze_workflow_contract.py` | Tests for platform-neutral instructions, command order, both modes, and no unattended interaction dependency. |
+
+## Phase Checklist
+
+| Phase | Status |
+|---|---|
+| [Phase 0.1 — Verify source, worktree, and existing confirmation plan](#phase-01-verify-source-worktree-and-existing-confirmation-plan) | [x] |
+| [Phase 1.1 — Add execution-mode context contract tests](#phase-11-add-execution-mode-context-contract-tests) | [x] |
+| [Phase 1.2 — Persist the explicit mode and provide shared authorization](#phase-12-persist-the-explicit-mode-and-provide-shared-authorization) | [x] |
+| [Phase 2.1 — Make prerequisites and release resolution deterministic](#phase-21-make-prerequisites-and-release-resolution-deterministic) | [ ] |
+| [Phase 2.2 — Define unattended tooling-health transitions](#phase-22-define-unattended-tooling-health-transitions) | [ ] |
+| [Phase 3.1 — Enforce Jira authorization and explicit apply behavior](#phase-31-enforce-jira-authorization-and-explicit-apply-behavior) | [ ] |
+| [Phase 3.2 — Enforce guide publication authorization](#phase-32-enforce-guide-publication-authorization) | [ ] |
+| [Phase 4.1 — Persist final outcomes and update agent instructions](#phase-41-persist-final-outcomes-and-update-agent-instructions) | [ ] |
+| [Phase 4.2 — Run final validation and prepare handover](#phase-42-run-final-validation-and-prepare-handover) | [ ] |
+
+## Phase 0.1 — Verify Source, Worktree, and Existing Confirmation Plan
+
+**Files:**
+
+- Read: `AGENTS.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md` in the owning worktree.
+- Read: `.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md` and `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md`.
+- Read: all staged, unstaged, and untracked changes in `/home/wznoinsk/dev/opendatahub-io/aiops-infra` that touch files in the file map.
+- Modify: none.
+
+**Interfaces:**
+
+- Consumes: approved specification, fetched source baseline, current feature worktree, and existing confirmation-gates plan.
+- Produces: written branch and overlap handover in this plan before implementation starts.
+
+- [x] **Step 1: Verify the owning branch and source baseline.** The owning worktree is `feat/conforma-analyze-unattended` at `d65a1c6bd9bda8dc68d6ca0b1c62b4f7070f1378`. The Conforma targets exist on `skill/conforma` and are absent from local `main` at `c2d039884fb1d4d724959e47e004e69da2bdd58d`; fetched `origin/main` is `75ac1b310655e56de6e44c492fb0c8bd650ac497`.
+- [x] **Step 2: Review overlapping user changes.** Inspected staged and unstaged changes in all overlapping file-map paths in `/home/wznoinsk/dev/opendatahub-io/aiops-infra`. The exact affected files and behavior are recorded in the preflight handover; no user changes were copied, staged, or altered.
+- [x] **Step 3: Consolidate the Jira gate scope.** The existing plan's terminal states, preview identities, and fingerprints remain the shared contract. The unattended authorization source is stored separately from `decision`; only an explicit interactive response may set `decision: confirmed`. The old plan and TODO now point to this single implementation plan.
+- [x] **Step 4: Confirm test ownership.** Verified that every Python script in the file map has its conventionally named owner test file.
+
+**Baseline verification:** `python3 -m pytest` passed on the unchanged feature worktree: 4,699 passed, 4 skipped in 49.49 seconds. The repository hook path is `.githooks`; every commit runs the full default suite and safeguards.
+
+**Preflight handover (2026-11-25):**
+
+- The owning worktree is `feat/conforma-analyze-unattended` at `d65a1c6bd9bda8dc68d6ca0b1c62b4f7070f1378`. The Conforma skill exists on `skill/conforma` and is absent from local `main` at `c2d039884fb1d4d724959e47e004e69da2bdd58d`; fetched `origin/main` is `75ac1b310655e56de6e44c492fb0c8bd650ac497`.
+- All listed script and owner-test paths exist. The repository hook path is `.githooks`.
+- The original checkout contains preserved edits in `scripts/conforma_jira_ticket_ops.py`, `scripts/resolve_release_context.py`, `skills/conforma-analyze/SKILL.md`, `skills/conforma-analyze/workflows/full-analysis.md`, `skills/conforma-analyze/todo/README.md`, and their owner tests. The Jira edits split description header/body, verify the created description, and add Jira components during checklist reconciliation. The release edits consume the `supported[].products.rhoai.milestones` data shape, use `ga_code_freeze`, and remove a release-data exception wrapper. Workflow and TODO changes document that Jira component behavior. These edits remain only in the original checkout and have not been copied, staged, or altered.
+- The existing confirmation plan's terminal Jira states remain authoritative: label `completed`/`declined`; Jira creation `jira_creation_no_work`/`jira_creation_completed`/`jira_creation_declined`, with failed, partial, pending, and in-progress states blocking downstream work. Preserve the canonical `plan_id`/`preview_id` and fingerprint contracts. Add the authorization source separately from the decision: unattended policy authorization must never be stored as a user `confirmed` decision. The old confirmation-gates plan is consolidated into this plan; its TODO and index point here, and its TODO will be archived only after integration and verification.
+- No tests or live Jira/GitHub writes were run during preflight. Use the plan's phase checklist and handover as the progress ledger: the executing-plans helper scripts are installed, but their required `subagent-driven-development` support scripts are absent, and `.superpowers` is not ignored. Do not create an unrequested project scratch directory.
+
+**Definition of done:** The plan names the verified target branch and the exact current source baseline; overlapping user edits and the existing confirmation-gates work are mapped without being changed; every target script has an owner test.
+
+## Phase 1.1 — Add Execution-Mode Context Contract Tests
+
+**Files:**
+
+- Modify: `tests/unit/test_init_conforma_run.py`
+- Modify: `tests/unit/test_conforma_context_ops.py`
+
+**Interfaces:**
+
+- `execution_mode` is a run-level context field with the only values `interactive` and `unattended_all_writes`.
+- Missing mode resolves to `interactive` for existing run contexts. Invalid explicit values fail before any external write.
+- Add `resolve_write_authorization(run_dir: str | Path, action: str, preview_fingerprint: str) -> dict[str, object]` in `scripts/conforma_context_ops.py`. Its result contains `authorized` (boolean), `source` (`interactive_confirmation`, `unattended_policy`, or `none`), and a deterministic `reason` string. Interactive authorization requires a persisted positive decision for the same action and matching preview fingerprint. Unattended authorization requires the same active run to store `unattended_all_writes` and the supplied preview fingerprint to match the persisted preview.
+
+- [x] **Step 1: Add failing initializer tests.** Added default and explicit mode persistence, invalid-mode rejection, and protection against `--set execution_mode` override. Temporary directories isolate run context and wrapper setup.
+- [x] **Step 2: Run the owner tests.** `python3 -m pytest tests/unit/test_init_conforma_run.py -q` produced 4 expected failures and 22 passes. Failures showed missing persisted default, rejected `--execution-mode`, and accepted `--set execution_mode`.
+- [x] **Step 3: Add failing authorization tests.** Added cases for missing interactive confirmation, exact interactive confirmation, matching unattended policy, stale preview, invalid mode, missing action state, missing fingerprint, and a non-active run.
+- [x] **Step 4: Run the context owner tests.** `python3 -m pytest tests/unit/test_conforma_context_ops.py tests/unit/test_conforma_context_ops_extended.py -q` produced 10 expected failures and 81 passes. The new authorization cases failed because `resolve_write_authorization` is not implemented.
+- [x] **Step 5: Record the test contract.** Failure evidence is recorded here before production implementation.
+
+**Definition of done:** The test suite pins mode defaulting, explicit mode persistence, preview binding, and the distinct interactive and unattended authorization sources before implementation.
+
+## Phase 1.2 — Persist the Explicit Mode and Provide Shared Authorization
+
+**Files:**
+
+- Modify: `scripts/init_conforma_run.py`
+- Modify: `scripts/conforma_context_ops.py`
+- Test: `tests/unit/test_init_conforma_run.py`
+- Test: `tests/unit/test_conforma_context_ops.py`
+
+**Interfaces:**
+
+- Add an `--execution-mode` initializer option with allowed values `interactive` and `unattended-all-writes`; omission stores `interactive`. Reject attempts to set reserved `execution_mode` through generic `--set` pairs.
+- Store the normalized `unattended_all_writes` value in the active run's `context.yaml`.
+- Implement the `resolve_write_authorization(...)` interface defined in Phase 1.1. It returns a deterministic decision and records the authorization source, reason, and exact preview fingerprint under that action's existing `steps.<action>.write_authorization` state before an external write.
+
+- [x] **Step 1: Implement mode validation and persistence.** The initializer accepts `interactive` and `unattended-all-writes`, persists normalized values, defaults to `interactive`, rejects invalid values, and reserves the mode from generic `--set` pairs.
+- [x] **Step 2: Implement shared write authorization.** `resolve_write_authorization()` requires the requested run to be active, validates action state and the current preview fingerprint, distinguishes user confirmation from unattended policy, and persists the authorization record before returning success.
+- [x] **Step 3: Run focused owner tests.** `python3 -m pytest tests/unit/test_init_conforma_run.py tests/unit/test_conforma_context_ops.py tests/unit/test_conforma_context_ops_extended.py -q` passed: 126 tests.
+- [x] **Step 4: Run strict coverage for changed scripts.** `python3 tests/check_script_coverage.py --min 99 --strict` passed all discovered scripts. `scripts/conforma_context_ops.py` and `scripts/init_conforma_run.py` both reported 100% line, branch, and callable coverage.
+- [ ] **Step 5: Record the green change unit.** Update the phase checklist and handover, stage only these scripts, owner tests, the approved specification, and this plan, then commit. The repository pre-commit hook will run the full default suite and safeguards; do not bypass it.
+
+**Definition of done:** The active run explicitly records its mode, old contexts remain interactive, and every caller receives a deterministic authorization decision bound to its own current preview.
+
+## Phase 2.1 — Make Prerequisites and Release Resolution Deterministic
+
+**Files:**
+
+- Modify: `scripts/verify_conforma_prerequisites.py`
+- Modify: `scripts/resolve_release_context.py`
+- Modify: `skills/conforma-analyze/scripts/present_conforma_output.py`
+- Test: `tests/unit/test_verify_conforma_prerequisites.py`
+- Test: `tests/unit/test_resolve_release_context.py`
+- Test: `tests/unit/test_resolve_release_context_extended.py`
+- Test: `tests/unit/test_conforma_analyze_present_conforma_output.py`
+
+**Interfaces:**
+
+- Prerequisite output includes a deterministic `unattended_action`: `continue`, `continue_without_slack`, or `stop`, with the existing `display` and remediation fields preserved.
+- Release-context output in unattended mode accepts only a validated `resolved` state. A resolved state records `accepted_by_policy: unattended_all_writes`; ambiguous, list, not-found, error, and invalid states return terminal status with no question.
+- The presenter emits the resolved context and its accepted status but omits `BEGIN_CONTEXT_CONFIRMATION_QUESTION` in unattended mode. Interactive output remains unchanged.
+
+- [ ] **Step 1: Test required prerequisite failure.** Add cases where missing required GitHub, GitLab, Jira, Konflux, or local runtime prerequisites produce `stop` with verbatim remediation and no attempt to run later stages.
+- [ ] **Step 2: Test optional Slack behavior.** When Slack is unavailable in unattended mode, assert the result records Slack coverage disabled and emits no `user_question`; keep current interactive question behavior.
+- [ ] **Step 3: Test release resolution states.** Add cases for validated resolved context, ambiguous candidates, no release found, empty release list, and validation errors. Only the validated resolved case may be accepted by unattended policy.
+- [ ] **Step 4: Test presenter output.** Assert unattended resolved output contains the complete context display and accepted status without a question marker; assert interactive output still contains its existing question marker.
+- [ ] **Step 5: Run focused tests.** Run `python3 -m pytest tests/unit/test_verify_conforma_prerequisites.py tests/unit/test_resolve_release_context.py tests/unit/test_resolve_release_context_extended.py tests/unit/test_conforma_analyze_present_conforma_output.py -q`.
+- [ ] **Step 6: Implement the deterministic transitions.** Make each modified script read the active run mode and persist its decision. Do not choose a release candidate or expose credentials in output.
+- [ ] **Step 7: Re-run focused tests and coverage.** Re-run the command from Step 5, then run `python3 tests/check_script_coverage.py --min 99 --strict`. Update the checklist and commit only the green scripts, their owner tests, and this plan.
+
+**Definition of done:** Missing required prerequisites and unresolved releases stop with exact remediation; optional Slack is visibly disabled without prompting; a validated release is accepted only for the explicitly unattended run.
+
+## Phase 2.2 — Define Unattended Tooling-Health Transitions
+
+**Files:**
+
+- Modify: `skills/conforma-tooling-health/scripts/check_tooling_health.py`
+- Test: `tests/unit/test_conforma_tooling_health_check_tooling_health.py`
+- Inspect: `scripts/run_github_workflow.py`
+
+**Interfaces:**
+
+- Tooling-health output includes a deterministic `unattended_action`: `continue`, `wait`, or `stop`.
+- `healthy` maps to `continue`; `no_runs` maps to warning plus `continue`; `in_progress` maps to `wait`; `unhealthy`, `error`, monitor failure, and timeout map to `stop`.
+- The existing monitor command and bounded wait remain the only way to wait. The agent receives the next exact command from the deterministic runner.
+
+- [ ] **Step 1: Add one failing test per health state.** Assert the action and the persisted reason for `healthy`, `no_runs`, `in_progress`, `unhealthy`, and `error`.
+- [ ] **Step 2: Add monitor outcome tests.** Cover completion, continued progress, timeout, and failed monitor result; assert that only completion returns to the health check and failures stop.
+- [ ] **Step 3: Run the owner tests.** Run `python3 -m pytest tests/unit/test_conforma_tooling_health_check_tooling_health.py -q` and confirm the new state mapping fails before implementation.
+- [ ] **Step 4: Implement the unattended action mapping.** Preserve current interactive questions and existing report-health semantics.
+- [ ] **Step 5: Run tests and strict coverage.** Re-run the owner test command and `python3 tests/check_script_coverage.py --min 99 --strict`; update the plan and commit only the green script, owner tests, and plan.
+
+**Definition of done:** Unattended runs wait only through the bounded monitor for in-progress work and stop on unsafe health outcomes without asking whether to continue.
+
+## Phase 3.1 — Enforce Jira Authorization and Explicit Apply Behavior
+
+**Files:**
+
+- Modify: `scripts/conforma_jira_ticket_ops.py`
+- Modify: `skills/conforma-analyze/scripts/present_conforma_output.py` if the authorization outcome requires a new deterministic display field.
+- Test: `tests/unit/test_conforma_jira_ticket_ops.py`
+- Test: `tests/unit/test_conforma_analyze_present_conforma_output.py`
+- Update: `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md`
+
+**Interfaces:**
+
+- Jira label application continues to require `--apply`; the write path first calls `resolve_write_authorization` using the current label preview fingerprint.
+- Jira ticket synchronization gains an explicit `--apply` option. Without it, the command always produces or refreshes a read-only preview.
+- An apply command requires either a persisted positive interactive decision or `unattended_all_writes` authorization for the same active run and preview fingerprint.
+- Record the source as `interactive_confirmation` or `unattended_policy`; never treat unattended policy authorization as a user response.
+- Keep the pending confirmation-gates TODO linked to this plan and mark it consolidated when implementation starts. Archive it only after the shared gate work is integrated and verified.
+
+- [ ] **Step 1: Add failing no-write tests.** Direct Jira label and ticket apply calls with no active context, no authorization, an invalid mode, or a stale preview must make zero mocked Jira mutation calls.
+- [ ] **Step 2: Add positive authorization tests.** Test both matching interactive confirmation and matching unattended mode for label changes, ticket creation, existing-ticket checklist updates, and component synchronization.
+- [ ] **Step 3: Add preview lifecycle tests.** A preview with no proposed changes completes without authorization; a missing, stale, or altered preview fails before writes; a matching preview applies and preserves existing retry and reconciliation behavior.
+- [ ] **Step 4: Run the Jira owner tests.** Run `python3 -m pytest tests/unit/test_conforma_jira_ticket_ops.py -q` and confirm the new authorization tests fail before implementation.
+- [ ] **Step 5: Implement explicit apply and gate checks.** Make preview the default for ticket synchronization, validate the persisted action authorization inside the write path, and record each attempted and verified action.
+- [ ] **Step 6: Update the existing confirmation-gates record.** Change its TODO text to say the shared authorization work is consolidated into this plan; do not keep an independent implementation checklist.
+- [ ] **Step 7: Re-run focused tests and coverage.** Run `python3 -m pytest tests/unit/test_conforma_jira_ticket_ops.py tests/unit/test_conforma_analyze_present_conforma_output.py -q`, then `python3 tests/check_script_coverage.py --min 99 --strict`. Update the plan checklist and commit only green changes and owner tests.
+
+**Definition of done:** Jira changes cannot be triggered by a direct call without valid same-run authorization; unattended policy uses the exact current preview; interactive confirmation remains distinct and supported.
+
+## Phase 3.2 — Enforce Guide Publication Authorization
+
+**Files:**
+
+- Modify: `skills/conforma-analyze/scripts/submit_resolution_guide.py`
+- Modify: `skills/conforma-analyze/scripts/present_conforma_output.py`
+- Test: `tests/unit/test_conforma_analyze_submit_resolution_guide.py`
+- Test: `tests/unit/test_conforma_analyze_present_conforma_output.py`
+
+**Interfaces:**
+
+- The Python function and command-line interface default to a non-writing preview.
+- Add an explicit `--submit` action. The write path verifies current-run authorization through `resolve_write_authorization`, the validated guide path, release, environment, and current metadata before calling GitHub.
+- Interactive submission requires the persisted positive decision for the exact guide preview. `unattended_all_writes` authorizes the same current guide without a prompt.
+- The persisted result records the destination branch and file, returned content identifier and publication metadata, follow-up Jira comment outcomes, and cleanup outcomes.
+
+- [ ] **Step 1: Add failing direct-call tests.** Calling the function or command without `--submit` returns a preview and invokes no GitHub or Jira mutation method.
+- [ ] **Step 2: Add authorization tests.** Submission without context, with an interactive pending or declined decision, with a stale guide fingerprint, or with an unrelated run mode makes no external writes.
+- [ ] **Step 3: Add successful-mode tests.** Matching interactive confirmation and explicit unattended authorization each submit the exact validated guide once and persist all external outcomes. Use mocked requests and Jira clients.
+- [ ] **Step 4: Run the owner tests.** Run `python3 -m pytest tests/unit/test_conforma_analyze_submit_resolution_guide.py -q` and confirm new tests fail before implementation.
+- [ ] **Step 5: Implement preview default and guarded submit.** Ensure cleanup and follow-up Jira comments run only after successful authorized publication.
+- [ ] **Step 6: Run focused tests and coverage.** Re-run the owner test command and `python3 tests/check_script_coverage.py --min 99 --strict`. Update the plan and commit only green changes and the owner test.
+
+**Definition of done:** Direct function and command-line calls cannot publish, delete, or comment without valid authorization for the active run; unattended publication occurs only with explicit run mode and a current validated guide.
+
+## Phase 4.1 — Persist Final Outcomes and Update Agent Instructions
+
+**Files:**
+
+- Modify: `skills/conforma-analyze/scripts/generate_resolution_guide.py`
+- Modify: `skills/conforma-analyze/scripts/present_conforma_output.py`
+- Modify: `skills/conforma-analyze/SKILL.md`
+- Modify: `skills/conforma-analyze/workflows/full-analysis.md`
+- Modify: `skills/conforma-analyze/workflows/regenerate-guide.md`
+- Modify: `skills/conforma-analyze/README.md`
+- Modify: `skills/references/script-output-presentation.md`
+- Create: `skills/conforma-analyze/todo/conforma-analyze-unattended-execution.md`
+- Modify: `skills/conforma-analyze/todo/README.md`
+- Test: `tests/unit/test_conforma_analyze_generate_resolution_guide.py`
+- Test: `tests/unit/test_conforma_analyze_present_conforma_output.py`
+- Test: `tests/unit/test_conforma_analyze_workflow_contract.py`
+
+**Interfaces:**
+
+- Persist `steps.workflow_result` with `status` (`completed`, `partial`, or `failed`), `execution_mode`, completed and failed stages, warnings, authorized writes, verified write results, and generated artifact paths.
+- `completed` means all required analysis and authorized write actions verified. `partial` means a local report exists but an authorized publication or optional write did not complete. `failed` means a required stage failed or produced invalid output. No failed required stage can appear as `completed`.
+- The unattended skill workflow consumes structured `unattended_action` and authorization results. It contains no question tool calls, Claude Code dialog assumptions, or requirement to emit a user-visible prompt before proceeding.
+- The interactive workflow continues to present generated displays and collect positive or negative decisions through the active platform's supported user-input mechanism.
+- Keep every report block generated by scripts and presented verbatim. The final result points to local artifacts and records whether GitHub publication succeeded.
+
+- [ ] **Step 1: Add failing final-outcome tests.** Cover `completed`, `partial`, and `failed` results, including a disabled Slack warning, a failed Jira write, failed guide publication, and a missing required stage.
+- [ ] **Step 2: Add workflow contract tests.** Pin the command order, explicit mode propagation, preview-before-apply sequence, bounded long-task waits, no question call in unattended sections, and unchanged interactive confirmations.
+- [ ] **Step 3: Run presenter, generator, and workflow tests.** Run `python3 -m pytest tests/unit/test_conforma_analyze_generate_resolution_guide.py tests/unit/test_conforma_analyze_present_conforma_output.py tests/unit/test_conforma_analyze_workflow_contract.py -q` and confirm the new contracts fail before implementation.
+- [ ] **Step 4: Implement final result persistence and presentation.** Do not compose report counts or results in the agent; the scripts own the result and artifact paths.
+- [ ] **Step 5: Update the skill instructions.** Document the default interactive mode and explicit unattended choice, mode-specific Jira and GitHub behavior, stop states, wrapper prerequisite, sequential command order, and final artifact contract. Correct the steps 1–7 versus steps 0–12 mismatch. Remove Claude-specific `AskQuestion` and Bash-description requirements from the shared workflow contract.
+- [ ] **Step 6: Add the skill TODO record.** State the goal, link this project plan, note the `conforma-analyze-confirmation-gates` consolidation, and keep the item in `todo/` until integrated implementation and user confirmation. Add its row to `skills/conforma-analyze/todo/README.md`.
+- [ ] **Step 7: Run focused tests and coverage.** Re-run the command from Step 3 and `python3 tests/check_script_coverage.py --min 99 --strict`. Run `ruff check` and `ruff format --check` on the changed Python scripts and owner tests. Update the checklist and commit only green changes and owner tests.
+
+**Definition of done:** Both full analysis and guide regeneration have a complete, tool-neutral unattended route; the scripts persist an auditable final status; interactive behavior remains available; the skill TODO index links to one active item.
+
+## Phase 4.2 — Run Final Validation and Prepare Handover
+
+**Files:**
+
+- Review: all implementation files and tests listed above.
+- Update: this plan's checklist and handover.
+- Update: the confirmation-gates and unattended skill TODO records as required by their lifecycle.
+
+- [ ] **Step 1: Run the complete default suite.** Run `python3 -m pytest` from the owning worktree and record the complete output and result.
+- [ ] **Step 2: Run strict per-script coverage.** Run `python3 tests/check_script_coverage.py --min 99 --strict`; record coverage for every added or modified script and confirm no executable code was excluded.
+- [ ] **Step 3: Run lint and repository safeguards.** Run the following commands with every changed Python script and its owner test:
+
+  ```bash
+  ruff check scripts/init_conforma_run.py scripts/conforma_context_ops.py scripts/resolve_release_context.py scripts/verify_conforma_prerequisites.py skills/conforma-tooling-health/scripts/check_tooling_health.py scripts/conforma_jira_ticket_ops.py skills/conforma-analyze/scripts/submit_resolution_guide.py skills/conforma-analyze/scripts/generate_resolution_guide.py skills/conforma-analyze/scripts/present_conforma_output.py tests/unit/test_init_conforma_run.py tests/unit/test_conforma_context_ops.py tests/unit/test_resolve_release_context.py tests/unit/test_resolve_release_context_extended.py tests/unit/test_verify_conforma_prerequisites.py tests/unit/test_conforma_tooling_health_check_tooling_health.py tests/unit/test_conforma_jira_ticket_ops.py tests/unit/test_conforma_analyze_submit_resolution_guide.py tests/unit/test_conforma_analyze_generate_resolution_guide.py tests/unit/test_conforma_analyze_present_conforma_output.py tests/unit/test_conforma_analyze_workflow_contract.py
+  ruff format --check scripts/init_conforma_run.py scripts/conforma_context_ops.py scripts/resolve_release_context.py scripts/verify_conforma_prerequisites.py skills/conforma-tooling-health/scripts/check_tooling_health.py scripts/conforma_jira_ticket_ops.py skills/conforma-analyze/scripts/submit_resolution_guide.py skills/conforma-analyze/scripts/generate_resolution_guide.py skills/conforma-analyze/scripts/present_conforma_output.py tests/unit/test_init_conforma_run.py tests/unit/test_conforma_context_ops.py tests/unit/test_resolve_release_context.py tests/unit/test_resolve_release_context_extended.py tests/unit/test_verify_conforma_prerequisites.py tests/unit/test_conforma_tooling_health_check_tooling_health.py tests/unit/test_conforma_jira_ticket_ops.py tests/unit/test_conforma_analyze_submit_resolution_guide.py tests/unit/test_conforma_analyze_generate_resolution_guide.py tests/unit/test_conforma_analyze_present_conforma_output.py tests/unit/test_conforma_analyze_workflow_contract.py
+  python3 tests/check_test_coverage.py scripts/init_conforma_run.py scripts/conforma_context_ops.py scripts/resolve_release_context.py scripts/verify_conforma_prerequisites.py skills/conforma-tooling-health/scripts/check_tooling_health.py scripts/conforma_jira_ticket_ops.py skills/conforma-analyze/scripts/submit_resolution_guide.py skills/conforma-analyze/scripts/generate_resolution_guide.py skills/conforma-analyze/scripts/present_conforma_output.py tests/unit/test_init_conforma_run.py tests/unit/test_conforma_context_ops.py tests/unit/test_resolve_release_context.py tests/unit/test_resolve_release_context_extended.py tests/unit/test_verify_conforma_prerequisites.py tests/unit/test_conforma_tooling_health_check_tooling_health.py tests/unit/test_conforma_jira_ticket_ops.py tests/unit/test_conforma_analyze_submit_resolution_guide.py tests/unit/test_conforma_analyze_generate_resolution_guide.py tests/unit/test_conforma_analyze_present_conforma_output.py tests/unit/test_conforma_analyze_workflow_contract.py
+  python3 tests/check_no_internal_refs.py
+  python3 tests/check_no_secrets_in_examples.py
+  python3 tests/check_no_dotwork_paths.py
+  python3 tests/check_path_references.py
+  python3 tests/check_workflow_determinism.py
+  python3 tests/check_script_coverage.py --min 99 --strict
+  ```
+
+  Record exact commands and results.
+- [ ] **Step 4: Review side-effect tests.** Confirm mocked tests prove that no Jira or GitHub write occurs without valid authorization and that no live external mutation was used during validation.
+- [ ] **Step 5: Review the final diff.** Run `git diff --check`, inspect staged and unstaged changes, and verify only this plan's authorized files are included. Do not stage user changes from `/home/wznoinsk/dev/opendatahub-io/aiops-infra`.
+- [ ] **Step 6: Record handover evidence.** Record commits, focused and full test results, coverage, lint, repository safeguards, current integration target, and any remaining risks here.
+- [ ] **Step 7: Present results for integration review.** Show the final diff and verification to the user and wait for explicit authorization before integrating into `skill/conforma`. Do not push.
+- [ ] **Step 8: Finish the plan lifecycle after verified integration.** After integration is authorized and verified, move this same plan from `.agents/in_progress/` to `.agents/done/`, move `skills/conforma-analyze/todo/conforma-analyze-unattended-execution.md` to `skills/conforma-analyze/done/`, update both indexes, and commit this lifecycle-only move. Remove the feature and default-brief worktrees only after confirming their status and preserving any user changes. Mark the linked Vikunja item done only after this lifecycle step succeeds.
+
+**Definition of done:** All required checks pass, write behavior is covered with mocks, the final plan and TODO records reflect actual results, and integration awaits explicit user authorization.
+
+## Repository Gate Cadence
+
+The current `.githooks/pre-commit` runs the complete default test suite (`python3 -m pytest`), staged-file Ruff checks, test ownership checks, repository safety checks, Conforma workflow checks, and the dynamic per-script coverage gate before every commit. The repository does not support the requested cadence of focused tests for each commit and a full suite only at merge. Do not bypass the hook. Focused tests in each phase provide faster feedback; every commit will also run the full hook. Before integration, run the full suite and strict coverage gate and record both results.
+
+The hook's explicit safeguard commands are the test-ownership command with the changed Python paths, `python3 tests/check_no_internal_refs.py`, `python3 tests/check_no_secrets_in_examples.py`, `python3 tests/check_no_dotwork_paths.py`, `python3 tests/check_path_references.py`, `python3 tests/check_workflow_determinism.py`, and `python3 tests/check_script_coverage.py --min 99 --strict`. The final verification must record each command, plus the complete `python3 -m pytest` result and explicit Ruff file list.
+
+## Handover
+
+- **Plan review and execution approach:** Approved by the user; in-session implementation was explicitly requested on 2026-11-25.
+- **Specification:** Approved by the user on 2026-11-25. See `docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md`.
+- **Research:** Read-only review confirmed Claude-specific `AskQuestion` and Bash-description dependencies, required user decisions in the full-analysis and regeneration workflows, and write-capable Jira and GitHub scripts whose authorization currently depends on agent instructions.
+- **Baseline:** `skill/conforma` at `d65a1c6bd9bda8dc68d6ca0b1c62b4f7070f1378`; fetched `origin/main` at `75ac1b3` lacks the Conforma analysis targets. Revalidate both before implementation.
+- **Default-branch brief:** The one-section brief was created on the actual local `main` branch at `c2d0398` before this document was expanded on the owning branch. Its worktree is `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/main-component-offboarding-integration`. That branch is one commit ahead and 15 behind fetched `origin/main` at `75ac1b3`; revalidate the branch baseline before implementation.
+- **Working tree:** The task worktree contains only the approved specification and this plan as task changes. The original `skill/conforma` checkout has pre-existing staged, unstaged, and untracked changes; they have not been modified.
+- **Tests and live writes:** No tests or Jira/GitHub writes were run while preparing the plan. After implementation authorization, the unchanged feature worktree baseline passed `python3 -m pytest` with 4,699 passed and 4 skipped in 49.49 seconds.
+- **Implementation status:** Started on 2026-11-25 in the owning worktree. Implementation and test results are recorded phase by phase below.

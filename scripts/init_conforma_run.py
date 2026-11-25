@@ -54,7 +54,16 @@ def main() -> int:
         help="Store an extra key-value pair in context.yaml (repeatable). "
         "Use 'ai_model' to override the auto-detected LLM model.",
     )
+    parser.add_argument(
+        "--execution-mode",
+        choices=("interactive", "unattended-all-writes"),
+        default="interactive",
+        help="Select interactive execution or authorize all existing writes for this run.",
+    )
     args = parser.parse_args()
+
+    if any(key == "execution_mode" for key, _ in args.extra):
+        parser.error("execution_mode is reserved; use --execution-mode")
 
     work_dir = conforma_context_ops.discover_work_dir()
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -63,6 +72,7 @@ def main() -> int:
     initial: dict = {
         "aiops_infra_root": str(REPO_ROOT),
         "user_query": args.query,
+        "execution_mode": args.execution_mode.replace("-", "_"),
     }
     ai_model = ""
     for key, value in args.extra:

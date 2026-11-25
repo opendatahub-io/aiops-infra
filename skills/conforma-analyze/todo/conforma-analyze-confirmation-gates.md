@@ -1,8 +1,13 @@
 # Conforma Analyze confirmation gates
 
-Status: **PLAN READY — AWAITING IMPLEMENTATION**
+Status: **CONSOLIDATED — IMPLEMENTATION TRACKED BY THE UNATTENDED EXECUTION PLAN**
 
-Plan: [`.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md`](../../../.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md)
+Plan: [`2026-11-25-conforma-analyze-unattended-execution.md`](../../../.agents/in_progress/2026-11-25-conforma-analyze-unattended-execution.md)
+
+The confirmation state work in the historical plan below is consolidated into
+the unattended execution plan. Do not implement a separate authorization
+helper. Keep this record active until the shared state model is integrated and
+verified, then move it to `done/` with the implementation handover.
 
 ## Goal
 

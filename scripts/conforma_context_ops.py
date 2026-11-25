@@ -329,6 +329,105 @@ def require(run_dir: Path, *dotted_keys: str) -> dict:
     return data
 
 
+def resolve_write_authorization(
+    run_dir: str | Path,
+    action: str,
+    preview_fingerprint: str,
+) -> dict[str, object]:
+    """Authorize one write for the active run and its exact persisted preview.
+
+    The decision and its evidence are persisted under
+    ``steps.<action>.write_authorization`` before the caller can perform an
+    external write. An unattended policy is kept separate from an explicit
+    interactive ``decision``.
+    """
+    result: dict[str, object] = {
+        "authorized": False,
+        "source": "none",
+        "reason": "invalid_action",
+    }
+    supported_actions = ("jira_labelling", "jira_sync", "resolution_guide")
+    if not isinstance(action, str) or action not in supported_actions:
+        return result
+
+    if not isinstance(preview_fingerprint, str) or not preview_fingerprint.strip():
+        result["reason"] = "missing_preview_fingerprint"
+        return result
+
+    try:
+        requested_run = Path(run_dir).resolve()
+        active_run = discover_run_dir().resolve()
+    except (OSError, TypeError, ValueError):
+        result["reason"] = "no_active_run"
+        return result
+
+    if requested_run != active_run:
+        result["reason"] = "run_not_active"
+        return result
+
+    try:
+        context = load(requested_run)
+    except (FileNotFoundError, OSError, yaml.YAMLError):
+        result["reason"] = "malformed_context"
+        return result
+
+    if not isinstance(context, dict):
+        result["reason"] = "malformed_context"
+        return result
+
+    mode = context.get("execution_mode", "interactive")
+    if mode not in ("interactive", "unattended_all_writes"):
+        result["reason"] = "invalid_execution_mode"
+        return result
+
+    steps = context.get("steps")
+    if not isinstance(steps, dict) or action not in steps:
+        result["reason"] = "missing_action_state"
+        return result
+
+    action_state = steps[action]
+    if not isinstance(action_state, dict):
+        result["reason"] = "malformed_action_state"
+        return result
+
+    current_fingerprint = action_state.get("preview_fingerprint")
+    if not isinstance(current_fingerprint, str) or not current_fingerprint:
+        result["reason"] = "missing_preview_fingerprint"
+    elif current_fingerprint != preview_fingerprint:
+        result["reason"] = "stale_preview"
+    elif mode == "unattended_all_writes":
+        result = {
+            "authorized": True,
+            "source": "unattended_policy",
+            "reason": "unattended_policy_matches_preview",
+        }
+    elif action_state.get("decision") != "confirmed":
+        result["reason"] = "interactive_confirmation_required"
+    elif action_state.get("decision_preview_fingerprint") != preview_fingerprint:
+        result["reason"] = "stale_preview"
+    else:
+        result = {
+            "authorized": True,
+            "source": "interactive_confirmation",
+            "reason": "interactive_confirmation_matches_preview",
+        }
+
+    authorization_record = {
+        **result,
+        "preview_fingerprint": preview_fingerprint,
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        put(requested_run, f"steps.{action}.write_authorization", authorization_record)
+    except (OSError, TypeError, ValueError, yaml.YAMLError):
+        return {
+            "authorized": False,
+            "source": "none",
+            "reason": "authorization_persistence_failed",
+        }
+    return result
+
+
 def resolve_arg(
     args: Any,
     arg_name: str,

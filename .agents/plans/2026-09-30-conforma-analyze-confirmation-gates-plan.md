@@ -1,5 +1,7 @@
 # Conforma Analyze Confirmation Gates Implementation Plan
 
+> **Status (2026-11-25):** Consolidated into `.agents/in_progress/2026-11-25-conforma-analyze-unattended-execution.md`. The shared Jira confirmation and unattended authorization model has one implementation plan. Retain this plan as a historical design record; do not execute its checklist independently. Its skill TODO record remains active until the consolidated implementation is integrated and verified.
+
 > **For agentic workers:** Use the repository's task-by-task implementation and review workflow. Keep each checkbox current, run the specified tests after each step, and preserve unrelated worktree changes.
 
 **Goal:** Make the Conforma analysis workflow fail closed whenever Jira label or Jira-ticket confirmation is missing, so a report cannot be generated or submitted while a required user decision is silently omitted.

@@ -577,3 +577,301 @@ class TestCLI:
         self._run_cli("--run-dir", run_dir, "create")
         result = self._run_cli("--run-dir", run_dir, "get", "nonexistent.key")
         assert result.returncode == 1
+
+
+class TestResolveWriteAuthorization:
+    PREVIEW_FINGERPRINT = "preview-123"
+
+    def _create_active_run(self, tmp_path, monkeypatch, initial):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        ctx.create(run_dir, initial)
+        ctx.set_active(run_dir)
+        return run_dir
+
+    def _resolve(self, run_dir, action="jira_labelling", fingerprint=None):
+        return ctx.resolve_write_authorization(
+            run_dir,
+            action,
+            fingerprint if fingerprint is not None else self.PREVIEW_FINGERPRINT,
+        )
+
+    def test_interactive_mode_without_confirmation_is_denied(self, tmp_path, monkeypatch):
+        run_dir = self._create_active_run(
+            tmp_path,
+            monkeypatch,
+            {
+                "execution_mode": "interactive",
+                "steps": {"jira_labelling": {"preview_fingerprint": self.PREVIEW_FINGERPRINT}},
+            },
+        )
+
+        result = self._resolve(run_dir)
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": "interactive_confirmation_required",
+        }
+
+    def test_matching_interactive_confirmation_is_authorized(self, tmp_path, monkeypatch):
+        run_dir = self._create_active_run(
+            tmp_path,
+            monkeypatch,
+            {
+                "execution_mode": "interactive",
+                "steps": {
+                    "jira_labelling": {
+                        "decision": "confirmed",
+                        "decision_preview_fingerprint": self.PREVIEW_FINGERPRINT,
+                        "preview_fingerprint": self.PREVIEW_FINGERPRINT,
+                    }
+                },
+            },
+        )
+
+        result = self._resolve(run_dir)
+
+        assert result == {
+            "authorized": True,
+            "source": "interactive_confirmation",
+            "reason": "interactive_confirmation_matches_preview",
+        }
+        assert ctx.get(run_dir, "steps.jira_labelling.write_authorization.source") == ("interactive_confirmation")
+        assert ctx.get(run_dir, "steps.jira_labelling.decision") == "confirmed"
+
+    def test_unattended_policy_authorizes_matching_preview(self, tmp_path, monkeypatch):
+        run_dir = self._create_active_run(
+            tmp_path,
+            monkeypatch,
+            {
+                "execution_mode": "unattended_all_writes",
+                "steps": {"jira_labelling": {"preview_fingerprint": self.PREVIEW_FINGERPRINT}},
+            },
+        )
+
+        result = self._resolve(run_dir)
+
+        assert result == {
+            "authorized": True,
+            "source": "unattended_policy",
+            "reason": "unattended_policy_matches_preview",
+        }
+        assert ctx.get(run_dir, "steps.jira_labelling.write_authorization.preview_fingerprint") == (
+            self.PREVIEW_FINGERPRINT
+        )
+        assert ctx.get(run_dir, "steps.jira_labelling.write_authorization.source") == ("unattended_policy")
+        assert ctx.get(run_dir, "steps.jira_labelling.decision", None) is None
+
+    @pytest.mark.parametrize(
+        ("initial", "action", "fingerprint", "expected_reason"),
+        [
+            (
+                {"steps": {"jira_labelling": {"preview_fingerprint": "preview-123"}}},
+                "jira_labelling",
+                "preview-123",
+                "interactive_confirmation_required",
+            ),
+            (
+                {
+                    "execution_mode": "interactive",
+                    "steps": {"jira_labelling": {"preview_fingerprint": "old-preview"}},
+                },
+                "jira_labelling",
+                "preview-123",
+                "stale_preview",
+            ),
+            (
+                {
+                    "execution_mode": "unattended_all_writes",
+                    "steps": {"jira_labelling": {"preview_fingerprint": "old-preview"}},
+                },
+                "jira_labelling",
+                "preview-123",
+                "stale_preview",
+            ),
+            (
+                {
+                    "execution_mode": "automatic",
+                    "steps": {"jira_labelling": {"preview_fingerprint": "preview-123"}},
+                },
+                "jira_labelling",
+                "preview-123",
+                "invalid_execution_mode",
+            ),
+            (
+                {
+                    "execution_mode": "unattended_all_writes",
+                    "steps": {"jira_labelling": {"preview_fingerprint": "preview-123"}},
+                },
+                "jira_sync",
+                "preview-123",
+                "missing_action_state",
+            ),
+            (
+                {
+                    "execution_mode": "unattended_all_writes",
+                    "steps": {"jira_labelling": {"preview_fingerprint": "preview-123"}},
+                },
+                "jira_labelling",
+                "",
+                "missing_preview_fingerprint",
+            ),
+            (
+                {
+                    "execution_mode": "unattended_all_writes",
+                    "steps": {"jira_labelling": {}},
+                },
+                "jira_labelling",
+                "preview-123",
+                "missing_preview_fingerprint",
+            ),
+            (
+                {
+                    "execution_mode": "interactive",
+                    "steps": {
+                        "jira_labelling": {
+                            "decision": "confirmed",
+                            "decision_preview_fingerprint": "old-preview",
+                            "preview_fingerprint": "preview-123",
+                        }
+                    },
+                },
+                "jira_labelling",
+                "preview-123",
+                "stale_preview",
+            ),
+            (
+                {
+                    "execution_mode": [],
+                    "steps": {"jira_labelling": {"preview_fingerprint": "preview-123"}},
+                },
+                "jira_labelling",
+                "preview-123",
+                "invalid_execution_mode",
+            ),
+            (
+                {
+                    "execution_mode": "unattended_all_writes",
+                    "steps": {"jira_labelling": ["malformed"]},
+                },
+                "jira_labelling",
+                "preview-123",
+                "malformed_action_state",
+            ),
+        ],
+    )
+    def test_invalid_or_stale_authorization_is_denied(
+        self, tmp_path, monkeypatch, initial, action, fingerprint, expected_reason
+    ):
+        run_dir = self._create_active_run(tmp_path, monkeypatch, initial)
+
+        result = self._resolve(run_dir, action=action, fingerprint=fingerprint)
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": expected_reason,
+        }
+
+    def test_inactive_run_is_denied(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        first_run = tmp_path / "first"
+        second_run = tmp_path / "second"
+        state = {
+            "execution_mode": "unattended_all_writes",
+            "steps": {"jira_labelling": {"preview_fingerprint": self.PREVIEW_FINGERPRINT}},
+        }
+        ctx.create(first_run, state)
+        ctx.create(second_run, state)
+        ctx.set_active(second_run)
+
+        result = self._resolve(first_run)
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": "run_not_active",
+        }
+
+    def test_missing_active_run_is_denied(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        ctx.create(
+            run_dir,
+            {
+                "execution_mode": "unattended_all_writes",
+                "steps": {"jira_labelling": {"preview_fingerprint": self.PREVIEW_FINGERPRINT}},
+            },
+        )
+
+        result = self._resolve(run_dir)
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": "no_active_run",
+        }
+
+    @pytest.mark.parametrize("context_yaml", ["execution_mode: [unterminated", "[unexpected]"])
+    def test_malformed_context_is_denied(self, tmp_path, monkeypatch, context_yaml):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        run_dir = tmp_path / "run"
+        ctx.create(run_dir, {})
+        ctx.set_active(run_dir)
+        (run_dir / ctx.CONTEXT_FILENAME).write_text(context_yaml)
+
+        result = self._resolve(run_dir)
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": "malformed_context",
+        }
+
+    def test_unknown_action_is_denied(self, tmp_path, monkeypatch):
+        run_dir = self._create_active_run(
+            tmp_path,
+            monkeypatch,
+            {
+                "execution_mode": "unattended_all_writes",
+                "steps": {},
+            },
+        )
+
+        result = self._resolve(run_dir, action="unknown_action")
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": "invalid_action",
+        }
+
+    def test_non_string_action_is_denied(self, tmp_path, monkeypatch):
+        run_dir = self._create_active_run(tmp_path, monkeypatch, {"steps": {}})
+
+        result = self._resolve(run_dir, action=[])
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": "invalid_action",
+        }
+
+    def test_authorization_is_denied_when_audit_record_cannot_be_saved(self, tmp_path, monkeypatch):
+        run_dir = self._create_active_run(
+            tmp_path,
+            monkeypatch,
+            {
+                "execution_mode": "unattended_all_writes",
+                "steps": {"jira_labelling": {"preview_fingerprint": self.PREVIEW_FINGERPRINT}},
+            },
+        )
+        with patch.object(ctx, "put", side_effect=OSError("read-only context")):
+            result = self._resolve(run_dir)
+
+        assert result == {
+            "authorized": False,
+            "source": "none",
+            "reason": "authorization_persistence_failed",
+        }

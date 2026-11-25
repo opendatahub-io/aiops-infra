@@ -45,6 +45,66 @@ class TestInitConformaRun:
         data = yaml.safe_load((runs[0] / "context.yaml").read_text())
         assert data["user_query"] == "rhoai-3.5ea2"
 
+    def test_execution_mode_defaults_to_interactive(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        monkeypatch.setattr("sys.argv", ["init_conforma_run.py", "rhoai-3.5ea2"])
+        with patch.object(init_conforma_run, "REPO_ROOT", tmp_path / "repo"):
+            init_conforma_run.main()
+
+        data = yaml.safe_load(next(tmp_path.glob("*/context.yaml")).read_text())
+        assert data["execution_mode"] == "interactive"
+
+    @pytest.mark.parametrize(
+        ("cli_value", "stored_value"),
+        [
+            ("interactive", "interactive"),
+            ("unattended-all-writes", "unattended_all_writes"),
+        ],
+    )
+    def test_explicit_execution_mode_is_persisted(self, tmp_path, monkeypatch, cli_value, stored_value):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        monkeypatch.setattr(
+            "sys.argv",
+            ["init_conforma_run.py", "rhoai-3.5ea2", "--execution-mode", cli_value],
+        )
+        with patch.object(init_conforma_run, "REPO_ROOT", tmp_path / "repo"):
+            init_conforma_run.main()
+
+        data = yaml.safe_load(next(tmp_path.glob("*/context.yaml")).read_text())
+        assert data["execution_mode"] == stored_value
+
+    def test_invalid_execution_mode_fails_before_creating_run(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        monkeypatch.setattr(
+            "sys.argv",
+            ["init_conforma_run.py", "rhoai-3.5ea2", "--execution-mode", "automatic"],
+        )
+        with patch.object(init_conforma_run.conforma_context_ops, "install_wrapper"):
+            with pytest.raises(SystemExit) as exc_info:
+                init_conforma_run.main()
+
+        assert exc_info.value.code == 2
+        assert not list(tmp_path.glob("*/context.yaml"))
+
+    def test_execution_mode_cannot_be_overridden_with_set(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "init_conforma_run.py",
+                "rhoai-3.5ea2",
+                "--set",
+                "execution_mode",
+                "unattended_all_writes",
+            ],
+        )
+        with patch.object(init_conforma_run.conforma_context_ops, "install_wrapper"):
+            with pytest.raises(SystemExit) as exc_info:
+                init_conforma_run.main()
+
+        assert exc_info.value.code == 2
+        assert not list(tmp_path.glob("*/context.yaml"))
+
     def test_set_pairs_stored(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path))
         monkeypatch.setattr(
