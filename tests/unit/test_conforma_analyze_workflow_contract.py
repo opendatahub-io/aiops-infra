@@ -1,183 +1,117 @@
-"""Regression tests for the small-model Conforma workflow contract."""
-
-from __future__ import annotations
+"""Pin the platform-neutral unattended workflow contract."""
 
 from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL = REPO_ROOT / "skills" / "conforma-analyze" / "SKILL.md"
-WORKFLOW = REPO_ROOT / "skills" / "conforma-analyze" / "workflows" / "full-analysis.md"
-JIRA_CREATION_COMMAND = (
-    "~/.conforma/bin/conforma_run.sh scripts/conforma_jira_ticket_ops.py create-jiras-for-conforma-violations"
-)
-JIRA_CREATION_LONG_TASK_COMMAND = (
-    "~/.conforma/bin/conforma_run.sh scripts/run_long_task.py launch jira-creation-preview "
-    "scripts/conforma_jira_ticket_ops.py -- create-jiras-for-conforma-violations --dry-run"
-)
-JIRA_CREATION_DRY_RUN_COMMAND = JIRA_CREATION_LONG_TASK_COMMAND
-JIRA_CREATION_PRESENTER_COMMAND = (
-    "~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py jira-creation"
-)
+FULL_WORKFLOW = REPO_ROOT / "skills" / "conforma-analyze" / "workflows" / "full-analysis.md"
+REGENERATE_WORKFLOW = REPO_ROOT / "skills" / "conforma-analyze" / "workflows" / "regenerate-guide.md"
+OUTPUT_RULES = REPO_ROOT / "skills" / "references" / "script-output-presentation.md"
+AGENT_RULES = REPO_ROOT / "AGENTS.md"
 
 
-def _workflow_text() -> str:
-    return f"{SKILL.read_text(encoding='utf-8')}\n{WORKFLOW.read_text(encoding='utf-8')}"
+def test_skill_defines_explicit_run_scoped_mode_and_default():
+    skill = SKILL.read_text(encoding="utf-8")
+    workflow = FULL_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "Interactive mode is the default" in skill
+    assert "--execution-mode unattended-all-writes" in skill
+    assert "Never infer this selection from an ordinary analysis request or a previous run" in workflow
+    assert "execution_mode" in workflow
 
 
-def test_workflow_requires_one_sequential_tool_call_per_stage():
-    text = _workflow_text()
+def test_workflow_preserves_sequential_commands_and_long_task_waits():
+    workflow = FULL_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "one workflow command per tool call" in text
-    assert "Never batch commands with `Promise.all`" in text
-    assert "wait for it to finish successfully" in text
-    assert "do not start downstream stages" in text
-
-
-def test_workflow_documents_dependency_order_from_parse_to_guide():
-    text = WORKFLOW.read_text(encoding="utf-8")
-    stages = [
-        "Fetch reports",
-        "Parse violations",
-        "Analyze report",
-        "Coverage cross-reference",
-        "Jira labelling and sync",
-        "Guide generation",
-        "Presentation",
-    ]
-
-    positions = [text.index(stage) for stage in stages]
-    assert positions == sorted(positions)
-    assert "fetched CSVs and metadata" in text
-    assert "`violations.yaml`" in text
-    assert "`coverage.json`" in text
+    assert "exactly one workflow command per tool call" in workflow
+    assert "Never batch commands with `Promise.all`" in workflow
+    assert "exact `next_command` string from the JSON output" in workflow
+    assert "Repeat the returned `next_command` verbatim" in workflow
 
 
-def test_workflow_requires_verbatim_long_task_wait_commands():
-    text = _workflow_text()
+def test_unattended_release_and_health_failures_stop_without_guessing():
+    workflow = FULL_WORKFLOW.read_text(encoding="utf-8")
 
-    assert text.count("exact `next_command`") >= 1
-    assert "MUST be copied verbatim" in text
-    assert "never editing it" in text
+    assert "Unattended mode stops without selecting a candidate" in workflow
+    assert "stops without selecting a release" in workflow
+    assert "unattended mode stops" in workflow
+    assert "Stop on timeout, monitor failure, or an unsafe health result" in workflow
 
 
-def test_workflow_stops_on_path_errors_and_preserves_canonical_wrapper():
-    text = _workflow_text()
+def test_unattended_script_failures_stop_without_requesting_user_input():
+    skill = SKILL.read_text(encoding="utf-8")
+    workflow = FULL_WORKFLOW.read_text(encoding="utf-8")
+    agent_rules = AGENT_RULES.read_text(encoding="utf-8")
 
+    assert "In unattended mode, stop without asking a question" in skill
+    assert "Unattended mode must not request elevated execution" in skill
+    assert "In unattended mode, report the script's exact remediation and error without asking a question" in workflow
+    assert "unattended mode reports the exact marker and stops without requesting elevated execution" in workflow
     assert (
-        "Every command in this workflow MUST use the exact `~/.conforma/bin/conforma_run.sh <script-path> [args...]` form"
-        in text
+        "For a `conforma-analyze` run that explicitly persists `unattended_all_writes`, do not ask a question after failure"
+        in agent_rules
     )
-    assert "If the shell reports `script not found`" in text
-    assert "report the exact command and error" in text
-    assert "Do not use a direct `python3` invocation" in text
+    assert "A failed or uncertain label write stops later mutations and guide publication" in workflow
+    assert "Label planning and application errors must be reported independently and must not prevent" not in workflow
 
 
-def test_workflow_distinguishes_script_owned_parallelism():
-    text = _workflow_text()
+def test_workflow_documents_the_one_time_pre_wrapper_bootstrap():
+    workflow = FULL_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "Internal parallel work performed by a deterministic script is allowed" in text
-    assert "does not change this agent-level ordering contract" in text
-    assert "Internal parallelism implemented by a deterministic workflow script" in text
-
-
-def test_workflow_previews_jira_creation_before_confirmation_and_default_creation():
-    text = WORKFLOW.read_text(encoding="utf-8")
-
-    dry_run_position = text.index(JIRA_CREATION_DRY_RUN_COMMAND)
-    presenter_position = text.index(JIRA_CREATION_PRESENTER_COMMAND, dry_run_position)
-    confirmation_boundary_position = text.index(
-        "Only a positive response permits the second invocation", presenter_position
-    )
-    default_command_position = text.index(JIRA_CREATION_COMMAND, confirmation_boundary_position)
-
-    assert dry_run_position < presenter_position
-    assert presenter_position < confirmation_boundary_position < default_command_position
+    assert "python3 scripts/bootstrap_conforma_runtime.py" in workflow
+    assert "one-time bootstrap" in workflow
+    assert "Every command after the one-time bootstrap" in workflow
 
 
-def test_workflow_runs_jira_dry_run_to_completion_before_presenting_it():
-    text = WORKFLOW.read_text(encoding="utf-8")
+def test_jira_preview_precedes_script_authorized_apply():
+    workflow = FULL_WORKFLOW.read_text(encoding="utf-8")
+    preview = workflow.index("create-jiras-for-conforma-violations\n```")
+    presenter = workflow.index("present_conforma_output.py jira-creation", preview)
+    apply = workflow.index("create-jiras-for-conforma-violations --apply", presenter)
 
-    launch_position = text.index(JIRA_CREATION_LONG_TASK_COMMAND)
-    wait_position = text.index("wait jira-creation-preview --seq 1 --timeout 25", launch_position)
-    presenter_position = text.index(JIRA_CREATION_PRESENTER_COMMAND, wait_position)
-
-    assert launch_position < wait_position < presenter_position
-    assert "until the status is `done` or `failed`" in text
-    assert "if the status is `running`, continue with the newly emitted wait command" in text
-    assert "Do not run the presenter until the Jira dry-run has completed successfully" in text
-
-
-def test_workflow_relays_jira_question_fields_verbatim_from_presenter():
-    text = WORKFLOW.read_text(encoding="utf-8")
-
-    assert "Relay the presenter output completely and verbatim" in text
-    assert "exact `user_question.question_text` and `user_question.question_options` from the tool output" in text
-    assert "Do not compose or paraphrase the Jira question" in text
-    assert "The emitted positive option is exactly `Yes, apply Jira changes`" in text
-    assert "Pass the emitted `question_text` and `question_options` verbatim to AskQuestion" in text
-    assert "If the user selects any option other than `Yes, apply Jira changes`, do not run the write command" in text
+    assert preview < presenter < apply
+    assert "UNATTENDED_ACTION: continue" in workflow[presenter:apply]
+    assert "interactive mode" in workflow[presenter:apply]
+    assert "stale, or changed preview" in workflow
 
 
-def test_workflow_treats_jira_presenter_errors_as_terminal():
-    text = WORKFLOW.read_text(encoding="utf-8")
+def test_guide_preview_precedes_explicit_submit_and_final_result():
+    workflow = FULL_WORKFLOW.read_text(encoding="utf-8")
+    preview = workflow.index("submit_resolution_guide.py\n```")
+    submit = workflow.index("submit_resolution_guide.py --submit", preview)
+    final_result = workflow.index("present_conforma_output.py workflow-result", submit)
 
-    assert "If the presenter exits non-zero or emits an error, stop the workflow" in text
-    assert "do not run the write command" in text
-
-
-def test_workflow_documents_no_action_required_jira_outcome():
-    text = WORKFLOW.read_text(encoding="utf-8")
-
-    assert "When the presenter emits `no_action_required`" in text
-    assert "there are no proposed ticket or checklist changes and the workflow continues without a question" in text
+    assert preview < submit < final_result
+    assert "Do not ask a question in unattended mode" in workflow
+    assert "Relay the returned JSON verbatim" in workflow
+    assert "partial" in workflow and "failed" in workflow
 
 
-def test_workflow_removes_contradictory_jira_exclusion_wording():
-    text = _workflow_text()
+def test_regeneration_uses_the_active_runs_mode_and_final_result():
+    workflow = REGENERATE_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "not exceptions, policy files, Jira, or GitLab Merge Requests" not in text
-    assert (
-        "This skill knows about **violations** only. It has no knowledge of exceptions, policy files, Jira tickets, or GitLab Merge Requests."
-        not in text
+    assert "execution mode" in workflow
+    assert "explicitly marked `unattended_all_writes`" in workflow
+    assert "submit_resolution_guide.py --submit" in workflow
+    assert "present_conforma_output.py workflow-result" in workflow
+    assert "does not fetch data or repeat analysis" in workflow
+
+
+def test_shared_instructions_have_no_platform_specific_interaction_contract():
+    text = "\n".join(
+        path.read_text(encoding="utf-8") for path in (SKILL, FULL_WORKFLOW, REGENERATE_WORKFLOW, OUTPUT_RULES)
     )
 
-
-def test_workflow_declares_confirmed_jira_checklist_update_scope():
-    text = WORKFLOW.read_text(encoding="utf-8")
-
-    assert "description-only component-checklist updates for matched open ordinary Conforma violation tickets" in text
-    assert "Tickets created by `conforma-exception` are excluded" in text
-    assert "No existing Jira field other than description is changed" in text
-    assert "label updates, component extensions, and links are otherwise separate operations" in text
+    assert "AskQuestion" not in text
+    assert "Claude Code" not in text
+    assert "Bash description" not in text
+    assert "permission dialog" not in text
 
 
-def test_workflow_dry_run_does_not_claim_to_write_jira_sync_json():
-    text = WORKFLOW.read_text(encoding="utf-8")
-    dry_run_position = text.index(JIRA_CREATION_DRY_RUN_COMMAND)
-    default_position = text.index(
-        JIRA_CREATION_COMMAND,
-        dry_run_position + len(JIRA_CREATION_DRY_RUN_COMMAND),
-    )
+def test_shared_output_rules_require_verbatim_final_result():
+    rules = OUTPUT_RULES.read_text(encoding="utf-8")
 
-    dry_run_contract = text[dry_run_position:default_position]
-    assert "persisted in `context.yaml`" in dry_run_contract
-    assert "`jira_sync.json` is not written" in dry_run_contract
-    assert "`jira_sync.json` is authoritative only after the confirmed write run" in text
-
-
-def test_workflow_uses_canonical_wrapper_for_jira_preview_and_creation():
-    text = _workflow_text()
-
-    assert JIRA_CREATION_DRY_RUN_COMMAND in text
-    assert JIRA_CREATION_COMMAND in text
-    assert "Do not use a direct `python3` invocation" in text
-
-
-def test_workflow_requires_jira_stages_to_run_in_separate_successive_calls():
-    text = _workflow_text()
-
-    assert "Run each command in a separate tool call" in text
-    assert "waiting for successful completion before starting the next" in text
-    assert "Never batch commands with `Promise.all`" in text
-    assert "only then start the next stage" in text
+    assert "present_conforma_output.py workflow-result" in rules
+    assert "relay its JSON output verbatim" in rules
+    assert "Do not invent a status from intermediate output" in rules

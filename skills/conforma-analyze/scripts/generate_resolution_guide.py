@@ -449,6 +449,26 @@ def _find_default_catalog() -> Path:
     raise FileNotFoundError("Cannot find violation-catalog.yaml. Use --catalog to specify its path.")
 
 
+def record_workflow_artifacts(
+    run_dir: Path,
+    guide_file: Path,
+    todo_file: str | Path | None,
+    analysis_file: str | Path | None,
+) -> None:
+    """Persist generated deliverable paths for final workflow reporting."""
+    artifacts = {
+        "guide_file": guide_file.name,
+        "todo_file": Path(todo_file).name if todo_file else None,
+        "analysis_file": Path(analysis_file).name if analysis_file else None,
+    }
+    conforma_context_ops.put(
+        run_dir,
+        "steps.workflow_result.execution_mode",
+        conforma_context_ops.get(run_dir, "execution_mode", "interactive"),
+    )
+    conforma_context_ops.put(run_dir, "steps.workflow_result.generated_artifacts", artifacts)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate a unified Conforma Resolution Guide")
     parser.add_argument(
@@ -820,6 +840,7 @@ def main() -> int:
         if analysis_output_file:
             step_outputs["analysis_file"] = Path(analysis_output_file).name
         conforma_context_ops.update_step(run_dir, "resolution_guide", "completed", **step_outputs)
+        record_workflow_artifacts(run_dir, output_path, todo_file, analysis_output_file)
 
     print(json.dumps({"output": str(output_path), "release": release}))
     return 0

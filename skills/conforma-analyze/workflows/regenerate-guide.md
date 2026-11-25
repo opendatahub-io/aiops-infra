@@ -6,46 +6,50 @@ No additional references needed.
 
 # Regenerate Guide Workflow
 
-## Regenerate Resolution Guide
+Regenerate the resolution guide and TODO/DONE preview for the **active conforma run** from the data already present in its run directory. This is a rendering workflow; it does not fetch data or repeat analysis.
 
-Re-render the resolution guide and TODO/DONE/WARNINGS preview for the **active conforma run** (the target of the `~/.conforma/.conforma-active` symlink) from the data already present in its run directory. No data is fetched and no inputs are re-analyzed — only the guide rendering is repeated. Use this when the user asks anything like:
-- "Regenerate the resolution guide"
-- "Rerun the resolution guide for the most recent (active) run"
-- "Refresh the guide with the latest rendering logic"
-- "Re-render the guide/TODO/DONE preview"
+The execution mode is read from the active run's `context.yaml`. Do not infer unattended authorization from the current request or another run. An active run explicitly marked `unattended_all_writes` may publish its validated guide without asking. An interactive run keeps its publication question.
 
-The run to act on is always the **active run** — resolved by `~/.conforma/bin/conforma_run.sh` via the `.conforma-active` symlink. Never ask the user which run, which release, or where the files live, and never pass `--release`, `--run-dir`, `--coverage-json`, or output paths as CLI arguments: the script reads all inputs (violations YAML, coverage JSON, CSVs, tooling health, metadata) and output paths from the active run's `context.yaml`.
+## Preconditions
 
-**Do NOT use this workflow** to re-fetch data, re-run coverage, or analyze a new release — those require the full analysis workflow (`workflows/full-analysis.md`). This workflow is rendering-only.
+The active run must have completed inputs and a `steps.resolution_guide` entry. If the active run or required inputs are missing, stop and direct the user to the full analysis workflow. Do not start another run, choose a different run, or reconstruct inputs manually.
 
-### Precondition
+## Steps
 
-The active run must already contain completed inputs. If the `.conforma-active` symlink is missing or the run's `context.yaml` lacks a `steps.resolution_guide` entry (i.e. the guide has never been generated for that run), stop and tell the user to run the full analysis workflow for that release instead. Do not start a new run from this workflow.
-
-### Steps
-
-**Script path convention**: Use `~/.conforma/bin/conforma_run.sh` to resolve the aiops-infra repo root and dispatch to the target Python script. Do NOT use bare `python3` paths — always use the wrapper.
-
-1. **Regenerate the resolution guide**: Run with Bash description: `"Regenerate Conforma resolution guide for active run"`:
+1. Regenerate the guide:
 
    ```bash
    ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/generate_resolution_guide.py
    ```
 
-   This is the complete command — it takes no arguments. On failure (missing inputs, unreadable context.yaml), report the exact error and stop; do not fall back to manual guide composition.
+   The script reads the active context and its recorded mode. It rejects missing or failed required stages. On failure, report the exact script error and stop.
 
-2. **Present the complete TODO/DONE preview and deterministic submission question**: Run `present_conforma_output.py todo-done`. Copy the content between `BEGIN_VERBATIM_TODO_AND_DONE` and `END_VERBATIM_TODO_AND_DONE` verbatim into the response text, rendered as markdown (not in a code block), followed by the question and options between `BEGIN_SUBMISSION_QUESTION` and `END_SUBMISSION_QUESTION`. The agent MUST NOT paste the full guide, omit DONE sections, summarize, or add commentary. The complete report block must appear before the submission question, and the question MUST be asked in a subsequent turn (display-before-question rule).
-
-3. **Offer re-submission** (requires user confirmation — separate turn after step 2): Use the deterministic question emitted by `present_conforma_output.py todo-done`. Do NOT auto-submit.
-
-   The dry-run command remains available when the submission prompt must be regenerated or inspected independently:
+2. Present the complete report preview:
 
    ```bash
-   ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/submit_resolution_guide.py --dry-run
+   ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py todo-done
    ```
 
-   If the user declines, render the `skip_display` field verbatim. If the user confirms, run without `--dry-run`:
+   Relay the complete content between `BEGIN_VERBATIM_TODO_AND_DONE` and `END_VERBATIM_TODO_AND_DONE` verbatim. The presenter also emits either an interactive submission question or an unattended action. Do not reconstruct or summarize the generated report.
+
+3. Preview and, if authorized, publish the guide:
 
    ```bash
    ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/submit_resolution_guide.py
    ```
+
+   This command is read-only by default. In interactive mode, relay its exact question and wait for a positive response. In unattended mode, publish only when the active run and presenter both authorize continuation. If authorized, run:
+
+   ```bash
+   ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/submit_resolution_guide.py --submit
+   ```
+
+   The script verifies the current run's guide, release, environment, metadata, preview fingerprint, and write authorization before publishing. Its existing cleanup and follow-up Jira comments run only after successful publication. If publication fails, report the deterministic result and do not use an alternate write path.
+
+4. Persist and present the final run result:
+
+   ```bash
+   ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/present_conforma_output.py workflow-result
+   ```
+
+   Relay the JSON verbatim. It records the execution mode, stage status, write outcomes, warnings, and artifact paths. A failed or incomplete write cannot be reported as completed.

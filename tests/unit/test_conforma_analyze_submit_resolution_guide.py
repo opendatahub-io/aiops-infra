@@ -17,12 +17,43 @@ import yaml
 import conforma_context_ops
 import submit_resolution_guide as mod
 
+REAL_RESOLVE_WRITE_AUTHORIZATION = conforma_context_ops.resolve_write_authorization
+
+
+@pytest.fixture(autouse=True)
+def authorized_submission_for_github_api_tests(monkeypatch):
+    """Keep legacy GitHub API tests focused on requests, not shared auth state."""
+    monkeypatch.setattr(mod, "_get_github_token", lambda: "test-token")
+    monkeypatch.setattr(
+        conforma_context_ops,
+        "resolve_write_authorization",
+        lambda run_dir, action, fingerprint: {
+            "authorized": True,
+            "source": "test",
+            "preview_fingerprint": fingerprint,
+        },
+    )
+
 
 @pytest.fixture
-def sample_guide(tmp_path):
-    """Create a sample resolution guide file."""
-    guide = tmp_path / "conforma-resolution-guide.md"
+def sample_guide(tmp_path, monkeypatch):
+    """Create a guide artifact in an active run context."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    guide = run_dir / "conforma-resolution-guide.md"
     guide.write_text("# Test Guide\n\nSome content.", encoding="utf-8")
+    conforma_context_ops.create(
+        run_dir,
+        {
+            "application": {"release": "rhoai-3.5-ea.2"},
+            "environment": "prod",
+            "steps": {"resolution_guide": {"status": "completed", "guide_file": guide.name}},
+        },
+    )
+    work_dir = tmp_path / ".conforma"
+    work_dir.mkdir()
+    (work_dir / ".conforma-active").symlink_to(run_dir)
+    monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
     return guide
 
 
@@ -55,7 +86,6 @@ class TestDryRun:
                 guide_file=str(sample_guide),
                 release="rhoai-3.5-ea.2",
                 environment="prod",
-                dry_run=True,
             )
             mock_get.assert_not_called()
             mock_put.assert_not_called()
@@ -68,19 +98,18 @@ class TestDryRun:
     def test_dry_run_targets_environment_dir(self, sample_guide):
         result = mod.submit_resolution_guide(
             guide_file=str(sample_guide),
-            release="rhoai-3.4",
+            release="rhoai-3.5-ea.2",
             environment="prod",
-            dry_run=True,
         )
         assert result["target_path"] == "prod/conforma-resolution-guide.md"
-        assert result["branch"] == "rhoai-3.4"
+        assert result["branch"] == "rhoai-3.5-ea.2"
 
     def test_dry_run_stage_environment(self, sample_guide):
+        conforma_context_ops.put(sample_guide.parent, "environment", "stage")
         result = mod.submit_resolution_guide(
             guide_file=str(sample_guide),
             release="rhoai-3.5-ea.2",
             environment="stage",
-            dry_run=True,
         )
         assert result["target_path"] == "stage/conforma-resolution-guide.md"
         assert "stage" in result["url"]
@@ -88,9 +117,8 @@ class TestDryRun:
     def test_dry_run_includes_local_guide_file(self, sample_guide):
         result = mod.submit_resolution_guide(
             guide_file=str(sample_guide),
-            release="rhoai-3.5",
+            release="rhoai-3.5-ea.2",
             environment="prod",
-            dry_run=True,
         )
         assert "local_guide_file" in result
         assert result["local_guide_file"] == str(sample_guide)
@@ -98,9 +126,8 @@ class TestDryRun:
     def test_dry_run_includes_skip_display_with_link(self, sample_guide):
         result = mod.submit_resolution_guide(
             guide_file=str(sample_guide),
-            release="rhoai-3.5",
+            release="rhoai-3.5-ea.2",
             environment="prod",
-            dry_run=True,
         )
         assert "skip_display" in result
         assert sample_guide.name in result["skip_display"]
@@ -120,6 +147,7 @@ class TestFileNotFound:
 
 class TestBranchCheck:
     def test_branch_not_found(self, sample_guide):
+        conforma_context_ops.put(sample_guide.parent, "application.release", "rhoai-99.99")
         branch_resp = MagicMock(status_code=404)
         with (
             patch.object(mod, "_get_github_token", return_value="token"),
@@ -129,6 +157,7 @@ class TestBranchCheck:
                 guide_file=str(sample_guide),
                 release="rhoai-99.99",
                 environment="prod",
+                submit=True,
             )
         assert "error" in result
         assert "not found" in result["error"].lower()
@@ -248,6 +277,7 @@ class TestCreateNewFile:
                 guide_file=str(sample_guide),
                 release="rhoai-3.5-ea.2",
                 environment="prod",
+                submit=True,
             )
 
         assert result["committed"] is True
@@ -283,6 +313,7 @@ class TestUpdateExistingFile:
                 guide_file=str(sample_guide),
                 release="rhoai-3.5-ea.2",
                 environment="prod",
+                submit=True,
             )
 
         assert result["committed"] is True
@@ -341,16 +372,15 @@ class TestEnvironmentTargetPath:
             guide_file=str(sample_guide),
             release="rhoai-3.5-ea.2",
             environment="prod",
-            dry_run=True,
         )
         assert result["target_path"] == "prod/conforma-resolution-guide.md"
 
     def test_stage_targets_stage_dir(self, sample_guide):
+        conforma_context_ops.put(sample_guide.parent, "environment", "stage")
         result = mod.submit_resolution_guide(
             guide_file=str(sample_guide),
             release="rhoai-3.5-ea.2",
             environment="stage",
-            dry_run=True,
         )
         assert result["target_path"] == "stage/conforma-resolution-guide.md"
 
@@ -359,7 +389,6 @@ class TestEnvironmentTargetPath:
             guide_file=str(sample_guide),
             release="rhoai-3.5-ea.2",
             environment="prod",
-            dry_run=True,
         )
         assert "error" not in result
 
@@ -386,6 +415,7 @@ class TestErrorHandling:
                 guide_file=str(sample_guide),
                 release="rhoai-3.5-ea.2",
                 environment="prod",
+                submit=True,
             )
 
         assert "error" in result
@@ -399,7 +429,10 @@ class TestErrorHandling:
             patch.object(mod.requests, "put", side_effect=mod.requests.RequestException("offline")),
         ):
             result = mod.submit_resolution_guide(
-                str(sample_guide), "rhoai-3.5", "prod"
+                str(sample_guide),
+                "rhoai-3.5-ea.2",
+                "prod",
+                submit=True,
             )
         assert result == {"error": "GitHub API request failed: offline", "committed": False}
 
@@ -412,7 +445,7 @@ class TestErrorHandling:
             patch.object(mod, "_get_existing_file_sha", return_value=None),
             patch.object(mod.requests, "put", return_value=response),
         ):
-            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5-ea.2", "prod", submit=True)
         assert "protected" in result["error"].lower()
         assert "PR mode" in result["error"]
 
@@ -426,7 +459,7 @@ class TestErrorHandling:
             patch.object(mod, "_get_existing_file_sha", return_value=None),
             patch.object(mod.requests, "put", return_value=response),
         ):
-            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5-ea.2", "prod", submit=True)
         expected = text or "Unknown error"
         assert result["error"] == f"GitHub API error 500: {expected}"
 
@@ -439,9 +472,9 @@ class TestErrorHandling:
             patch.object(mod, "_get_existing_file_sha", return_value=None),
             patch.object(mod.requests, "put", return_value=response),
         ):
-            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5-ea.2", "prod", submit=True)
         assert result["committed"] is True
-        assert result["url"].endswith("/rhoai-3.5/prod/conforma-resolution-guide.md")
+        assert result["url"].endswith("/rhoai-3.5-ea.2/prod/conforma-resolution-guide.md")
         assert result["sha"] == ""
 
 
@@ -457,7 +490,11 @@ class TestCleanup:
             patch.object(mod.requests, "delete", return_value=MagicMock(status_code=200)) as delete,
         ):
             result = mod.submit_resolution_guide(
-                str(sample_guide), "rhoai-3.5-ea.2", "prod", metadata_file=str(sample_metadata)
+                str(sample_guide),
+                "rhoai-3.5-ea.2",
+                "prod",
+                metadata_file=str(sample_metadata),
+                submit=True,
             )
         assert result["cleaned_up"] == [
             "prod/future/build_type_latest/conforma-violations-resolution-guide.md",
@@ -483,7 +520,7 @@ class TestCleanup:
             patch.object(mod.requests, "put", return_value=response),
             patch.object(mod.requests, "delete") as delete,
         ):
-            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5-ea.2", "prod", submit=True)
         assert result["target_path"] == "prod/conforma-resolution-guide.md"
         delete.assert_not_called()
 
@@ -522,6 +559,7 @@ class TestDeleteFile:
                 guide_file=str(sample_guide),
                 release="rhoai-3.5-ea.2",
                 environment="prod",
+                submit=True,
             )
 
     def test_request_failure_returns_error(self, sample_guide):
@@ -530,7 +568,7 @@ class TestDeleteFile:
             patch.object(mod.requests, "get", return_value=MagicMock(status_code=200)),
             patch.object(mod.requests, "put", side_effect=mod.requests.RequestException("offline")),
         ):
-            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5", "prod")
+            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5-ea.2", "prod", submit=True)
         assert result == {"error": "GitHub API request failed: offline", "committed": False}
 
     def test_protected_branch_error_is_actionable(self, sample_guide):
@@ -541,7 +579,9 @@ class TestDeleteFile:
         assert "protected" in result["error"].lower()
         assert "PR mode" in result["error"]
 
-    @pytest.mark.parametrize("json_side_effect, text", [(ValueError("bad json"), "plain error"), (ValueError("bad json"), "")])
+    @pytest.mark.parametrize(
+        "json_side_effect, text", [(ValueError("bad json"), "plain error"), (ValueError("bad json"), "")]
+    )
     def test_api_error_handles_non_json_response(self, sample_guide, json_side_effect, text):
         response = MagicMock(status_code=500, text=text)
         response.json.side_effect = json_side_effect
@@ -564,10 +604,14 @@ class TestDeleteFile:
             patch.object(mod, "_check_branch_exists", return_value=True),
             patch.object(mod, "_get_existing_file_sha", return_value=None),
             patch.object(mod.requests, "put", return_value=response),
-            patch.object(mod, "_delete_file_if_exists", side_effect=[{"deleted": "old.md"}, {"deleted": "root.md"}]) as delete,
+            patch.object(
+                mod, "_delete_file_if_exists", side_effect=[{"deleted": "old.md"}, {"deleted": "root.md"}]
+            ) as delete,
             patch.object(mod, "_get_github_token", return_value="token"),
         ):
-            result = mod.submit_resolution_guide(str(sample_guide), "rhoai-3.5-ea.2", "prod", metadata_file=str(sample_metadata))
+            result = mod.submit_resolution_guide(
+                str(sample_guide), "rhoai-3.5-ea.2", "prod", metadata_file=str(sample_metadata), submit=True
+            )
         assert result["cleaned_up"] == ["old.md", "root.md"]
         assert delete.call_count == 2
 
@@ -586,6 +630,7 @@ class TestDeleteFile:
                 "rhoai-3.5-ea.2",
                 "prod",
                 metadata_file=str(sample_metadata),
+                submit=True,
             )
         assert "cleaned_up" not in result
         assert delete.call_count == 2
@@ -627,16 +672,16 @@ class TestContextIntegration:
         """Zero-arg invocation resolves guide, release, environment from context."""
         run_dir, work_dir = self._setup_run_with_guide(tmp_path)
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
 
         rc = mod.main()
         assert rc == 0
 
     def test_updates_context_after_submit(self, tmp_path, monkeypatch):
-        """Non-dry-run submit records steps.submit in context."""
+        """Explicit submission records its result in the active run context."""
         run_dir, work_dir = self._setup_run_with_guide(tmp_path)
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--submit"])
 
         branch_resp = MagicMock(status_code=200)
         contents_resp = MagicMock(status_code=404)
@@ -660,11 +705,19 @@ class TestContextIntegration:
         ctx = conforma_context_ops.load(run_dir)
         assert ctx["steps"]["submit"]["status"] == "completed"
 
+    def test_submit_error_is_persisted_as_failed(self, tmp_path, monkeypatch):
+        run_dir, work_dir = self._setup_run_with_guide(tmp_path)
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--submit"])
+        with patch.object(mod, "submit_resolution_guide", return_value={"error": "denied", "committed": False}):
+            assert mod.main() == 1
+
+        assert conforma_context_ops.get(run_dir, "steps.submit.status") == "failed"
+
     def test_cli_overrides_context(self, tmp_path, monkeypatch):
         """Explicit CLI args override context values."""
         run_dir, work_dir = self._setup_run_with_guide(tmp_path)
-        guide = tmp_path / "other-guide.md"
-        guide.write_text("# Other\n\nContent.", encoding="utf-8")
+        guide = run_dir / "conforma-resolution-guide.md"
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
         monkeypatch.setattr(
             "sys.argv",
@@ -676,7 +729,6 @@ class TestContextIntegration:
                 "rhoai-3.4",
                 "--environment",
                 "stage",
-                "--dry-run",
             ],
         )
 
@@ -686,7 +738,7 @@ class TestContextIntegration:
     def test_no_context_requires_explicit_args(self, tmp_path, monkeypatch):
         """Without context and without required args, main() exits with error."""
         monkeypatch.setenv("CONFORMA_WORKDIR", str(tmp_path / "empty"))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
 
         with pytest.raises(SystemExit):
             mod.main()
@@ -705,7 +757,7 @@ class TestContextIntegration:
         context["steps"]["resolution_guide"]["guide_file"] = "alternate.md"
         (run_dir / "context.yaml").write_text(yaml.dump(context), encoding="utf-8")
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
         assert mod.main() == 0
 
     def test_context_without_guide_file_returns_one(self, tmp_path, monkeypatch, capsys):
@@ -715,7 +767,7 @@ class TestContextIntegration:
         context["steps"]["resolution_guide"].pop("guide_file")
         (run_dir / "context.yaml").write_text(yaml.dump(context), encoding="utf-8")
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
         assert mod.main() == 1
         assert "--guide-file is required" in capsys.readouterr().err
 
@@ -727,7 +779,7 @@ class TestContextIntegration:
         )
         monkeypatch.setattr(mod.conforma_context_ops, "load", lambda value: (_ for _ in ()).throw(FileNotFoundError))
         monkeypatch.setattr(mod.conforma_context_ops, "resolve_arg", lambda *args: "value")
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
         assert mod.main() == 1
         assert "--guide-file is required" in capsys.readouterr().err
 
@@ -738,10 +790,18 @@ class TestContextIntegration:
             lambda value: (_ for _ in ()).throw(FileNotFoundError("no active run")),
         )
         monkeypatch.setattr(mod.conforma_context_ops, "load", lambda value: (_ for _ in ()).throw(FileNotFoundError))
-        monkeypatch.setattr("sys.argv", [
-            "submit_resolution_guide.py", "--guide-file", str(sample_guide),
-            "--release", "rhoai-3.5", "--environment", "prod",
-        ])
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "submit_resolution_guide.py",
+                "--guide-file",
+                str(sample_guide),
+                "--release",
+                "rhoai-3.5",
+                "--environment",
+                "prod",
+            ],
+        )
         with patch.object(mod, "submit_resolution_guide", return_value={"error": "failed", "committed": False}):
             assert mod.main() == 1
         assert "ERROR: failed" in capsys.readouterr().err
@@ -750,7 +810,7 @@ class TestContextIntegration:
         run_dir, work_dir = self._setup_run_with_guide(tmp_path)
         (run_dir / "fetch-metadata.json").write_text("{}", encoding="utf-8")
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
         with patch.object(mod, "submit_resolution_guide", wraps=mod.submit_resolution_guide) as submit:
             assert mod.main() == 0
         assert submit.call_args.kwargs["metadata_file"] == str(run_dir / "fetch-metadata.json")
@@ -761,7 +821,7 @@ class TestContextIntegration:
         monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda value: run_dir)
         monkeypatch.setattr(mod.conforma_context_ops, "load", lambda value: {})
         monkeypatch.setattr(mod.conforma_context_ops, "resolve_arg", lambda *args: "value")
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
         assert mod.main() == 1
         assert "--guide-file is required" in capsys.readouterr().err
 
@@ -772,15 +832,23 @@ class TestContextIntegration:
         context["steps"]["resolution_guide"].pop("guide_file")
         (run_dir / "context.yaml").write_text(yaml.dump(context), encoding="utf-8")
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
         assert mod.main() == 1
         assert "--guide-file is required" in capsys.readouterr().err
 
     def test_module_entry_point_exits_successfully(self, sample_guide, monkeypatch):
-        monkeypatch.setattr("sys.argv", [
-            "submit_resolution_guide.py", "--guide-file", str(sample_guide),
-            "--release", "rhoai-3.5", "--environment", "prod", "--dry-run",
-        ])
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "submit_resolution_guide.py",
+                "--guide-file",
+                str(sample_guide),
+                "--release",
+                "rhoai-3.5",
+                "--environment",
+                "prod",
+            ],
+        )
         with pytest.raises(SystemExit) as raised:
             runpy.run_path(mod.__file__, run_name="__main__")
         assert raised.value.code == 0
@@ -932,7 +1000,7 @@ class TestSubmitGuideUrlCommentIntegration:
             encoding="utf-8",
         )
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--submit"])
 
         fake = MagicMock()
         fake.add_guide_url_comment.return_value = ["guide-commented RHOAIENG-1"]
@@ -949,7 +1017,7 @@ class TestSubmitGuideUrlCommentIntegration:
             encoding="utf-8",
         )
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--submit"])
 
         fake = MagicMock()
         with self._committed_submit_context(), patch.dict("sys.modules", {"conforma_jira_ticket_ops": fake}):
@@ -965,7 +1033,7 @@ class TestSubmitGuideUrlCommentIntegration:
             encoding="utf-8",
         )
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--dry-run"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
 
         fake = MagicMock()
         with patch.dict("sys.modules", {"conforma_jira_ticket_ops": fake}):
@@ -981,7 +1049,7 @@ class TestSubmitGuideUrlCommentIntegration:
             encoding="utf-8",
         )
         monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
-        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py"])
+        monkeypatch.setattr("sys.argv", ["submit_resolution_guide.py", "--submit"])
 
         fake = MagicMock()
         fake.add_guide_url_comment.side_effect = RuntimeError("jira down")
@@ -992,3 +1060,316 @@ class TestSubmitGuideUrlCommentIntegration:
         assert rc == 0
         ctx = conforma_context_ops.load(run_dir)
         assert ctx["steps"]["submit"]["status"] == "completed"
+
+
+class TestUnattendedSubmission:
+    def _create_run(self, tmp_path, execution_mode="interactive"):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        guide = run_dir / "conforma-resolution-guide.md"
+        guide.write_text("# Guide\n\nValidated content.\n", encoding="utf-8")
+        context = {
+            "execution_mode": execution_mode,
+            "application": {"release": "rhoai-3.5"},
+            "environment": "prod",
+            "steps": {
+                "resolution_guide": {
+                    "status": "completed",
+                    "guide_file": guide.name,
+                },
+            },
+        }
+        conforma_context_ops.create(run_dir, context)
+        return run_dir, guide
+
+    def _activate_real_authorization(self, run_dir, monkeypatch):
+        work_dir = run_dir.parent / ".conforma"
+        work_dir.mkdir(exist_ok=True)
+        (work_dir / ".conforma-active").symlink_to(run_dir)
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr(
+            conforma_context_ops,
+            "resolve_write_authorization",
+            REAL_RESOLVE_WRITE_AUTHORIZATION,
+        )
+
+    def _successful_github_response(self):
+        branch = MagicMock(status_code=200)
+        absent_file = MagicMock(status_code=404)
+        published = MagicMock(status_code=201)
+        published.json.return_value = {"content": {"html_url": "https://guide", "sha": "published-sha"}}
+
+        def get_response(url, **kwargs):
+            return branch if "/branches/" in url else absent_file
+
+        return get_response, published
+
+    def test_default_submission_is_read_only_preview(self, tmp_path):
+        run_dir, guide = self._create_run(tmp_path)
+        with (
+            patch.object(mod.requests, "get") as mock_get,
+            patch.object(mod.requests, "put") as mock_put,
+            patch.object(mod.requests, "delete") as mock_delete,
+        ):
+            result = mod.submit_resolution_guide(
+                str(guide),
+                "rhoai-3.5",
+                "prod",
+                run_dir=run_dir,
+            )
+
+        mock_get.assert_not_called()
+        mock_put.assert_not_called()
+        mock_delete.assert_not_called()
+        assert result["dry_run"] is True
+        assert result["preview_fingerprint"]
+        assert (
+            conforma_context_ops.get(run_dir, "steps.resolution_guide.preview_fingerprint")
+            == result["preview_fingerprint"]
+        )
+
+    def test_unattended_preview_omits_confirmation_question(self, tmp_path):
+        run_dir, guide = self._create_run(tmp_path, execution_mode="unattended_all_writes")
+
+        result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", run_dir=run_dir)
+
+        assert result["unattended_action"] == "continue"
+        assert "question_text" not in result
+        assert "question_options" not in result
+
+    def test_submit_without_authorization_makes_no_github_writes(self, tmp_path, monkeypatch):
+        run_dir, guide = self._create_run(tmp_path)
+        preview = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", run_dir=run_dir)
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "resolve_write_authorization",
+            lambda *args, **kwargs: {"authorized": False, "reason": "interactive_confirmation_required"},
+        )
+        with (
+            patch.object(mod.requests, "get") as mock_get,
+            patch.object(mod.requests, "put") as mock_put,
+            patch.object(mod.requests, "delete") as mock_delete,
+        ):
+            result = mod.submit_resolution_guide(
+                str(guide),
+                "rhoai-3.5",
+                "prod",
+                submit=True,
+                run_dir=run_dir,
+            )
+
+        mock_get.assert_not_called()
+        mock_put.assert_not_called()
+        mock_delete.assert_not_called()
+        assert result["committed"] is False
+        assert "authorization" in result["error"]
+        assert preview["preview_fingerprint"] == conforma_context_ops.get(
+            run_dir, "steps.resolution_guide.preview_fingerprint"
+        )
+
+    def test_submit_rejects_release_that_differs_from_active_run(self, tmp_path):
+        run_dir, guide = self._create_run(tmp_path)
+        with (
+            patch.object(mod.requests, "get") as mock_get,
+            patch.object(mod, "_get_github_token", return_value="test-token"),
+        ):
+            result = mod.submit_resolution_guide(
+                str(guide),
+                "rhoai-3.4",
+                "prod",
+                submit=True,
+                run_dir=run_dir,
+            )
+
+        mock_get.assert_not_called()
+        assert result["committed"] is False
+        assert "does not match the active run" in result["error"]
+
+    def test_submit_rejects_missing_metadata_file(self, tmp_path):
+        run_dir, guide = self._create_run(tmp_path)
+        missing_metadata = tmp_path / "missing-fetch-metadata.json"
+        with (
+            patch.object(mod.requests, "get") as mock_get,
+            patch.object(mod, "_get_github_token", return_value="test-token"),
+        ):
+            result = mod.submit_resolution_guide(
+                str(guide),
+                "rhoai-3.5",
+                "prod",
+                submit=True,
+                metadata_file=str(missing_metadata),
+                run_dir=run_dir,
+            )
+
+        mock_get.assert_not_called()
+        assert result["committed"] is False
+        assert "metadata" in result["error"].lower()
+
+    @pytest.mark.parametrize(
+        "metadata_payload",
+        [
+            {},
+            {"releases": {"rhoai-3.5": {}}},
+            {"releases": {"rhoai-3.5": {"source_path": ""}}},
+        ],
+    )
+    def test_submit_rejects_incomplete_metadata(self, tmp_path, metadata_payload):
+        run_dir, guide = self._create_run(tmp_path)
+        metadata_file = tmp_path / "fetch-metadata.json"
+        metadata_file.write_text(json.dumps(metadata_payload), encoding="utf-8")
+        with (
+            patch.object(mod.requests, "get") as mock_get,
+            patch.object(mod, "_get_github_token", return_value="test-token"),
+        ):
+            result = mod.submit_resolution_guide(
+                str(guide),
+                "rhoai-3.5",
+                "prod",
+                submit=True,
+                metadata_file=str(metadata_file),
+                run_dir=run_dir,
+            )
+
+        mock_get.assert_not_called()
+        assert result["committed"] is False
+        assert "metadata" in result["error"].lower()
+
+    @pytest.mark.parametrize(
+        "context",
+        [
+            [],
+            {"steps": "malformed"},
+            {"steps": {"resolution_guide": {"status": "pending"}}},
+            {"steps": {"resolution_guide": {"status": "completed"}}},
+            {
+                "steps": {
+                    "resolution_guide": {
+                        "status": "completed",
+                        "guide_file": "/different/run/guide.md",
+                    },
+                },
+            },
+        ],
+    )
+    def test_preview_rejects_invalid_or_unrelated_generated_guide(self, tmp_path, monkeypatch, context):
+        run_dir, guide = self._create_run(tmp_path)
+        monkeypatch.setattr(mod.conforma_context_ops, "load", lambda path: context)
+
+        result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", run_dir=run_dir)
+
+        assert result["committed"] is False
+        assert "error" in result
+
+    def test_submit_rejects_unsupported_execution_mode(self, tmp_path):
+        run_dir, guide = self._create_run(tmp_path, execution_mode="unknown")
+
+        result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", submit=True, run_dir=run_dir)
+
+        assert result["committed"] is False
+        assert "unsupported execution mode" in result["error"]
+
+    def test_submit_without_active_run_makes_no_github_request(self, tmp_path, monkeypatch):
+        guide = tmp_path / "guide.md"
+        guide.write_text("# Guide\n", encoding="utf-8")
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "discover_run_dir",
+            lambda value=None: (_ for _ in ()).throw(FileNotFoundError("missing active run")),
+        )
+        with patch.object(mod.requests, "get") as get:
+            result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", submit=True)
+
+        get.assert_not_called()
+        assert result["committed"] is False
+        assert "No active Conforma run" in result["error"]
+
+    def test_preview_without_active_run_remains_read_only(self, tmp_path, monkeypatch):
+        guide = tmp_path / "guide.md"
+        guide.write_text("# Guide\n", encoding="utf-8")
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "discover_run_dir",
+            lambda value=None: (_ for _ in ()).throw(FileNotFoundError("missing active run")),
+        )
+
+        result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod")
+
+        assert result["dry_run"] is True
+        assert result["committed"] is False
+
+    def test_submit_without_discovered_run_fails_closed(self, tmp_path, monkeypatch):
+        guide = tmp_path / "guide.md"
+        guide.write_text("# Guide\n", encoding="utf-8")
+        monkeypatch.setattr(mod.conforma_context_ops, "discover_run_dir", lambda value=None: None)
+        monkeypatch.setattr(mod, "_validate_generated_guide", lambda run_dir, guide_path: {})
+
+        result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", submit=True)
+
+        assert result["committed"] is False
+        assert "requires an active Conforma run" in result["error"]
+
+    def test_submit_rejects_environment_that_differs_from_active_run(self, tmp_path):
+        run_dir, guide = self._create_run(tmp_path)
+        with patch.object(mod.requests, "get") as get:
+            result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "stage", submit=True, run_dir=run_dir)
+
+        get.assert_not_called()
+        assert result["committed"] is False
+        assert "environment does not match" in result["error"]
+
+    def test_unattended_authorization_publishes_current_preview(self, tmp_path, monkeypatch):
+        run_dir, guide = self._create_run(tmp_path, execution_mode="unattended_all_writes")
+        self._activate_real_authorization(run_dir, monkeypatch)
+        preview = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", run_dir=run_dir)
+        get_response, published = self._successful_github_response()
+        with (
+            patch.object(mod.requests, "get", side_effect=get_response),
+            patch.object(mod.requests, "put", return_value=published) as put,
+            patch.object(mod.requests, "delete", return_value=MagicMock(status_code=404)),
+        ):
+            result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", submit=True, run_dir=run_dir)
+
+        assert result["committed"] is True
+        assert result["preview_fingerprint"] == preview["preview_fingerprint"]
+        assert result["write_authorization"]["source"] == "unattended_policy"
+        put.assert_called_once()
+
+    def test_interactive_authorization_publishes_confirmed_preview(self, tmp_path, monkeypatch):
+        run_dir, guide = self._create_run(tmp_path)
+        self._activate_real_authorization(run_dir, monkeypatch)
+        preview = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", run_dir=run_dir)
+        conforma_context_ops.put(run_dir, "steps.resolution_guide.decision", "confirmed")
+        conforma_context_ops.put(
+            run_dir,
+            "steps.resolution_guide.decision_preview_fingerprint",
+            preview["preview_fingerprint"],
+        )
+        get_response, published = self._successful_github_response()
+        with (
+            patch.object(mod.requests, "get", side_effect=get_response),
+            patch.object(mod.requests, "put", return_value=published) as put,
+            patch.object(mod.requests, "delete", return_value=MagicMock(status_code=404)),
+        ):
+            result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", submit=True, run_dir=run_dir)
+
+        assert result["committed"] is True
+        assert result["write_authorization"]["source"] == "interactive_confirmation"
+        put.assert_called_once()
+
+    def test_changed_guide_blocks_unattended_write(self, tmp_path, monkeypatch):
+        run_dir, guide = self._create_run(tmp_path, execution_mode="unattended_all_writes")
+        self._activate_real_authorization(run_dir, monkeypatch)
+        mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", run_dir=run_dir)
+        guide.write_text("# Changed after preview\n", encoding="utf-8")
+        with (
+            patch.object(mod.requests, "get") as get,
+            patch.object(mod.requests, "put") as put,
+            patch.object(mod.requests, "delete") as delete,
+        ):
+            result = mod.submit_resolution_guide(str(guide), "rhoai-3.5", "prod", submit=True, run_dir=run_dir)
+
+        get.assert_not_called()
+        put.assert_not_called()
+        delete.assert_not_called()
+        assert result["committed"] is False
+        assert "stale_preview" in result["error"]

@@ -1,7 +1,6 @@
 ---
 name: conforma-analyze
 description: Fetch and expose RHOAI Conforma violation report data from conforma-reporter. Trace when specific violations appeared or disappeared via CSV git history. Handles violation analysis and deterministic report cross-reference with Jira and GitLab Merge Requests, but not policy exception management.
-allowed-tools: Bash(python3:*,bash:*,git:*)
 user-invocable: true
 ---
 
@@ -11,7 +10,7 @@ Fetch and expose Conforma violation report data for RHOAI releases. This skill r
 
 ## HARD RULE: No Custom Analysis
 
-**Every conforma report analysis MUST follow the complete deterministic workflow (steps 1–7) below. No exceptions.**
+**Every Conforma report analysis MUST follow the complete deterministic workflow (steps 0–13) in `workflows/full-analysis.md`. No exceptions.**
 
 Prohibited actions — the agent MUST NEVER:
 - Run `analyze_csv_report.py --csv <file>` directly to produce ad-hoc summaries
@@ -23,11 +22,19 @@ Prohibited actions — the agent MUST NEVER:
 - Interpret, reformat, or summarize script output
 - Write its own version of the resolution guide instead of rendering the script-generated file verbatim
 - Show only a subset of violations (e.g. only "uncovered" ones) — the FULL guide for ALL violations must be presented
-- Ask the user about submission (step 12) before the full guide content has been rendered in a response
+- In interactive mode, ask about submission before the complete generated TODO/DONE preview is presented
+
+## Execution modes
+
+Interactive mode is the default. It presents generated confirmation questions and waits for the user's response before applying Jira changes or publishing the guide.
+
+Select `unattended-all-writes` explicitly when initializing a run to let the scripts continue without questions and authorize the existing Jira and GitHub write stages after their current-run preview and authorization checks pass. The choice is persisted in that run's `context.yaml`; it does not carry over to another run. Unattended execution stops on ambiguous release data, failed required checks, invalid artifacts, missing authentication, unsafe tooling health, or any failed script stage. It must not switch to manual analysis.
+
+The run initializer accepts `--execution-mode unattended-all-writes`. Omit this option for interactive mode. A running workflow reads the persisted mode; do not infer it from the request or an earlier run.
 
 **Output presentation**: See [script-output-presentation.md](../references/script-output-presentation.md). In short: plain-text output goes in a code block (copy-to-clipboard), markdown output is rendered directly. Content is always verbatim — no LLM interpretation. If output is not informative enough, the fix belongs in the script.
 
-**Presentation gate**: Use `present_conforma_output.py context-confirmation` immediately after release-context resolution, `present_conforma_output.py jira-creation` immediately after the Jira dry-run, and `present_conforma_output.py todo-done` after resolution-guide generation. These presenter modes are the only scripts that add presentation markers or relay-envelope instructions. Relay their complete marked output verbatim; never relay resolver JSON, skip the Jira creation question, stop after the TODO group, omit DONE sections, reconstruct, summarize, or replace any generated table with prose. For Jira creation, use only the emitted `question_text` and `question_options`; the exact positive option is `Yes, create Jira tickets`.
+**Presentation gate**: Use `present_conforma_output.py context-confirmation` immediately after release-context resolution, `present_conforma_output.py jira-creation` immediately after the Jira preview, and `present_conforma_output.py todo-done` after resolution-guide generation. These presenter modes are the only scripts that add presentation markers or relay-envelope instructions. Relay their complete marked output verbatim; never relay resolver JSON, stop after the TODO group, omit DONE sections, reconstruct, summarize, or replace any generated table with prose. In interactive mode, use the emitted `question_text` and `question_options` without changing them. In unattended mode, follow the emitted `UNATTENDED_ACTION` and do not request input.
 
 If the user only asks "does a report exist?" — answer the existence question (branch check + fetch attempt) and then **ask** whether to run the full analysis. Never produce partial analysis output as a substitute for the full workflow.
 
@@ -43,11 +50,11 @@ Internal parallelism implemented by a deterministic workflow script, such as ind
 
 If a command reports `script not found` or a path under `~/.conforma/bin` instead of the repository root, STOP. Report the exact command and error, then retry only the canonical `~/.conforma/bin/conforma_run.sh <script-path> [args...]` command after confirming the wrapper's resolved repository root. Never bypass the wrapper or switch to manual exploration.
 
-For a `CONFORMA_RUNTIME_FAILURE=` marker, follow the exact one-time, user-approved elevated-execution retry contract in `skills/conforma/SKILL.md`. A long-task result marked `origin: long_task` and `retryable: false` is terminal: report its log and do not relaunch the target.
+For a `CONFORMA_RUNTIME_FAILURE=` marker, interactive mode follows the exact one-time, user-approved elevated-execution retry contract in `skills/conforma/SKILL.md`. Unattended mode must not request elevated execution; report the exact command, marker, and error, then stop. A long-task result marked `origin: long_task` and `retryable: false` is terminal in both modes: report its log and do not relaunch the target.
 
 ### Required prerequisite-failure presentation
 
-The prerequisite command returns a JSON object even when it exits with status 1. On a required-check failure, always present its `display` field verbatim first. That field is the authoritative, deterministic remediation message and must not be reduced to a generic authentication summary. After displaying it, report the exact failed check and error, then stop and ask the user to choose the applicable Script Failure Policy option.
+The prerequisite command returns a JSON object even when it exits with status 1. On a required-check failure, always present its `display` field verbatim first. That field is the authoritative, deterministic remediation message and must not be reduced to a generic authentication summary. Then report the exact failed check and error. In interactive mode, ask the user to choose the applicable Script Failure Policy option. In unattended mode, stop without asking a question or continuing with a partial report.
 
 ---
 
@@ -65,7 +72,7 @@ When presenting violation data — whether standalone or when handing off to the
 
 **Output presentation:** Read and follow [`skills/references/script-output-presentation.md`](../references/script-output-presentation.md) — all script output must be presented verbatim using the format rules defined there.
 
-**Step 0 — Initialize run**: Before running any script, initialize a conforma run with `init_conforma_run.py` (see `workflows/full-analysis.md`). This creates `context.yaml` with `aiops_infra_root` and `user_query`, and is the **only command where user input appears on the command line**. All subsequent steps use fixed commands that read parameters from `context.yaml`. The prerequisites check (step 1) persists auth results, including Slack availability, to `context.yaml` via `update_step()`. Slack coverage is disabled by default. Published-policy `ec validate` coverage is mandatory for ordinary analysis and builds each policy reference from `metadata.namespace` and `metadata.name` in the refreshed policy file resolved into `context.yaml`. All `python3` commands below use `$_R` as the repo root prefix, resolved from `context.yaml`.
+**Step 0 — Initialize run**: Before running any analysis script, initialize a conforma run with `init_conforma_run.py` (see `workflows/full-analysis.md`). This creates `context.yaml` with `aiops_infra_root`, `user_query`, and the selected execution mode. The bootstrap command is the one direct pre-wrapper setup command; all workflow commands after it use `~/.conforma/bin/conforma_run.sh`. The initializer is the only workflow command where user input appears on the command line. All subsequent steps use fixed commands that read parameters from `context.yaml`. The prerequisites check (step 1) persists authentication results, including Slack availability, to `context.yaml` via `update_step()`. Slack coverage is disabled by default. Published-policy Conforma validation coverage is mandatory for ordinary analysis and builds each policy reference from `metadata.namespace` and `metadata.name` in the refreshed policy file resolved into `context.yaml`.
 
 **Always run the unified prerequisite check first**:
 

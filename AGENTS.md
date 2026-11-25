@@ -90,10 +90,12 @@ When a deterministic script or skill workflow fails (import errors, missing depe
 1. **Stop** -- do not silently fall back to manual exploration, ad-hoc cloning, or AI-improvised alternatives.
 2. **Preserve remediation output** -- if the script returns structured output containing a `display`, `instructions`, `fix`, or equivalent user-facing field, relay that field verbatim before adding any failure explanation. Never replace deterministic remediation instructions with a generic summary such as “fix authentication”.
 3. **Report** -- tell the user which script failed, the exact error, and what step of the workflow was interrupted.
-4. **Ask** -- present the user with three choices:
+4. **Ask** -- for interactive workflows, present the user with three choices:
    - **(Recommended)** Fix the underlying script/skill issue and retry the deterministic path.
    - File a GitHub issue for the skill maintainer with full error context.
    - Proceed with AI-assisted manual exploration, with the explicit warning that results may be incomplete, inconsistent, or different from the established workflow output.
+
+For a `conforma-analyze` run that explicitly persists `unattended_all_writes`, do not ask a question after failure. Relay deterministic remediation, report the exact script error and interrupted step, then stop without manual exploration or downstream workflow steps.
 
 The deterministic scripted path is always the default. Manual exploration is a last resort that requires explicit user consent.
 
@@ -132,7 +134,7 @@ Follow them in ALL generated content — code, comments, commit messages, docume
 - **Maximum determinism**: All logic MUST live in scripts. The AI presents script output verbatim. Leave nothing to LLM interpretation.
 - **Conforma routing**: Every ordinary Conforma report, status, violation, scan, or "what is failing" request MUST enter through the `conforma` skill and route to `conforma-analyze`. Do not invoke `conforma-report-fetch` or its scripts directly for these requests. Direct report fetching is reserved for an explicit user request for raw Tekton/PipelineRun data and remains experimental and unfinished; do not use it until this instruction is changed.
 - **Never ask for tokens/secrets in chat**: Always instruct the user to write credentials to the project's env file directly.
-- **Never auto-submit**: Always show output to the user first and ask for explicit confirmation before publishing, submitting, or pushing anything.
+- **Confirmation before external actions**: In interactive mode, show output to the user first and ask for explicit confirmation before publishing or submitting. For `conforma-analyze` runs that explicitly persist `unattended_all_writes`, existing Jira label and ticket writes and GitHub guide publication may proceed only through their script-enforced active-run authorization and current-preview checks. This exception does not authorize Git pushes or any new write type.
 - **Missing auth is a hard stop**: If authentication fails or is missing (GitHub, GitLab, Jira, Slack), stop completely. Never skip a data source or produce incomplete reports.
 - **Don't add unrequested files**: Never create files (Makefiles, configs, etc.) the user didn't ask for.
 - **Always write tests**: Every new testable script or function must have a corresponding test.
@@ -143,7 +145,7 @@ Follow them in ALL generated content — code, comments, commit messages, docume
 - **Never silently skip data sources**: If Slack, Jira, or any source is unreachable, report it explicitly — do not silently omit it.
 - **Don't launch heavyweight subagents** when a direct file read suffices. Route queries efficiently.
 - **Auto-discover values from context**: Infer KONFLUX_APPLICATION, cluster domains, etc. from the user's query rather than asking the user to provide them manually.
-- **Confirmation-before-action**: Show analysis results before offering next-step actions. Never assume the user wants to proceed.
+- **Confirmation-before-action**: In interactive mode, show analysis results before offering next-step actions and wait for explicit confirmation. For a `conforma-analyze` run explicitly persisted as `unattended_all_writes`, follow only the scripts' current-run authorization and deterministic action results; do not infer unattended authorization for other workflows.
 
 ### Structure and Formatting
 

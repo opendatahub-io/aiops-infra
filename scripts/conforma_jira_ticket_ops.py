@@ -1190,6 +1190,7 @@ def label_conforma_tickets(apply: bool = False) -> dict:
     ]
     preview_identity = {
         "run_id": run_dir.name,
+        "execution_mode": context.get("execution_mode", "interactive"),
         "release": release,
         "coverage_sha256": _file_digest(violations_path) if violations_path.is_file() else None,
         "discovery": discovery,
@@ -1217,11 +1218,11 @@ def label_conforma_tickets(apply: bool = False) -> dict:
             ticket = next((t for t in tickets if t.get("key") == item["key"]), None)
             if ticket is None:
                 actions.append({"key": item["key"], "status": "skipped", "reason": "ticket not in discovery result"})
-                continue
+                break
             updated = jira_ops.update_issue(item["key"], labels=item["current"] + item["add"])
             if "error" in updated:
                 actions.append({"key": item["key"], "status": "failed", "error": updated["error"]})
-                continue
+                break
             verified = jira_ops.get_issue(item["key"], fields=["labels"])
             got_labels = set(verified.get("labels") or [])
             if all(label in got_labels for label in item["add"]):
@@ -1235,6 +1236,7 @@ def label_conforma_tickets(apply: bool = False) -> dict:
                         "actual": sorted(got_labels),
                     }
                 )
+                break
     else:
         actions = [{"key": item["key"], "status": "planned", "add": item["add"]} for item in plan]
 
@@ -1249,6 +1251,9 @@ def label_conforma_tickets(apply: bool = False) -> dict:
     }
     if authorization is not None:
         output["write_authorization"] = authorization
+    unattended = context.get("execution_mode", "interactive") == "unattended_all_writes"
+    if unattended:
+        output["unattended_action"] = "continue"
     if not apply:
         proposed_lines = [
             f"- {item['key']}: add labels {', '.join(f'`{label}`' for label in item['add'])}" for item in actions
@@ -1258,14 +1263,18 @@ def label_conforma_tickets(apply: bool = False) -> dict:
             f"Proposed label updates: {len(plan)}.\n"
             + ("\n".join(proposed_lines) if proposed_lines else "No Jira tickets will be changed.")
         )
-        if plan:
+        if plan and unattended:
+            output["unattended_action"] = "continue"
+        elif plan:
             output["user_question"] = {
                 "question_text": (f"Apply these {len(plan)} Jira label change(s) to the ticket(s) listed above?"),
                 "question_options": ["Yes, apply labels", "No, skip labelling"],
             }
+    write_failed = apply and any(action.get("status") != "labeled" for action in actions)
+    step_status = "pending_confirmation" if plan and not apply else "failed" if write_failed else "completed"
+    output["status"] = step_status
     report_path = run_dir / "jira_labelling.json"
     report_path.write_text(json.dumps(output, indent=2))
-    step_status = "pending_confirmation" if plan and not apply else "completed"
     conforma_context_ops.update_step(
         run_dir,
         "jira_labelling",
@@ -1962,6 +1971,16 @@ def validate_jira_creation_preview(run_dir: Path, context: dict, *, allow_in_pro
     environment = context.get("environment", "prod")
     if metadata.get("release") != release or metadata.get("environment") != environment:
         raise JiraCreationPreviewError("Jira creation preview does not match the current release or environment")
+    execution_mode = context.get("execution_mode", "interactive")
+    if execution_mode not in ("interactive", "unattended_all_writes"):
+        raise JiraCreationPreviewError("Jira creation context has an unsupported execution mode")
+    if preview.get("execution_mode", "interactive") != execution_mode:
+        raise JiraCreationPreviewError("Jira creation preview does not match the current execution mode")
+    if execution_mode == "unattended_all_writes":
+        if "user_question" in preview or preview.get("unattended_action") != "continue":
+            raise JiraCreationPreviewError("Unattended Jira preview must include continue action without a question")
+    elif "unattended_action" in preview:
+        raise JiraCreationPreviewError("Interactive Jira preview must not include an unattended action")
     coverage_path = run_dir / "coverage.json"
     if not coverage_path.is_file() or metadata.get("coverage_sha256") != _file_digest(coverage_path):
         raise JiraCreationPreviewError("Jira creation preview is stale; rerun the Jira dry-run")
@@ -2537,6 +2556,7 @@ def _build_preview() -> dict:
     )
     sync_output = {
         "status": DRY_RUN_STATUS,
+        "execution_mode": context.get("execution_mode", "interactive"),
         "release": release,
         "environment": environment,
         "generated_at": generated_at,
@@ -2573,10 +2593,13 @@ def _build_preview() -> dict:
                 if item["reappeared"]:
                     listing_parts.append("  - Reopen checklist items: " + ", ".join(item["reappeared"]))
         listing = "\n".join(listing_parts)
-        sync_output["user_question"] = {
-            "question_text": f"Apply the proposed Jira ticket changes?\n{listing}",
-            "question_options": ["Yes, apply Jira changes", "No, do not change Jira"],
-        }
+        if context.get("execution_mode", "interactive") == "unattended_all_writes":
+            sync_output["unattended_action"] = "continue"
+        else:
+            sync_output["user_question"] = {
+                "question_text": f"Apply the proposed Jira ticket changes?\n{listing}",
+                "question_options": ["Yes, apply Jira changes", "No, do not change Jira"],
+            }
     sync_output["preview_fingerprint"] = _preview_fingerprint(sync_output)
     return sync_output
 
@@ -2592,6 +2615,8 @@ def _preview_fingerprint(preview: dict) -> str:
             "violations",
             "proposed_creations",
             "proposed_checklist_updates",
+            "execution_mode",
+            "unattended_action",
             "user_question",
         )
         if key in preview
@@ -2967,7 +2992,7 @@ def cmd_label(apply: bool = False) -> int:
     """Plan or apply independent Conforma labels and print JSON output."""
     output = label_conforma_tickets(apply=apply)
     print(json.dumps(output, indent=2))
-    return 0
+    return 1 if apply and output.get("status") != "completed" else 0
 
 
 def cmd_audit() -> int:

@@ -1556,6 +1556,24 @@ class TestIndependentLabelling:
             "Apply these 1 Jira label change(s) to the ticket(s) listed above?"
         )
 
+    def test_unattended_label_preview_has_no_question_and_continues(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            mod,
+            "_load_context",
+            lambda: (tmp_path, {"execution_mode": "unattended_all_writes"}),
+        )
+        monkeypatch.setattr(
+            mod,
+            "discover_conforma_tickets",
+            lambda **kwargs: [{"key": "RHOAIENG-1", "labels": [], "summary": "Conforma issue"}],
+        )
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+
+        result = mod.label_conforma_tickets()
+
+        assert result["unattended_action"] == "continue"
+        assert "user_question" not in result
+
     def test_apply_adds_labels_and_set_then_verifies(self, monkeypatch, tmp_path):
         monkeypatch.setattr(
             mod,
@@ -1586,7 +1604,7 @@ class TestIndependentLabelling:
         assert calls == [("K-1", ["other", "conforma", "conforma-violation"])]
         assert result["actions"] == [{"key": "K-1", "status": "labeled", "added": ["conforma", "conforma-violation"]}]
 
-    def test_apply_records_update_failure_without_losing_other_candidates(self, monkeypatch, tmp_path):
+    def test_apply_stops_after_label_write_failure(self, monkeypatch, tmp_path):
         monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {}))
         monkeypatch.setattr(
             mod,
@@ -1596,21 +1614,27 @@ class TestIndependentLabelling:
                 {"key": "K-2", "labels": [], "summary": "Conforma issue"},
             ],
         )
-        monkeypatch.setattr(
-            mod.jira_ops,
-            "update_issue",
-            lambda key, labels=None: (
-                {"key": key, "error": "denied"} if key == "K-1" else {"key": key, "updated": ["labels"]}
-            ),
-        )
+        calls = []
+
+        def update_issue(key, labels=None):
+            calls.append(key)
+            return {"key": key, "error": "denied"} if key == "K-1" else {"key": key, "updated": ["labels"]}
+
+        monkeypatch.setattr(mod.jira_ops, "update_issue", update_issue)
         monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: {"labels": ["conforma"]})
-        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        step_updates = []
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "update_step",
+            lambda *args, **kwargs: step_updates.append((args[2], kwargs)) or {},
+        )
         _prepare_label_preview_for_apply(monkeypatch)
 
         result = mod.label_conforma_tickets(apply=True)
 
-        assert result["actions"][0] == {"key": "K-1", "status": "failed", "error": "denied"}
-        assert result["actions"][1] == {"key": "K-2", "status": "labeled", "added": ["conforma"]}
+        assert result["actions"] == [{"key": "K-1", "status": "failed", "error": "denied"}]
+        assert calls == ["K-1"]
+        assert step_updates[-1][0] == "failed"
 
     def test_existing_coverage_is_loaded_and_apply_records_skip_and_verification_failure(self, monkeypatch, tmp_path):
         monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {"application": {"release": "rhoai-3.6"}}))
@@ -2628,6 +2652,98 @@ def _patch_empty_reconciliation(monkeypatch):
 
 
 class TestSync:
+    @pytest.mark.parametrize(
+        ("context_mode", "preview_mode", "action", "include_question", "expected_error"),
+        [
+            ("unsupported", "interactive", None, True, "unsupported execution mode"),
+            ("unattended_all_writes", "interactive", None, True, "does not match the current execution mode"),
+            ("unattended_all_writes", "unattended_all_writes", None, False, "continue action without a question"),
+            (
+                "unattended_all_writes",
+                "unattended_all_writes",
+                "continue",
+                True,
+                "continue action without a question",
+            ),
+            ("interactive", "interactive", "continue", False, "must not include an unattended action"),
+        ],
+    )
+    def test_jira_preview_rejects_mode_inconsistent_question_state(
+        self, monkeypatch, tmp_path, context_mode, preview_mode, action, include_question, expected_error
+    ):
+        run_dir, preview, context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        context["execution_mode"] = context_mode
+        preview["execution_mode"] = preview_mode
+        preview.pop("unattended_action", None)
+        if action is not None:
+            preview["unattended_action"] = action
+        if not include_question:
+            preview.pop("user_question", None)
+        _refresh_pending_preview_fingerprint(preview, context)
+
+        with pytest.raises(mod.JiraCreationPreviewError, match=expected_error):
+            mod.validate_jira_creation_preview(run_dir, context)
+
+    def test_jira_preview_rejects_stale_context_fingerprint(self, monkeypatch, tmp_path):
+        run_dir, _preview, context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        context["steps"]["jira_sync"]["preview_fingerprint"] = "stale-preview-fingerprint"
+
+        with pytest.raises(mod.JiraCreationPreviewError, match="fingerprint is stale"):
+            mod.validate_jira_creation_preview(run_dir, context)
+
+    def test_apply_rejects_a_preview_changed_after_validation(self, monkeypatch, tmp_path):
+        run_dir, preview, context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[_violation()],
+        )
+        altered_preview = deepcopy(preview)
+        altered_preview["preview_fingerprint"] = "altered-preview-fingerprint"
+        monkeypatch.setattr(mod, "validate_jira_creation_preview", lambda *args, **kwargs: preview)
+
+        with pytest.raises(mod.JiraCreationPreviewError, match="changed before apply"):
+            mod._apply_preview(run_dir, context, altered_preview)
+
+    def test_apply_noop_preview_has_no_write_authorization(self, monkeypatch, tmp_path):
+        run_dir, preview, context, updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[],
+        )
+
+        result = mod._apply_preview(run_dir, context, preview)
+
+        assert result["created"] == []
+        assert "write_authorization" not in result
+        assert any(item["status"] == "jira_creation_completed" for item in updates)
+
+    def test_apply_retains_previous_checklist_failure_for_noop_preview(self, monkeypatch, tmp_path):
+        run_dir, preview, context, _updates = _run_preview(
+            monkeypatch,
+            tmp_path,
+            tickets=[],
+            violations=[],
+        )
+        context["steps"]["jira_sync"]["checklist_progress"] = [
+            {"status": "failed", "result": {"key": "RHAI-1", "error": "prior update failed"}}
+        ]
+
+        result = mod._apply_preview(run_dir, context, preview)
+
+        assert result["checklist_update_failures"] == [{"key": "RHAI-1", "error": "prior update failed"}]
+
     def test_stale_existing_checklist_is_marked_inactive_when_violation_disappears(self, monkeypatch, tmp_path):
         description = OPEN_TICKET["description"] + "\nConforma component checklist"
         ticket = {
@@ -2671,6 +2787,35 @@ class TestSync:
         assert result["proposed_checklist_updates"] == []
         assert result["skipped"][0]["reason"] == "checklist_unchanged"
         assert result["violations"][0]["groups"][0]["status"] == "checklist_unchanged"
+
+    def test_unchanged_stale_checklist_does_not_change_unrelated_violation_group(self, monkeypatch, tmp_path):
+        stale_description = (
+            "Conforma violation: old.rule\nRelease: rhoai-3.6\nEnvironment: prod\nKonflux components: old-component"
+        )
+        inactive_checklist = mod.jira_checklist_ops.reconcile_description(
+            mod.jira_checklist_ops.create_description(stale_description, ["old-component"]),
+            [],
+            "2026-10-15T10:11:12Z",
+        )["description"]
+        stale_ticket = {
+            **OPEN_TICKET,
+            "key": "RHOAIENG-80002",
+            "summary": "Conforma violation: old.rule in old-component",
+            "description": (stale_description + "\n" + mod.jira_checklist_ops.CHECKLIST_HEADING),
+            "description_adf": inactive_checklist,
+            "labels": ["conforma", "conforma-violation", "conforma-rhoai-3-6-old-component"],
+        }
+        _patch_sync_env(
+            monkeypatch,
+            tmp_path,
+            tickets=[OPEN_TICKET, stale_ticket],
+            violations=[_violation()],
+        )
+
+        result = mod.sync()
+
+        assert result["violations"][0]["groups"][0]["status"] == "checklist_update_proposed"
+        assert any(item["reason"] == "checklist_unchanged" for item in result["skipped"])
 
     def test_existing_checklist_reappearance_is_in_confirmation_preview(self, monkeypatch, tmp_path):
         description = mod.jira_checklist_ops.create_description(OPEN_TICKET["description"], ["odh-ogx-core-v3-6"])
@@ -3743,12 +3888,22 @@ class TestCmdLabel:
         monkeypatch.setattr(
             mod,
             "label_conforma_tickets",
-            lambda apply=False: captured.update(apply=apply) or {"apply": apply, "actions": []},
+            lambda apply=False: captured.update(apply=apply) or {"apply": apply, "actions": [], "status": "completed"},
         )
 
         assert mod.cmd_label(apply=True) == 0
         assert captured == {"apply": True}
         assert '"apply": true' in capsys.readouterr().out
+
+    def test_write_failure_returns_nonzero(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            mod,
+            "label_conforma_tickets",
+            lambda apply=False: {"apply": apply, "actions": [], "status": "failed"},
+        )
+
+        assert mod.cmd_label(apply=True) == 1
+        assert '"status": "failed"' in capsys.readouterr().out
 
 
 class TestCmdAudit:
@@ -4373,6 +4528,20 @@ class TestRemainingCoveragePaths:
         result = mod.sync()
         assert result["proposed_creations"] == []
         assert result["proposed_checklist_updates"][0]["key"] == OPEN_TICKET["key"]
+
+    def test_unattended_sync_preview_has_no_question_and_continues(self, monkeypatch, tmp_path):
+        context = {
+            "environment": "prod",
+            "application": {"release": "rhoai-3.6"},
+            "execution_mode": "unattended_all_writes",
+        }
+        _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()], context=context)
+
+        result = mod.sync()
+
+        assert result["unattended_action"] == "continue"
+        assert "user_question" not in result
+        assert result["proposed_creations"]
 
     def test_sync_does_not_link_prior_issue_without_key(self, monkeypatch, tmp_path):
         _run_dir, _preview, _context, _updates = _run_preview(

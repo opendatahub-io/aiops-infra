@@ -3688,6 +3688,9 @@ class TestContextIntegration:
 
         assert mod.main() == 0
         assert output.exists()
+        workflow_result = conforma_context_ops.get(run_dir, "steps.workflow_result")
+        assert workflow_result["generated_artifacts"]["guide_file"] == output.name
+        assert workflow_result["generated_artifacts"]["todo_file"] == "conforma-todo-and-done.md"
 
     def test_main_reports_generation_file_error(
         self, tmp_path, sample_violations_yaml, sample_coverage_json, sample_catalog, monkeypatch

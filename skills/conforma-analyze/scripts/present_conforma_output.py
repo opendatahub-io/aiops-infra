@@ -4,13 +4,14 @@
 The generated file is the source of truth. This script only validates its
 required TODO/DONE/WARNINGS structure and wraps the unchanged file content in markers
 so a caller can relay it without reconstructing or summarizing it. It also
-emits the deterministic submission question for the active run, so completion
-of the report presentation cannot omit the required submission decision.
+emits the active run's interactive submission question or unattended action,
+so the report presentation cannot omit its next deterministic transition.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -40,6 +41,16 @@ END_JIRA_QUESTION_MARKER = "END_JIRA_CREATION_QUESTION"
 CONTEXT_CONFIRMATION_HEADING = "### Conforma Workflow — Context Confirmation"
 CONTEXT_STATUSES = {"resolved", "ambiguous", "list", "not_found", "error"}
 QUESTION_STATUSES = {"resolved", "ambiguous", "list"}
+REQUIRED_WORKFLOW_STAGES = (
+    "prerequisites",
+    "resolve",
+    "tooling_health",
+    "fetch",
+    "parse",
+    "coverage",
+    "resolution_guide",
+)
+WORKFLOW_WRITE_STAGES = ("jira_labelling", "jira_sync", "submit")
 SECTION_MARKER_RE = re.compile(r"^<!-- conforma-section: ([a-z0-9-]+) -->$", re.MULTILINE)
 SECTION_HEADING_RE = re.compile(r"^### (TODO|DONE) #(\d+) — (.+?)\s*$", re.MULTILINE)
 WARNINGS_HEADING_RE = re.compile(r"^## WARNINGS$", re.MULTILINE)
@@ -192,18 +203,179 @@ def resolve_guide_path(run_dir: Path) -> Path:
     return path if path.is_absolute() else run_dir / path
 
 
+def build_workflow_result(run_dir: Path, failed_stage: str | None = None) -> dict:
+    """Build an auditable final result from persisted run stages and artifacts."""
+    context = conforma_context_ops.load(run_dir)
+    if not isinstance(context, dict):
+        raise ValueError("context.yaml root must be a mapping")
+    steps = context.get("steps")
+    if not isinstance(steps, dict):
+        raise ValueError("context.yaml steps must be a mapping")
+
+    mode = context.get("execution_mode", "interactive")
+    failed_stages: list[str] = []
+    completed_stages: list[str] = []
+
+    def record_stage(name: str, status: str) -> None:
+        if status == "completed":
+            completed_stages.append(name)
+        else:
+            failed_stages.append(name)
+
+    prerequisite_step = steps.get("prerequisites")
+    record_stage(
+        "prerequisites",
+        prerequisite_step.get("status") if isinstance(prerequisite_step, dict) else "missing",
+    )
+    resolve_step = steps.get("resolve")
+    resolve_result = resolve_step.get("result") if isinstance(resolve_step, dict) else None
+    resolved = isinstance(resolve_result, dict) and resolve_result.get("status") == "resolved"
+    if resolved and mode == "unattended_all_writes":
+        resolved = (
+            resolve_result.get("execution_mode", mode) == mode
+            and resolve_result.get("accepted_by_policy") == "unattended_all_writes"
+            and resolve_result.get("unattended_action") == "continue"
+        )
+    elif resolved:
+        resolved = resolve_result.get("execution_mode", mode) == mode
+    record_stage(
+        "resolve",
+        "completed" if resolved else "failed",
+    )
+    for stage in REQUIRED_WORKFLOW_STAGES[2:]:
+        step = steps.get(stage)
+        record_stage(stage, step.get("status") if isinstance(step, dict) else "missing")
+    if mode not in ("interactive", "unattended_all_writes"):
+        failed_stages.append("execution_mode")
+
+    guide_step = steps.get("resolution_guide")
+    guide_step = guide_step if isinstance(guide_step, dict) else {}
+    analysis_file = guide_step.get("analysis_file")
+    analysis_path = Path(str(analysis_file)).expanduser() if analysis_file else None
+    if analysis_path is not None and not analysis_path.is_absolute():
+        analysis_path = run_dir / analysis_path
+    if analysis_path is not None and analysis_path.is_file():
+        completed_stages.append("analyze")
+    else:
+        failed_stages.append("analyze")
+
+    required_guide_artifacts = (guide_step.get("guide_file"), guide_step.get("todo_file"))
+    guide_artifacts_exist = all(
+        bool(artifact_path) and (run_dir / Path(str(artifact_path)).expanduser()).is_file()
+        for artifact_path in required_guide_artifacts
+    )
+    if not guide_artifacts_exist:
+        failed_stages.append("resolution_guide_artifacts")
+
+    if failed_stage:
+        if failed_stage not in failed_stages:
+            failed_stages.append(failed_stage)
+
+    warnings: list[str] = []
+    if isinstance(prerequisite_step, dict) and prerequisite_step.get("slack_available") is False:
+        warnings.append("Slack coverage is disabled for this run.")
+    health_step = steps.get("tooling_health")
+    if (
+        isinstance(health_step, dict)
+        and health_step.get("unattended_action") == "continue"
+        and health_step.get("overall_health") == "no_runs"
+    ):
+        warnings.append("No tooling workflow runs were available for health comparison.")
+
+    failed_writes: list[str] = []
+    authorized_writes: list[dict] = []
+    verified_write_results: dict[str, dict] = {}
+    for stage in WORKFLOW_WRITE_STAGES:
+        step = steps.get(stage)
+        if not isinstance(step, dict) or step.get("status") != "completed":
+            failed_writes.append(stage)
+            warnings.append(f"The {stage} write stage did not complete.")
+            continue
+        authorization_step = steps.get("resolution_guide") if stage == "submit" else step
+        authorization = authorization_step.get("write_authorization") if isinstance(authorization_step, dict) else None
+        write_expected = stage == "submit" or bool(
+            step.get("planned") or step.get("created") or step.get("applied") or step.get("updated_checklists")
+        )
+        if write_expected and (not isinstance(authorization, dict) or authorization.get("authorized") is not True):
+            failed_writes.append(stage)
+            warnings.append(f"The {stage} write completed without a persisted authorization record.")
+            continue
+        if isinstance(authorization, dict) and authorization.get("authorized") is True:
+            authorized_writes.append(
+                {
+                    "action": "resolution_guide" if stage == "submit" else stage,
+                    "source": authorization.get("source"),
+                    "preview_fingerprint": authorization.get("preview_fingerprint"),
+                }
+            )
+        if stage == "submit":
+            verified_write_results["submit"] = {
+                key: step[key]
+                for key in ("url", "branch", "target_path", "repo", "sha", "cleaned_up", "jira_comments")
+                if key in step
+            }
+        else:
+            verified_write_results[stage] = {
+                key: step[key]
+                for key in ("applied", "created", "failed", "uncertain", "updated_checklists")
+                if key in step
+            }
+
+    fetch_step = steps.get("fetch")
+    fetch_step = fetch_step if isinstance(fetch_step, dict) else {}
+    parse_step = steps.get("parse")
+    parse_step = parse_step if isinstance(parse_step, dict) else {}
+    coverage_step = steps.get("coverage")
+    coverage_step = coverage_step if isinstance(coverage_step, dict) else {}
+    artifacts = {
+        "csv_files": fetch_step.get("csv_files", []),
+        "violations_yaml": parse_step.get("violations_yaml"),
+        "coverage_json": coverage_step.get("coverage_json"),
+        "analysis_file": analysis_file,
+        "guide_file": guide_step.get("guide_file"),
+        "todo_file": guide_step.get("todo_file"),
+    }
+    failed_stages = list(dict.fromkeys(failed_stages))
+    status = "failed" if failed_stages else "partial" if failed_writes else "completed"
+    return {
+        "status": status,
+        "execution_mode": mode,
+        "completed_stages": completed_stages,
+        "failed_stages": failed_stages,
+        "failed_writes": failed_writes,
+        "warnings": warnings,
+        "authorized_writes": authorized_writes,
+        "verified_write_results": verified_write_results,
+        "generated_artifacts": artifacts,
+    }
+
+
+def persist_workflow_result(run_dir: Path, failed_stage: str | None = None) -> dict:
+    """Persist and return the deterministic final run result."""
+    result = build_workflow_result(run_dir, failed_stage=failed_stage)
+    conforma_context_ops.put(run_dir, "steps.workflow_result", result)
+    return result
+
+
 def submission_prompt(run_dir: Path) -> str:
-    """Return the deterministic submission question for the active run."""
+    """Return the deterministic submission question or unattended action for the active run."""
+    context = conforma_context_ops.load(run_dir)
     release = conforma_context_ops.get(run_dir, "application.release")
     environment = conforma_context_ops.get(run_dir, "environment", "prod")
     guide_path = resolve_guide_path(run_dir)
+    metadata_path = run_dir / "fetch-metadata.json"
     prompt = build_submission_prompt(
         guide_file=str(guide_path),
         release=str(release),
         environment=str(environment),
+        run_id=run_dir.name,
+        metadata_file=str(metadata_path) if metadata_path.is_file() else None,
     )
+    fingerprint = f"SUBMISSION_PREVIEW_FINGERPRINT: {prompt['preview_fingerprint']}\n"
+    if context.get("execution_mode", "interactive") == "unattended_all_writes":
+        return f"{BEGIN_SUBMISSION_MARKER}\nUNATTENDED_ACTION: continue\n{fingerprint}{END_SUBMISSION_MARKER}\n"
     options = "\n".join(f"- {option}" for option in prompt["question_options"])
-    return f"{BEGIN_SUBMISSION_MARKER}\n{prompt['question_text']}\n\n{options}\n{END_SUBMISSION_MARKER}\n"
+    return f"{BEGIN_SUBMISSION_MARKER}\n{prompt['question_text']}\n\n{options}\n{fingerprint}{END_SUBMISSION_MARKER}\n"
 
 
 def present_todo(todo_path: Path, run_dir: Path | None = None) -> str:
@@ -377,7 +549,7 @@ def present_context_confirmation(run_dir: Path) -> str:
 
 
 def present_jira_creation(run_dir: Path) -> str:
-    """Present the persisted Jira creation question without reconstructing it."""
+    """Present the persisted Jira preview using its active run's interaction mode."""
     context = conforma_context_ops.load(run_dir)
     preview = conforma_jira_ticket_ops.validate_jira_creation_preview(
         run_dir,
@@ -396,6 +568,12 @@ def present_jira_creation(run_dir: Path) -> str:
         )
     if not proposals and not checklist_updates:
         return f"{BEGIN_JIRA_STATUS_MARKER}\nno_action_required\n{END_JIRA_STATUS_MARKER}\n"
+
+    if context.get("execution_mode", "interactive") == "unattended_all_writes":
+        return (
+            f"{BEGIN_JIRA_STATUS_MARKER}\n{preview.get('status', 'unknown')}\n{END_JIRA_STATUS_MARKER}\n"
+            "UNATTENDED_ACTION: continue\n"
+        )
 
     question = preview.get("user_question")
     if not isinstance(question, dict):
@@ -450,6 +628,20 @@ def main() -> int:
         default=None,
         help="Path to the run directory; auto-discovered from .conforma-active when omitted",
     )
+    result_parser = subparsers.add_parser(
+        "workflow-result",
+        help="Persist the deterministic final status of the active Conforma run",
+    )
+    result_parser.add_argument(
+        "--run-dir",
+        default=None,
+        help="Path to the run directory; auto-discovered from .conforma-active when omitted",
+    )
+    result_parser.add_argument(
+        "--failed-stage",
+        default=None,
+        help="Required stage that stopped the run, when finalizing after a stage failure",
+    )
     args = parser.parse_args()
 
     try:
@@ -458,6 +650,8 @@ def main() -> int:
             output = present_context_confirmation(run_dir)
         elif args.mode == "jira-creation":
             output = present_jira_creation(run_dir)
+        elif args.mode == "workflow-result":
+            output = json.dumps(persist_workflow_result(run_dir, args.failed_stage), indent=2) + "\n"
         else:
             todo_path = resolve_todo_path(run_dir)
             output = present_todo(todo_path, run_dir)

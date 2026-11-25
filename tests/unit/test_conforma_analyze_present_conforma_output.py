@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import runpy
 import subprocess
 import sys
@@ -238,20 +239,314 @@ def test_present_todo_preserves_content_inside_markers(tmp_path: Path):
 def test_submission_prompt_is_deterministic_from_context(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
+    (run_dir / "conforma-resolution-guide.md").write_text("# Guide\n", encoding="utf-8")
     (run_dir / "context.yaml").write_text(
         "application:\n  release: rhoai-3.6-ea.2\nenvironment: prod\n"
         "steps:\n  resolution_guide:\n    guide_file: conforma-resolution-guide.md\n",
         encoding="utf-8",
     )
 
-    assert mod.submission_prompt(run_dir) == (
+    prompt = mod.submission_prompt(run_dir)
+    assert prompt.startswith(
         "BEGIN_SUBMISSION_QUESTION\n"
         "Submit prod/conforma-resolution-guide.md to GitHub "
         "(red-hat-data-services/conforma-reporter, branch rhoai-3.6-ea.2)?\n\n"
         "- Yes, submit\n"
         "- No, skip\n"
-        "END_SUBMISSION_QUESTION\n"
+        "SUBMISSION_PREVIEW_FINGERPRINT: "
     )
+    assert prompt.endswith("END_SUBMISSION_QUESTION\n")
+    fingerprint = prompt.split("SUBMISSION_PREVIEW_FINGERPRINT: ", maxsplit=1)[1].splitlines()[0]
+    assert len(fingerprint) == 64
+    assert mod.submission_prompt(run_dir) == prompt
+
+
+def test_unattended_submission_prompt_has_no_confirmation_question(tmp_path: Path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "conforma-resolution-guide.md").write_text("# Guide\n", encoding="utf-8")
+    (run_dir / "context.yaml").write_text(
+        "execution_mode: unattended_all_writes\n"
+        "application:\n  release: rhoai-3.6-ea.2\n"
+        "environment: prod\n"
+        "steps:\n  resolution_guide:\n    guide_file: conforma-resolution-guide.md\n",
+        encoding="utf-8",
+    )
+
+    prompt = mod.submission_prompt(run_dir)
+
+    assert prompt.startswith("BEGIN_SUBMISSION_QUESTION\nUNATTENDED_ACTION: continue\n")
+    assert "SUBMISSION_PREVIEW_FINGERPRINT: " in prompt
+    assert "Submit prod/conforma-resolution-guide.md" not in prompt
+    assert "Yes, submit" not in prompt
+    assert prompt.endswith("END_SUBMISSION_QUESTION\n")
+
+
+def _complete_workflow_run(tmp_path: Path, execution_mode: str = "unattended_all_writes") -> Path:
+    run_dir = tmp_path / "workflow-run"
+    run_dir.mkdir()
+    for filename in (
+        "violations.csv",
+        "violations.yaml",
+        "coverage.json",
+        "conforma-analysis.md",
+        "conforma-resolution-guide.md",
+        "conforma-todo-and-done.md",
+    ):
+        (run_dir / filename).write_text("artifact\n", encoding="utf-8")
+    steps = {
+        "prerequisites": {"status": "completed", "slack_available": False},
+        "resolve": {
+            "result": {
+                "status": "resolved",
+                "execution_mode": execution_mode,
+                **(
+                    {
+                        "accepted_by_policy": "unattended_all_writes",
+                        "unattended_action": "continue",
+                    }
+                    if execution_mode == "unattended_all_writes"
+                    else {}
+                ),
+            }
+        },
+        "tooling_health": {"status": "completed"},
+        "fetch": {"status": "completed", "csv_files": ["violations.csv"]},
+        "parse": {"status": "completed", "violations_yaml": "violations.yaml"},
+        "coverage": {"status": "completed", "coverage_json": "coverage.json"},
+        "jira_labelling": {
+            "status": "completed",
+            "planned": 1,
+            "applied": 1,
+            "write_authorization": {"authorized": True, "source": "unattended_policy"},
+        },
+        "jira_sync": {
+            "status": "completed",
+            "created": [{"key": "RHAIENG-1"}],
+            "write_authorization": {"authorized": True, "source": "unattended_policy"},
+        },
+        "resolution_guide": {
+            "status": "completed",
+            "guide_file": "conforma-resolution-guide.md",
+            "todo_file": "conforma-todo-and-done.md",
+            "analysis_file": "conforma-analysis.md",
+            "write_authorization": {"authorized": True, "source": "unattended_policy"},
+        },
+        "submit": {
+            "status": "completed",
+            "url": "https://github.com/example/guide",
+            "sha": "published-sha",
+            "cleaned_up": [],
+            "jira_comments": [],
+        },
+    }
+    conforma_context_ops.create(
+        run_dir,
+        {
+            "execution_mode": execution_mode,
+            "steps": steps,
+        },
+    )
+    return run_dir
+
+
+def test_workflow_result_is_completed_with_slack_warning_and_verified_writes(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "completed"
+    assert result["execution_mode"] == "unattended_all_writes"
+    assert "slack coverage is disabled" in " ".join(result["warnings"]).lower()
+    assert {write["action"] for write in result["authorized_writes"]} == {
+        "jira_labelling",
+        "jira_sync",
+        "resolution_guide",
+    }
+    assert result["verified_write_results"]["submit"]["sha"] == "published-sha"
+    assert result["generated_artifacts"]["guide_file"] == "conforma-resolution-guide.md"
+
+
+def test_workflow_result_is_partial_when_external_write_does_not_complete(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    conforma_context_ops.update_step(run_dir, "submit", "failed", error="GitHub unavailable")
+    conforma_context_ops.update_step(run_dir, "jira_sync", "failed", failed=[{"error": "Jira unavailable"}])
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "partial"
+    assert "submit" in result["failed_writes"]
+    assert "jira_sync" in result["failed_writes"]
+    assert result["failed_stages"] == []
+
+
+def test_workflow_result_is_failed_when_required_stage_is_missing(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    del context["steps"]["parse"]
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "failed"
+    assert "parse" in result["failed_stages"]
+
+
+def test_workflow_result_fails_when_unattended_release_is_not_policy_accepted(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["resolve"]["result"].pop("accepted_by_policy")
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "failed"
+    assert "resolve" in result["failed_stages"]
+
+
+def test_workflow_result_fails_when_a_required_guide_artifact_is_missing(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    (run_dir / "conforma-todo-and-done.md").unlink()
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "failed"
+    assert "resolution_guide_artifacts" in result["failed_stages"]
+
+
+def test_workflow_result_is_partial_when_a_completed_write_has_no_authorization(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["jira_sync"].pop("write_authorization")
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "partial"
+    assert "jira_sync" in result["failed_writes"]
+
+
+def test_workflow_result_rejects_a_non_mapping_context_root(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(conforma_context_ops, "load", lambda run_dir: [])
+
+    with pytest.raises(ValueError, match="context.yaml root must be a mapping"):
+        mod.build_workflow_result(tmp_path)
+
+
+def test_workflow_result_rejects_non_mapping_steps(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(conforma_context_ops, "load", lambda run_dir: {"steps": []})
+
+    with pytest.raises(ValueError, match="context.yaml steps must be a mapping"):
+        mod.build_workflow_result(tmp_path)
+
+
+def test_workflow_result_marks_an_unsupported_execution_mode_failed(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path, execution_mode="unexpected")
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "failed"
+    assert "execution_mode" in result["failed_stages"]
+
+
+def test_workflow_result_accepts_an_absolute_analysis_artifact_path(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["resolution_guide"]["analysis_file"] = str(run_dir / "conforma-analysis.md")
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert "analyze" in result["completed_stages"]
+
+
+def test_workflow_result_records_no_tooling_runs_as_a_warning(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    conforma_context_ops.update_step(
+        run_dir,
+        "tooling_health",
+        "completed",
+        unattended_action="continue",
+        overall_health="no_runs",
+    )
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert "No tooling workflow runs were available for health comparison." in result["warnings"]
+
+
+def test_workflow_result_adds_a_failed_stage_from_the_caller(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+
+    result = mod.build_workflow_result(run_dir, failed_stage="fetch")
+
+    assert result["status"] == "failed"
+    assert "fetch" in result["failed_stages"]
+
+
+def test_workflow_result_rejects_explicitly_unauthorized_write(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["jira_sync"]["write_authorization"] = {"authorized": False}
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "partial"
+    assert "jira_sync" in result["failed_writes"]
+
+
+def test_workflow_result_rejects_an_unresolved_release(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["resolve"]["result"]["status"] = "ambiguous"
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "failed"
+    assert "resolve" in result["failed_stages"]
+
+
+def test_workflow_result_reports_missing_analysis_and_deduplicates_failed_stage(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["resolution_guide"]["analysis_file"] = None
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir, failed_stage="analyze")
+
+    assert result["status"] == "failed"
+    assert result["failed_stages"].count("analyze") == 1
+
+
+def test_workflow_result_accepts_authorized_noop_stages_without_slack_warning(tmp_path: Path):
+    run_dir = _complete_workflow_run(tmp_path)
+    context = conforma_context_ops.load(run_dir)
+    context["steps"]["prerequisites"]["slack_available"] = True
+    context["steps"]["jira_sync"].pop("write_authorization")
+    context["steps"]["jira_sync"]["created"] = []
+    conforma_context_ops.create(run_dir, context)
+
+    result = mod.build_workflow_result(run_dir)
+
+    assert result["status"] == "completed"
+    assert "Slack coverage is disabled for this run." not in result["warnings"]
+    assert "jira_sync" not in result["failed_writes"]
+
+
+def test_workflow_result_command_persists_and_prints_result(tmp_path: Path, monkeypatch, capsys):
+    run_dir = _complete_workflow_run(tmp_path, execution_mode="interactive")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["present_conforma_output.py", "workflow-result", "--run-dir", str(run_dir)],
+    )
+
+    assert mod.main() == 0
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["status"] == "completed"
+    assert conforma_context_ops.get(run_dir, "steps.workflow_result.status") == "completed"
 
 
 def test_resolve_todo_path_uses_new_default(tmp_path: Path):
@@ -265,6 +560,7 @@ def test_resolve_todo_path_uses_new_default(tmp_path: Path):
 def test_present_todo_includes_submission_prompt(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
+    (run_dir / "conforma-resolution-guide.md").write_text("# Guide\n", encoding="utf-8")
     (run_dir / "context.yaml").write_text(
         "application:\n  release: rhoai-3.6-ea.2\nenvironment: prod\n"
         "steps:\n  resolution_guide:\n    guide_file: conforma-resolution-guide.md\n",
@@ -494,6 +790,7 @@ def test_main_presents_context_confirmation_and_todo_modes(tmp_path: Path, monke
     assert mod.BEGIN_CONTEXT_STATUS_MARKER in capsys.readouterr().out
 
     (run_dir / "conforma-todo-and-done.md").write_text(_preview() + "\n", encoding="utf-8")
+    (run_dir / "conforma-resolution-guide.md").write_text("# Guide\n", encoding="utf-8")
     conforma_context_ops.update_step(
         run_dir,
         "resolution_guide",
@@ -768,6 +1065,7 @@ def _jira_creation_run(
     status: str = jira_ops.DRY_RUN_STATUS,
     include_question: bool = True,
     jira_step: dict | None = None,
+    execution_mode: str = "interactive",
 ) -> Path:
     run_dir = tmp_path / "jira-run"
     run_dir.mkdir()
@@ -776,12 +1074,14 @@ def _jira_creation_run(
     source_yaml.write_text("violation_data:\n  violations_by_rule: {}\n", encoding="utf-8")
     context = {
         "run": {"id": run_dir.name},
+        "execution_mode": execution_mode,
         "application": {"release": "rhoai-3.6"},
         "environment": "prod",
         "steps": {"parse": {"violations_yaml": "violations.yaml"}},
     }
     preview = {
         "status": jira_ops.DRY_RUN_STATUS,
+        "execution_mode": execution_mode,
         "release": "rhoai-3.6",
         "environment": "prod",
         "generated_at": "2026-10-07T00:00:00Z",
@@ -822,6 +1122,8 @@ def _jira_creation_run(
             ),
             "question_options": ["Yes, apply Jira changes", "No, do not change Jira"],
         }
+    elif execution_mode == "unattended_all_writes":
+        preview["unattended_action"] = "continue"
     preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
     context.setdefault("steps", {})["jira_sync"] = jira_step or {
         "status": status,
@@ -851,6 +1153,19 @@ def test_present_jira_creation_relays_persisted_question_verbatim(tmp_path: Path
         "- No, do not change Jira\n"
         "END_JIRA_CREATION_QUESTION\n"
     )
+
+
+def test_present_jira_creation_uses_unattended_action_without_question(tmp_path: Path):
+    run_dir = _jira_creation_run(
+        tmp_path,
+        include_question=False,
+        execution_mode="unattended_all_writes",
+    )
+
+    output = mod.present_jira_creation(run_dir)
+
+    assert "BEGIN_JIRA_CREATION_QUESTION" not in output
+    assert "UNATTENDED_ACTION: continue" in output
 
 
 def test_present_jira_creation_rejects_malformed_checklist_updates(tmp_path: Path):

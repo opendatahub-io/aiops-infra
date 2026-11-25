@@ -2,7 +2,7 @@
 """submit_resolution_guide — Submit a Conforma Resolution Guide to the conforma-reporter repo.
 
 PUBLIC API:
-    submit_resolution_guide(guide_file, release, environment, repo, message, dry_run, metadata_file) -> dict  [line 128]
+    submit_resolution_guide(guide_file, release, environment, repo, message, submit, metadata_file, run_dir) -> dict  [line 195]
     main() -> int  [line 249]
 
 INTERNAL SECTIONS:
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -37,6 +38,8 @@ def build_submission_prompt(
     environment: str,
     repo: str = CONFORMA_REPORTER_REPO,
     message: str | None = None,
+    run_id: str | None = None,
+    metadata_file: str | None = None,
 ) -> dict:
     """Build the deterministic, user-facing submission prompt without network access."""
     guide_path = Path(guide_file)
@@ -49,6 +52,15 @@ def build_submission_prompt(
         "repo": repo,
         "message": commit_message,
         "local_guide_file": str(guide_path),
+        "preview_fingerprint": submission_fingerprint(
+            guide_path,
+            release,
+            environment,
+            repo,
+            commit_message,
+            run_id,
+            metadata_file,
+        ),
         "committed": False,
         "dry_run": True,
         "question_text": f"Submit {target_path} to GitHub ({repo}, branch {release})?",
@@ -110,6 +122,97 @@ def _resolve_old_path(metadata_file: str | None, release: str) -> str | None:
         return None
 
 
+def submission_fingerprint(
+    guide_path: Path,
+    release: str,
+    environment: str,
+    repo: str,
+    message: str,
+    run_id: str | None,
+    metadata_file: str | None,
+) -> str:
+    """Fingerprint the exact guide artifact and destination selected for publication."""
+    guide_sha256 = hashlib.sha256(guide_path.read_bytes()).hexdigest()
+    metadata_path = Path(metadata_file) if metadata_file else None
+    metadata_sha256 = (
+        hashlib.sha256(metadata_path.read_bytes()).hexdigest()
+        if metadata_path is not None and metadata_path.is_file()
+        else None
+    )
+    identity = {
+        "run_id": run_id,
+        "guide_sha256": guide_sha256,
+        "release": release,
+        "environment": environment,
+        "repo": repo,
+        "message": message,
+        "target_path": f"{environment}/{DEFAULT_FILENAME}",
+        "legacy_path": _resolve_old_path(metadata_file, release),
+        "metadata_sha256": metadata_sha256,
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _validate_submission_metadata(metadata_file: str | None, release: str) -> None:
+    """Require supplied cleanup metadata to be readable and current for this release."""
+    if metadata_file is None:
+        return
+
+    metadata_path = Path(metadata_file)
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Current fetch metadata could not be read: {metadata_path}") from exc
+
+    releases = metadata.get("releases") if isinstance(metadata, dict) else None
+    release_metadata = releases.get(release) if isinstance(releases, dict) else None
+    if not isinstance(release_metadata, dict):
+        raise ValueError(f"Current fetch metadata has no entry for release '{release}'")
+    if not isinstance(release_metadata.get("source_path"), str) or not release_metadata["source_path"]:
+        raise ValueError(f"Current fetch metadata has no source path for release '{release}'")
+
+
+def _validate_generated_guide(
+    run_dir: Path,
+    guide_path: Path,
+) -> dict:
+    """Require the artifact to match the completed guide generated in this run."""
+    context = conforma_context_ops.load(run_dir)
+    if not isinstance(context, dict):
+        raise ValueError("Active Conforma context is malformed")
+    steps = context.get("steps")
+    if not isinstance(steps, dict):
+        raise ValueError("Active Conforma context has no resolution guide step")
+    step = steps.get("resolution_guide")
+    if not isinstance(step, dict) or step.get("status") != "completed":
+        raise ValueError("A completed resolution guide is required before submission")
+    recorded_path = step.get("guide_file")
+    if not isinstance(recorded_path, str) or not recorded_path:
+        raise ValueError("The active run does not identify its generated resolution guide")
+    expected_path = Path(recorded_path).expanduser()
+    if not expected_path.is_absolute():
+        expected_path = run_dir / expected_path
+    if expected_path.resolve() != guide_path.resolve():
+        raise ValueError("The guide file does not match the completed artifact in the active run")
+    return context
+
+
+def _validate_publication_context(
+    context: dict,
+    release: str,
+    environment: str,
+    metadata_file: str | None,
+) -> None:
+    """Require the publication target and metadata to match the active run."""
+    application = context.get("application")
+    if not isinstance(application, dict) or application.get("release") != release:
+        raise ValueError("The requested release does not match the active run")
+    if context.get("environment", "prod") != environment:
+        raise ValueError("The requested environment does not match the active run")
+    _validate_submission_metadata(metadata_file, release)
+
+
 def _delete_file_if_exists(repo: str, path: str, branch: str, message: str) -> dict | None:
     """Delete a file from the repo if it exists. Returns result dict or None."""
     sha = _get_existing_file_sha(repo, path, branch)
@@ -132,15 +235,17 @@ def submit_resolution_guide(
     environment: str,
     repo: str = CONFORMA_REPORTER_REPO,
     message: str | None = None,
-    dry_run: bool = False,
+    submit: bool = False,
     metadata_file: str | None = None,
+    run_dir: str | Path | None = None,
 ) -> dict:
     """Submit the resolution guide to the environment-specific directory on GitHub.
 
     The guide is placed at ``{environment}/conforma-resolution-guide.md``
     (e.g. ``stage/conforma-resolution-guide.md``).
 
-    Returns a dict with: url, sha, committed, dry_run
+    Without ``submit=True``, returns a read-only preview. Publication requires
+    an active run, the exact generated guide, and shared write authorization.
     """
     guide_path = Path(guide_file)
     if not guide_path.exists():
@@ -149,14 +254,61 @@ def submit_resolution_guide(
     target_path = f"{environment}/{DEFAULT_FILENAME}"
     commit_message = message or f"Update conforma resolution guide for {release}"
 
-    if dry_run:
-        return build_submission_prompt(
-            guide_file=guide_file,
-            release=release,
-            environment=environment,
-            repo=repo,
-            message=message,
-        )
+    active_run = None
+    context = None
+    try:
+        active_run = conforma_context_ops.discover_run_dir(run_dir)
+        context = _validate_generated_guide(active_run, guide_path)
+    except FileNotFoundError:
+        if submit or run_dir is not None:
+            return {"error": "No active Conforma run is available for guide submission", "committed": False}
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        return {"error": str(exc), "committed": False}
+
+    execution_mode = context.get("execution_mode", "interactive") if context else "interactive"
+    if execution_mode not in ("interactive", "unattended_all_writes"):
+        return {"error": "The active run has an unsupported execution mode", "committed": False}
+
+    preview = build_submission_prompt(
+        guide_file=guide_file,
+        release=release,
+        environment=environment,
+        repo=repo,
+        message=message,
+        run_id=active_run.name if active_run else None,
+        metadata_file=metadata_file,
+    )
+    preview_fingerprint = preview["preview_fingerprint"]
+    if active_run is not None and not submit:
+        conforma_context_ops.put(active_run, "steps.resolution_guide.preview_fingerprint", preview_fingerprint)
+
+    if execution_mode == "unattended_all_writes":
+        preview.pop("question_text", None)
+        preview.pop("question_options", None)
+        preview["unattended_action"] = "continue"
+
+    if not submit:
+        return preview
+
+    if active_run is None:
+        return {"error": "Guide publication requires an active Conforma run", "committed": False}
+
+    try:
+        _validate_publication_context(context, release, environment, metadata_file)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        return {"error": str(exc), "committed": False, "preview_fingerprint": preview_fingerprint}
+
+    authorization = conforma_context_ops.resolve_write_authorization(
+        active_run,
+        "resolution_guide",
+        preview_fingerprint,
+    )
+    if not authorization.get("authorized"):
+        return {
+            "error": f"Guide publication authorization failed: {authorization.get('reason', 'unknown reason')}",
+            "committed": False,
+            "preview_fingerprint": preview_fingerprint,
+        }
 
     if not _check_branch_exists(repo, release):
         return {
@@ -215,11 +367,13 @@ def submit_resolution_guide(
         "repo": repo,
         "committed": True,
         "overwritten": existing_sha is not None,
+        "preview_fingerprint": preview_fingerprint,
+        "write_authorization": authorization,
     }
 
     cleaned = []
     old_path = _resolve_old_path(metadata_file, release)
-    if old_path and not dry_run:
+    if old_path:
         cleanup = _delete_file_if_exists(
             repo,
             old_path,
@@ -230,7 +384,7 @@ def submit_resolution_guide(
             cleaned.append(cleanup["deleted"])
 
     root_legacy = DEFAULT_FILENAME
-    if root_legacy != target_path and not dry_run:
+    if root_legacy != target_path:
         cleanup = _delete_file_if_exists(
             repo,
             root_legacy,
@@ -323,7 +477,7 @@ def main() -> int:
         "--repo", default=CONFORMA_REPORTER_REPO, help=f"GitHub repo (default: {CONFORMA_REPORTER_REPO})"
     )
     parser.add_argument("--message", default=None, help="Commit message")
-    parser.add_argument("--dry-run", action="store_true", help="Print what would be done without committing")
+    parser.add_argument("--submit", action="store_true", help="Publish the current authorized guide preview")
     args = parser.parse_args()
 
     context = None
@@ -363,13 +517,15 @@ def main() -> int:
         environment=environment,
         repo=args.repo,
         message=args.message,
-        dry_run=args.dry_run,
+        submit=args.submit,
         metadata_file=metadata_file,
+        run_dir=run_dir,
     )
 
-    print(json.dumps(result, indent=2))
-
     if "error" in result:
+        if run_dir and args.submit:
+            conforma_context_ops.update_step(run_dir, "submit", "failed", result=result)
+        print(json.dumps(result, indent=2))
         print(f"ERROR: {result['error']}", file=sys.stderr)
         return 1
 
@@ -379,15 +535,26 @@ def main() -> int:
         action = "Updated" if result.get("overwritten") else "Created"
         print(f"{action}: {result['url']}", file=sys.stderr)
 
-    # After a successful (committed, non-dry-run) submit only: comment the
-    # guide URL on any Jira tickets created by the jira_sync step. Non-blocking
-    # — a comment failure is reported but never fails the submit.
-    if run_dir and not args.dry_run and result.get("committed"):
-        for action in _post_guide_url_comments(run_dir, result.get("url", "")):
+    if run_dir and args.submit and result.get("committed"):
+        jira_comments = _post_guide_url_comments(run_dir, result.get("url", ""))
+        result["jira_comments"] = jira_comments
+        for action in jira_comments:
             print(action, file=sys.stderr)
+        conforma_context_ops.update_step(
+            run_dir,
+            "submit",
+            "completed",
+            result=result,
+            target_path=result.get("target_path"),
+            branch=result.get("branch"),
+            repo=result.get("repo"),
+            sha=result.get("sha"),
+            url=result.get("url"),
+            cleaned_up=result.get("cleaned_up", []),
+            jira_comments=jira_comments,
+        )
 
-    if run_dir and not args.dry_run:
-        conforma_context_ops.update_step(run_dir, "submit", "completed")
+    print(json.dumps(result, indent=2))
 
     return 0
 

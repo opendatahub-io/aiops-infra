@@ -16,7 +16,7 @@ Relay everything between `BEGIN_CONTEXT_CONFIRMATION_STATUS`, `BEGIN_VERBATIM_CO
 
 Applies to: prerequisites check, `--format text` analysis, violation history, any script that outputs unstructured text.
 
-- Present inside a fenced code block (gives monospace rendering + copy-to-clipboard in Cursor)
+- Present inside a fenced code block for monospace rendering
 - A single 1-line contextual header is allowed above the block (e.g. "Prerequisites check failed:")
 - No interpretation or rewording of the content inside the block
 
@@ -38,7 +38,13 @@ Large analysis outputs are **saved as files and linked** — NOT pasted into the
 - The agent MUST read the preview file and **copy its content verbatim into the response text** — this is the only report content shown in the chat
 - The agent MUST NOT paste the full resolution guide or analysis output into the chat
 - The full resolution guide (`conforma-resolution-guide.md`) and analysis output are saved to the run directory for the user to open directly
-- The Read tool returns content as agent context which may not be visible to the user — the complete TODO/DONE content must appear as literal text in the agent's chat response to be rendered
+- A file-reading result may be available only to the agent and not visible to the user — the complete TODO/DONE content must appear as literal text in the agent's response to be rendered
+
+## Unattended actions and final result
+
+When the active run records `execution_mode: unattended_all_writes`, follow only the deterministic `unattended_action` or `UNATTENDED_ACTION` emitted by the relevant script. Do not ask the user a question or infer a missing action. Stop when the script reports `stop`, returns an error, or identifies an unresolved or invalid input.
+
+After the final stage, run `present_conforma_output.py workflow-result` and relay its JSON output verbatim. It records the execution mode, completed and failed stages, warnings, authorized and verified writes, and generated artifact paths. Do not invent a status from intermediate output. A report with a failed required stage is not `completed`.
 
 ## Terminology
 
