@@ -1,8 +1,8 @@
 # Conforma Analyze unattended execution
 
-Status: **IN PROGRESS — IMPLEMENTATION AUTHORIZED**
+Status: **DONE — IMPLEMENTED AND INTEGRATED**
 
-Plan: [`2026-11-25-conforma-analyze-unattended-execution.md`](../../../.agents/in_progress/2026-11-25-conforma-analyze-unattended-execution.md)
+Plan: [`2026-11-25-conforma-analyze-unattended-execution.md`](../../../.agents/done/2026-11-25-conforma-analyze-unattended-execution.md)
 
 Specification: [`2026-11-22-conforma-analyze-unattended-design.md`](../../../docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md)
 
@@ -16,8 +16,10 @@ Allow Codex and other agents to complete Conforma analysis and guide regeneratio
 - Make release, prerequisite, tooling-health, Jira, and guide-publication decisions deterministic in unattended mode.
 - Enforce authorization in the scripts so direct calls cannot bypass the current run's policy or interactive confirmation.
 - Produce an auditable final status and artifact list.
-- Reconcile the shared Jira confirmation state with [the existing confirmation-gates item](conforma-analyze-confirmation-gates.md).
+- Reconcile the shared Jira confirmation state with the archived [confirmation-gates record](conforma-analyze-confirmation-gates.md).
 
 ## Completion rule
 
-Keep this record in `todo/` while the plan is under review or implementation is incomplete. Move it to `done/` only after implementation is integrated and verified and the user confirms completion. Keep the project plan in its required lifecycle directory and update this index.
+## Completion record
+
+Integrated on `skill/conforma` at `d3bcc56` and verified with 4,826 tests passed, 4 skipped, strict per-script coverage, Ruff, test ownership, and repository safeguards. Jira and GitHub writes were covered with mocks; no live external writes were made during implementation validation.

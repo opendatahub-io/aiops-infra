@@ -14,10 +14,10 @@
 
 - **Intent:** Enable an explicitly selected unattended run mode for `conforma-analyze`, with script-enforced authorization for its existing Jira and GitHub writes and deterministic stop conditions for unresolved inputs or failures.
 - **Owning branch:** `feat/conforma-analyze-unattended`, based on `skill/conforma` at `d65a1c6`; integration target: `skill/conforma` after re-verification.
-- **Worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/feat/conforma-analyze-unattended`.
-- **Default-branch brief:** Created on local `main` at `c2d0398` in `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/main-component-offboarding-integration` before expanding this same document on the owning branch. That brief remains in its separate worktree; do not alter it during feature implementation.
+- **Worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/feat/conforma-analyze-unattended` (removed after integration).
+- **Default-branch brief:** Created on local `main` at `c2d0398` before implementation and removed after the complete plan was archived on `skill/conforma`.
 - **Specification:** `docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md`.
-- **Continue on the owning branch:** Implement this same plan document in the named worktree. The user approved the plan and selected in-session execution on 2026-11-25.
+- **Continue on the owning branch:** Implementation was completed in the named worktree and integrated into `skill/conforma` on 2026-11-25.
 
 ## Global Constraints
 
@@ -58,13 +58,13 @@
 - **Owning worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/feat/conforma-analyze-unattended`.
 - **Source baseline:** `skill/conforma` at `d65a1c6bd9bda8dc68d6ca0b1c62b4f7070f1378`, after the required fetch. The feature worktree was created from this commit.
 - **Source branch tracking state:** The fetched `origin/skill/conforma` is at `3e5fd13`; local `skill/conforma` is 56 commits ahead. Do not push these commits or use the remote tracking branch as the source baseline.
-- **Integration target:** `skill/conforma`, because the fetched `origin/main` at `75ac1b3` does not contain the Conforma analysis skill or its workflow scripts. Recheck the target and source files immediately before implementation and before integration.
+- **Integration target:** `skill/conforma`, because the fetched `origin/main` at `75ac1b3` does not contain the Conforma analysis skill or its workflow scripts. The target was verified before integration and fast-forwarded to the implementation commit.
 - **Existing related work:** `.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md` and `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md` describe fail-closed Jira confirmation state. This plan extends that state model with `unattended_policy_authorized`; implement the shared state model once, update the existing record to point here when implementation begins, and keep this as the sole active implementation plan for the combined authorization work.
 - **User worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra` is on `skill/conforma` at the same source commit and contains unrelated staged, unstaged, and untracked changes. The implementation worktree does not contain those edits. Inspect them before implementing overlapping paths and retain them for later integration.
 - **Specification state:** The approved design document is present but uncommitted in the owning worktree. Include it with the first green implementation unit; do not create a plan-only implementation commit.
 - **Plan start:** The user approved the plan and requested in-session implementation on 2026-11-25. This same plan is in `.agents/in_progress/`, and the existing skill TODO links here without a filename change.
 - **Implementation approval:** The user approved in-session implementation on 2026-11-25. The plan is in `.agents/in_progress/`, and implementation has started in this worktree.
-- **Integration approval:** The user's plan approval does not authorize merging or pushing implementation. Obtain explicit integration authorization after presenting the implementation and verification results.
+- **Integration approval:** The user explicitly authorized integration into `skill/conforma` and completion on 2026-11-25. No push was authorized or performed.
 
 ## File Map
 
@@ -111,7 +111,7 @@
 | [Phase 3.1 — Enforce Jira authorization and explicit apply behavior](#phase-31-enforce-jira-authorization-and-explicit-apply-behavior) | [x] |
 | [Phase 3.2 — Enforce guide publication authorization](#phase-32-enforce-guide-publication-authorization) | [x] |
 | [Phase 4.1 — Persist final outcomes and update agent instructions](#phase-41-persist-final-outcomes-and-update-agent-instructions) | [x] |
-| [Phase 4.2 — Run final validation and prepare handover](#phase-42-run-final-validation-and-prepare-handover) | [ ] |
+| [Phase 4.2 — Run final validation and prepare handover](#phase-42-run-final-validation-and-prepare-handover) | [x] |
 
 ## Phase 0.1 — Verify Source, Worktree, and Existing Confirmation Plan
 
@@ -357,10 +357,10 @@
 - [x] **Step 4: Review side-effect tests.** Jira and GitHub write tests use mocks and verify no write occurs without valid authorization. No live Jira or GitHub mutations were used for validation.
 - [x] **Step 5: Review the final diff.** `git diff --cached --check` passed. The staged change list contained only this plan's authorized files; no user changes from `/home/wznoinsk/dev/opendatahub-io/aiops-infra` were staged.
 - [x] **Step 6: Record handover evidence.** This plan records the feature branch, integration target, focused and full test results, strict coverage, Ruff, repository safeguards, mocked side-effect validation, and remaining integration requirements.
-- [ ] **Step 7: Present results for integration review.** Show the final diff and verification to the user and wait for explicit authorization before integrating into `skill/conforma`. Do not push.
-- [ ] **Step 8: Finish the plan lifecycle after verified integration.** After integration is authorized and verified, move this same plan from `.agents/in_progress/` to `.agents/done/`, move `skills/conforma-analyze/todo/conforma-analyze-unattended-execution.md` to `skills/conforma-analyze/done/`, update both indexes, and commit this lifecycle-only move. Remove the feature and default-brief worktrees only after confirming their status and preserving any user changes. Mark the linked Vikunja item done only after this lifecycle step succeeds.
+- [x] **Step 7: Present results for integration review.** The user explicitly authorized integration into `skill/conforma` after receiving the implementation and verification summary. No push was performed.
+- [x] **Step 8: Finish the plan lifecycle after verified integration.** Fast-forwarded `skill/conforma` to `d3bcc56`, verified the full suite, strict coverage, Ruff, ownership, and repository safeguards, moved this plan and both completed skill TODO records into their `done/` directories, updated the indexes, and committed the lifecycle changes. Removed the feature and default-brief worktrees after preserving the feature worktree's unrelated `AGENTS.md` preference line in the original checkout. The linked Vikunja item remains in progress because its `mark_done` operation returned `schema_invalid`: `The task description does not match the installed YAML schema. Repair the task metadata using the installed schema before continuing.` Do not retry until the task metadata is repaired.
 
-**Definition of done:** All required checks pass, write behavior is covered with mocks, the final plan and TODO records reflect actual results, and integration awaits explicit user authorization.
+**Definition of done:** All required checks pass, write behavior is covered with mocks, the final plan and TODO records reflect actual results, and the implementation is integrated and verified on `skill/conforma`.
 
 ## Repository Gate Cadence
 
@@ -374,9 +374,10 @@ The hook's explicit safeguard commands are the test-ownership command with the c
 - **Specification:** Approved by the user on 2026-11-25. See `docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md`.
 - **Research:** Read-only review confirmed Claude-specific `AskQuestion` and Bash-description dependencies, required user decisions in the full-analysis and regeneration workflows, and write-capable Jira and GitHub scripts whose authorization currently depends on agent instructions.
 - **Baseline:** The feature worktree started from `skill/conforma` at `d65a1c6bd9bda8dc68d6ca0b1c62b4f7070f1378`. The fetched `origin/main` at `75ac1b310655e56de6e44c492fb0c8bd650ac497` lacks the Conforma analysis targets, so `skill/conforma` remains the integration target.
-- **Original checkout:** Its pre-existing staged, unstaged, and untracked changes in Jira, release-context, skill, workflow, and owner-test files were preserved. No original-checkout changes were copied, staged, or altered.
+- **Original checkout:** Its pre-existing staged, unstaged, and untracked changes in Jira, release-context, skill, workflow, and owner-test files were preserved. The unrelated `--submit` preference from the feature worktree was copied into its `AGENTS.md` without staging or committing it. The original checkout's files and index remain based on the old tree; use `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/skill-conforma-integration` for the coherent integrated tree.
 - **Focused tests:** The Jira, guide generation, presenter, guide submission, and workflow contract owner suites passed together: 835 tests.
-- **Full default suite:** `python3 -m pytest` passed with 4,826 passed and 4 skipped in 47.70 seconds.
-- **Coverage and safeguards:** `python3 tests/check_script_coverage.py --min 99 --strict` passed for all discovered scripts. Ruff check and format, changed-script test ownership, internal-reference, example-secret, dotwork-path, path-reference, and workflow-determinism checks all passed.
+- **Full default suite:** `python3 -m pytest` passed on the feature branch with 4,826 passed and 4 skipped in 47.70 seconds and on the integrated `skill/conforma` branch with 4,826 passed and 4 skipped in 53.22 seconds.
+- **Coverage and safeguards:** `python3 tests/check_script_coverage.py --min 99 --strict` passed for all discovered scripts on the feature and integrated branches. Ruff check and format, changed-script test ownership, internal-reference, example-secret, dotwork-path, path-reference, and workflow-determinism checks all passed.
 - **External side effects:** Jira and GitHub write paths were exercised with mocks only. No live Jira write, guide publication, cleanup, or push was performed.
-- **Current implementation status:** Code, tests, instructions, and handover are committed on the owning feature branch as `Implement unattended Conforma analysis workflow`. Its pre-commit hook passed the full default suite (4,826 passed, 4 skipped), staged Ruff and ownership checks, repository safeguards, and strict coverage. Integration into `skill/conforma`, the lifecycle moves, worktree cleanup, and Vikunja completion remain pending explicit integration authorization and verification.
+- **Vikunja completion:** The `mark_done` request was blocked with `schema_invalid`. The runtime's exact display was: `The task description does not match the installed YAML schema. Repair the task metadata using the installed schema before continuing.` The item remains in progress until the task metadata is repaired.
+- **Current implementation status:** Implementation is integrated on `skill/conforma` at `d3bcc56`; the lifecycle-only completion commit follows it. The feature and default-brief worktrees are removed. The integration worktree remains because it is the active `skill/conforma` checkout and contains an unrelated untracked runtime snapshot, which was preserved.
