@@ -823,7 +823,11 @@ def _jira_creation_run(
             "question_options": ["Yes, apply Jira changes", "No, do not change Jira"],
         }
     preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
-    context.setdefault("steps", {})["jira_sync"] = jira_step or {"status": status, "preview": preview}
+    context.setdefault("steps", {})["jira_sync"] = jira_step or {
+        "status": status,
+        "preview": preview,
+        "preview_fingerprint": preview["preview_fingerprint"],
+    }
     conforma_context_ops.create(run_dir, context)
     return run_dir
 
@@ -874,6 +878,7 @@ def test_present_jira_creation_requires_confirmation_for_checklist_updates(tmp_p
     preview = context["steps"]["jira_sync"]["preview"]
     preview["proposed_checklist_updates"] = [{"key": "RHAI-1"}]
     preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
+    context["steps"]["jira_sync"]["preview_fingerprint"] = preview["preview_fingerprint"]
     conforma_context_ops.create(run_dir, context)
 
     output = mod.present_jira_creation(run_dir)
@@ -903,6 +908,7 @@ def test_present_jira_creation_rejects_invalid_question_fields(tmp_path: Path, q
     context["steps"]["jira_sync"]["preview"]["user_question"].update(question_update)
     preview = context["steps"]["jira_sync"]["preview"]
     preview["preview_fingerprint"] = jira_ops._preview_fingerprint(preview)
+    context["steps"]["jira_sync"]["preview_fingerprint"] = preview["preview_fingerprint"]
     conforma_context_ops.create(run_dir, context)
 
     with pytest.raises(jira_ops.JiraCreationPreviewError, match="question"):
@@ -929,6 +935,9 @@ def test_present_jira_creation_fails_when_preview_status_is_not_pending(tmp_path
                 context["steps"]["jira_sync"]["preview"].update(proposed_creations={}),
                 context["steps"]["jira_sync"]["preview"].update(
                     preview_fingerprint=jira_ops._preview_fingerprint(context["steps"]["jira_sync"]["preview"])
+                ),
+                context["steps"]["jira_sync"].update(
+                    preview_fingerprint=context["steps"]["jira_sync"]["preview"]["preview_fingerprint"]
                 ),
             ),
             "proposed_creations",

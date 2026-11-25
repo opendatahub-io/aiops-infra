@@ -24,6 +24,19 @@ def successful_refinement_transition(monkeypatch):
     monkeypatch.setattr(mod.jira_ops, "transition_issue", lambda key, name: {"ok": True})
 
 
+@pytest.fixture(autouse=True)
+def successful_write_authorization(monkeypatch):
+    monkeypatch.setattr(
+        mod.conforma_context_ops,
+        "resolve_write_authorization",
+        lambda run_dir, action, preview_fingerprint: {
+            "authorized": True,
+            "source": "unattended_policy",
+            "reason": "unattended_policy_matches_preview",
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
@@ -1566,6 +1579,7 @@ class TestIndependentLabelling:
             lambda key, fields=None: {"key": key, "labels": ["other", "conforma", "conforma-violation"]},
         )
         monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        _prepare_label_preview_for_apply(monkeypatch)
 
         result = mod.label_conforma_tickets(apply=True)
 
@@ -1591,6 +1605,7 @@ class TestIndependentLabelling:
         )
         monkeypatch.setattr(mod.jira_ops, "get_issue", lambda key, fields=None: {"labels": ["conforma"]})
         monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        _prepare_label_preview_for_apply(monkeypatch)
 
         result = mod.label_conforma_tickets(apply=True)
 
@@ -1618,6 +1633,7 @@ class TestIndependentLabelling:
         monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {"updated": ["labels"]})
         monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: {"labels": []})
         monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        _prepare_label_preview_for_apply(monkeypatch)
         result = mod.label_conforma_tickets(apply=True)
         assert result["actions"] == [
             {"key": "MISSING", "status": "skipped", "reason": "ticket not in discovery result"}
@@ -1638,6 +1654,7 @@ class TestIndependentLabelling:
         monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: {"updated": ["labels"]})
         monkeypatch.setattr(mod.jira_ops, "get_issue", lambda *args, **kwargs: {"labels": []})
         monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        _prepare_label_preview_for_apply(monkeypatch)
         result = mod.label_conforma_tickets(apply=True)
         assert result["actions"] == [
             {"key": "K-1", "status": "verification_failed", "expected": ["conforma"], "actual": []}
@@ -2338,6 +2355,18 @@ def _patch_sync_env(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CA
     return run_dir
 
 
+def _prepare_label_preview_for_apply(monkeypatch):
+    """Persist the exact read-only label preview before a test invokes apply."""
+    run_dir, context = mod._load_context()
+    preview = mod.label_conforma_tickets()
+    context = deepcopy(context)
+    context.setdefault("steps", {}).setdefault("jira_labelling", {})["preview_fingerprint"] = preview[
+        "preview_fingerprint"
+    ]
+    monkeypatch.setattr(mod, "_load_context", lambda: (run_dir, context))
+    return preview
+
+
 def _mock_create_success(monkeypatch, key="RHAI-90000"):
     monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kw: {"key": key, "url": f"{JIRA_BASE}/browse/{key}"})
     monkeypatch.setattr(
@@ -2430,7 +2459,7 @@ def _run_preview(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CATAL
         return {}
 
     monkeypatch.setattr(mod.conforma_context_ops, "update_step", record_update)
-    preview = mod.sync(dry_run=True)
+    preview = mod.sync()
     pending_update = next(item for item in updates if item["status"] == "jira_creation_pending_confirmation")
     pending_context = deepcopy(context)
     pending_context.setdefault("steps", {})["jira_sync"] = {
@@ -2441,6 +2470,13 @@ def _run_preview(monkeypatch, tmp_path, *, tickets=(), violations, catalog=CATAL
     pending_context["steps"]["jira_sync"].setdefault("preview_id", preview.get("preview_id"))
     monkeypatch.setattr(mod.conforma_context_ops, "load", lambda _run_dir: deepcopy(pending_context))
     return run_dir, preview, pending_context, updates
+
+
+def _refresh_pending_preview_fingerprint(preview, context):
+    """Keep a test's persisted preview identity aligned after changing its payload."""
+    preview["preview_fingerprint"] = mod._preview_fingerprint(preview)
+    context["steps"]["jira_sync"]["preview_fingerprint"] = preview["preview_fingerprint"]
+    context["steps"]["jira_sync"]["preview"] = deepcopy(preview)
 
 
 class TestChecklistUpdateHelpers:
@@ -2603,7 +2639,7 @@ class TestSync:
         }
         _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[])
 
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         update = result["proposed_checklist_updates"][0]
         assert update["active_components"] == []
@@ -2620,7 +2656,7 @@ class TestSync:
         }
         _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[])
 
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         assert result["proposed_checklist_updates"] == []
         assert result["skipped"][0]["reason"] == "checklist_unchanged"
@@ -2630,7 +2666,7 @@ class TestSync:
         ticket = {**OPEN_TICKET, "description_adf": description}
         _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[_violation()])
 
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         assert result["proposed_checklist_updates"] == []
         assert result["skipped"][0]["reason"] == "checklist_unchanged"
@@ -2642,7 +2678,7 @@ class TestSync:
         ticket = {**OPEN_TICKET, "description_adf": inactive}
         _patch_sync_env(monkeypatch, tmp_path, tickets=[ticket], violations=[_violation()])
 
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         assert result["proposed_checklist_updates"][0]["reappeared"] == ["odh-ogx-core-v3-6"]
         assert "Reopen checklist items: odh-ogx-core-v3-6" in result["user_question"]["question_text"]
@@ -2653,7 +2689,7 @@ class TestSync:
         prepared["groups"][0]["existing"] = {"status": "Open"}
         monkeypatch.setattr(mod, "prepare_violation_groups", lambda *args, **kwargs: prepared)
 
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         assert result["skipped"][0]["reason"] == "missing_existing_ticket_key"
         assert result["violations"][0]["groups"][0]["status"] == "failed"
@@ -2699,7 +2735,7 @@ class TestSync:
                 mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
-        out = mod.sync()
+        out = mod.sync(apply=True)
         assert out["dry_run"] is False
         assert out["release"] == "rhoai-3.6"
         assert out["environment"] == "prod"
@@ -2720,7 +2756,7 @@ class TestSync:
 
         monkeypatch.setattr(mod.jira_ops, "create_issue", no_write)
         monkeypatch.setattr(mod.jira_ops, "update_issue", no_write)
-        out = mod.sync(dry_run=True)
+        out = mod.sync()
         assert out["dry_run"] is True
         group = out["violations"][0]["groups"][0]
         assert group["status"] == "proposed"
@@ -2738,7 +2774,7 @@ class TestSync:
             raise AssertionError("existing ticket must block creation")
 
         monkeypatch.setattr(mod.jira_ops, "create_issue", no_write)
-        out = mod.sync(dry_run=True)
+        out = mod.sync()
         group = out["violations"][0]["groups"][0]
         assert group["existing"]["key"] == "RHOAIENG-80001"
         assert group["status"] == "checklist_update_proposed"
@@ -2751,7 +2787,7 @@ class TestSync:
         monkeypatch.setattr(
             mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("existing ticket updated")
         )
-        out = mod.sync(dry_run=True)
+        out = mod.sync()
         group = out["violations"][0]["groups"][0]
         assert group["status"] == "checklist_update_proposed"
         assert out["proposed_checklist_updates"][0]["changed"] is True
@@ -2776,7 +2812,7 @@ class TestSync:
             lambda names, catalog: {name: "AI-Guardrails" for name in names},
         )
 
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         update = result["proposed_checklist_updates"][0]
         assert update["key"] == OPEN_TICKET["key"]
@@ -2793,11 +2829,11 @@ class TestSync:
             lambda key, fields=None: {"key": key, "description_adf": {"type": "paragraph", "content": []}},
         )
         with pytest.raises(mod.JiraCreationPreviewError, match="is malformed"):
-            mod.sync(dry_run=True)
+            mod.sync()
 
     def test_dry_run_with_existing_ticket_emits_no_create(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
-        out = mod.sync(dry_run=True)
+        out = mod.sync()
         group = out["violations"][0]["groups"][0]
         assert group["existing"]["key"] == "RHOAIENG-80001"
         assert "created" not in group and "create_url" not in group
@@ -2810,7 +2846,7 @@ class TestSync:
         )
         _patch_empty_reconciliation(monkeypatch)
         monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kw: {"key": None, "url": None, "error": "denied"})
-        out = mod.sync()
+        out = mod.sync(apply=True)
         assert out["failed"][0]["error"] == "denied"
 
     def test_prior_issue_linked_after_create(self, monkeypatch, tmp_path):
@@ -2836,7 +2872,7 @@ class TestSync:
                 mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
-        out = mod.sync()
+        out = mod.sync(apply=True)
         assert any(a.startswith("created RHAI-90000") for a in out["actions"])
         assert links == []
         assert out["violations"][0]["groups"][0]["prior_issues"][0]["key"] == "RHOAIENG-70681"
@@ -2848,13 +2884,13 @@ class TestSync:
             tickets=[],
             violations=[_violation(uncovered_components=[], all_components=[])],
         )
-        out = mod.sync(dry_run=True)
+        out = mod.sync()
         assert out["violations"][0]["status"] == "fully_covered"
 
     def test_empty_groups_appended(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
         monkeypatch.setattr(mod, "group_components_by_jira", lambda uncovered, catalog: [])
-        out = mod.sync(dry_run=True)
+        out = mod.sync()
         assert out["violations"][0]["groups"] == []
 
     def test_discovery_error_propagates(self, monkeypatch, tmp_path):
@@ -2865,7 +2901,7 @@ class TestSync:
             lambda **k: (_ for _ in ()).throw(mod.jira_ops.JiraSearchError("bad", "jql")),
         )
         try:
-            mod.sync(dry_run=True)
+            mod.sync()
             raise AssertionError("expected JiraSearchError")
         except mod.jira_ops.JiraSearchError:
             pass
@@ -2894,7 +2930,7 @@ class TestDefaultJiraCreationContract:
             ),
         )
 
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         assert result["status"] == "jira_creation_pending_confirmation"
         assert DEFAULT_RESULT_FIELDS <= result.keys()
@@ -2931,7 +2967,7 @@ class TestDefaultJiraCreationContract:
             tickets=[OPEN_TICKET, CLOSED_TICKET],
             violations=[_two_group_violation()],
         )
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
 
         updates = result["proposed_checklist_updates"]
         assert len(updates) == 1
@@ -3004,7 +3040,7 @@ class TestDefaultJiraCreationContract:
         )
         monkeypatch.setattr(mod.jira_ops, "get_issue", get_issue)
 
-        result = mod.sync()
+        result = mod.sync(apply=True)
 
         assert len(create_calls) == 1
         assert {"conforma", "conforma-violation"} <= set(create_calls[0]["labels"])
@@ -3042,7 +3078,7 @@ class TestDefaultJiraCreationContract:
             },
         )
 
-        result = mod.sync()
+        result = mod.sync(apply=True)
 
         assert result["status"] == "jira_creation_completed"
         assert result["created"][0]["attempts"] == 1
@@ -3058,7 +3094,7 @@ class TestDefaultJiraCreationContract:
             lambda **kwargs: pytest.fail("creation attempted without a valid preview"),
         )
         with pytest.raises(RuntimeError, match="confirmation|preview"):
-            mod.sync()
+            mod.sync(apply=True)
 
         stale_root = tmp_path / "stale"
         stale_root.mkdir()
@@ -3070,7 +3106,7 @@ class TestDefaultJiraCreationContract:
         )
         (run_dir / "coverage.json").write_text(json.dumps({"violations": [_violation(rule="changed.rule")]}))
         with pytest.raises(RuntimeError, match="stale|fingerprint|preview"):
-            mod.sync()
+            mod.sync(apply=True)
 
     def test_partial_and_failed_statuses_preserve_group_attempt_accounting(self, monkeypatch, tmp_path):
         _patch_two_group_catalog(monkeypatch)
@@ -3105,7 +3141,7 @@ class TestDefaultJiraCreationContract:
                 mod.TEAM_FIELD: {"id": mod.TEAM_ID},
             },
         )
-        result = mod.sync()
+        result = mod.sync(apply=True)
 
         assert result["status"] == "jira_creation_partial_failure"
         assert len(result["failed"]) == 1
@@ -3143,7 +3179,7 @@ class TestDefaultJiraCreationRetries:
         monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", reconcile)
         monkeypatch.setattr(mod, "sleep", lambda seconds: None, raising=False)
 
-        result = mod.sync()
+        result = mod.sync(apply=True)
 
         assert events.count("create") == 3
         assert events.count("reconcile") >= 2
@@ -3198,7 +3234,7 @@ class TestDefaultJiraCreationRetries:
         monkeypatch.setattr(mod.jira_ops, "search_issues", reconcile)
         monkeypatch.setattr(mod.jira_ops, "search_issues_paginated", reconcile)
 
-        result = mod.sync()
+        result = mod.sync(apply=True)
 
         assert events.count("create") == 1
         create_index = events.index("create")
@@ -3228,7 +3264,7 @@ class TestDefaultJiraCreationRetries:
         monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
 
         with pytest.raises(RuntimeError, match="authentication|permission|403"):
-            mod.sync()
+            mod.sync(apply=True)
 
         assert len(calls) == 1
 
@@ -3254,7 +3290,7 @@ class TestDefaultJiraCreationRetries:
 
         monkeypatch.setattr(mod.jira_ops, "create_issue", create_issue)
         with pytest.raises(RuntimeError, match="JIRA_EMAIL"):
-            mod.sync()
+            mod.sync(apply=True)
         assert len(calls) == 1
 
 
@@ -3282,6 +3318,7 @@ class TestPreviewValidation:
         )
         preview = {
             "preview_metadata": {"preview_id": "preview-1"},
+            "preview_fingerprint": "fingerprint-1",
             "proposed_creations": [{"group_id": "group-1"}],
             "skipped": [],
         }
@@ -3400,7 +3437,7 @@ class TestConformaTicketSecurityRepair:
 
 class TestResumedProgress:
     def test_resumes_completed_checklist_update_without_repeating_write(self, monkeypatch, tmp_path):
-        _run_dir, preview, pending_context, _updates = _run_preview(
+        run_dir, preview, pending_context, _updates = _run_preview(
             monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()]
         )
         result = {"key": OPEN_TICKET["key"], "status": "updated"}
@@ -3414,7 +3451,7 @@ class TestResumedProgress:
             lambda update: pytest.fail("completed checklist update was repeated"),
         )
 
-        output = mod.sync()
+        output = mod.sync(apply=True)
 
         assert preview["proposed_checklist_updates"]
         assert output["updated_checklists"] == [result]
@@ -3434,7 +3471,7 @@ class TestResumedProgress:
             lambda update: pytest.fail("failed checklist update was repeated"),
         )
 
-        output = mod.sync()
+        output = mod.sync(apply=True)
 
         assert output["checklist_update_failures"] == [failure]
 
@@ -3448,7 +3485,7 @@ class TestResumedProgress:
             lambda update: (_ for _ in ()).throw(RuntimeError("write failed")),
         )
 
-        output = mod.sync()
+        output = mod.sync(apply=True)
 
         assert output["status"] == mod.FAILED_STATUS
         assert output["checklist_update_failures"][0]["error"] == "write failed"
@@ -3470,7 +3507,7 @@ class TestResumedProgress:
         )
 
         with pytest.raises(RuntimeError, match="Jira authentication or permission failure"):
-            mod.sync()
+            mod.sync(apply=True)
         assert mod.FAILED_STATUS in persisted
 
     def test_resumes_prior_progress_and_skips_completed_group(self, monkeypatch, tmp_path):
@@ -3516,7 +3553,7 @@ class TestResumedProgress:
             return {"status": "created", "attempts": 1, "created": {"key": "NEW-1"}}
 
         monkeypatch.setattr(mod, "create_violation_ticket_with_retries", create_remaining)
-        result = mod.sync()
+        result = mod.sync(apply=True)
 
         assert calls == [proposed[1]["konflux_components"]]
         assert {item["key"] for item in result["created"]} == {"RESUMED-1", "NEW-1"}
@@ -3541,7 +3578,7 @@ class TestResumedProgress:
                 "created": {"key": "UNCERTAIN-1"},
             },
         )
-        result = mod.sync()
+        result = mod.sync(apply=True)
         assert result["uncertain"] == [
             {
                 "group_id": result["uncertain"][0]["group_id"],
@@ -3564,7 +3601,7 @@ class TestResumedProgress:
             "create_violation_ticket_with_retries",
             lambda *args, **kwargs: {"status": "uncertain", "attempts": 1, "error": "ambiguous result"},
         )
-        result = mod.sync()
+        result = mod.sync(apply=True)
         assert result["uncertain"][0]["error"] == "ambiguous result"
         assert "ticket" not in result["uncertain"][0]
 
@@ -3812,15 +3849,15 @@ class TestMain:
         monkeypatch.setattr("sys.argv", ["conforma_jira_ticket_ops.py", *argv])
 
     def test_sync_dry_run_prints_json_and_summary(self, monkeypatch, capsys):
-        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations", "--dry-run")
-        monkeypatch.setattr(mod, "sync", lambda dry_run=False: {"actions": [], "violations": [], "dry_run": dry_run})
+        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations")
+        monkeypatch.setattr(mod, "sync", lambda apply=False: {"actions": [], "violations": [], "dry_run": not apply})
         assert mod.main() == 0
         out = capsys.readouterr().out
         assert '"dry_run": true' in out
         assert "## Jira sync summary" in out
 
     def test_sync_output_lists_all_proposed_tickets_before_confirmation(self, monkeypatch, capsys):
-        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations", "--dry-run")
+        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations")
         proposals = [
             {
                 "group_id": "g1",
@@ -3845,9 +3882,9 @@ class TestMain:
         monkeypatch.setattr(
             mod,
             "sync",
-            lambda dry_run=False: {
+            lambda apply=False: {
                 "status": "jira_creation_pending_confirmation",
-                "dry_run": dry_run,
+                "dry_run": not apply,
                 "actions": [],
                 "violations": [],
                 "proposed_creations": proposals,
@@ -3916,7 +3953,7 @@ class TestMain:
         monkeypatch.setattr(
             mod,
             "sync",
-            lambda dry_run=False: (_ for _ in ()).throw(mod.jira_ops.JiraSearchError("bad jql", "jql", 400)),
+            lambda apply=False: (_ for _ in ()).throw(mod.jira_ops.JiraSearchError("bad jql", "jql", 400)),
         )
         assert mod.main() == 1
         err = capsys.readouterr().err
@@ -3932,11 +3969,11 @@ class TestMain:
         assert "ERROR: no active run" in capsys.readouterr().err
 
     def test_summary_error_returns_structured_json(self, monkeypatch, capsys):
-        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations", "--dry-run")
+        self._set_argv(monkeypatch, "create-jiras-for-conforma-violations")
         monkeypatch.setattr(
             mod,
             "sync",
-            lambda dry_run=False: (_ for _ in ()).throw(mod.JiraSummaryError("summary cannot fit")),
+            lambda apply=False: (_ for _ in ()).throw(mod.JiraSummaryError("summary cannot fit")),
         )
         assert mod.main() == 1
         assert json.loads(capsys.readouterr().err) == {
@@ -4041,6 +4078,7 @@ class TestRemainingCoveragePaths:
         )
         proposed = preview["proposed_creations"][0]
         proposed["related_issues"] = [{}, {"key": "RHOAIENG-1"}]
+        _refresh_pending_preview_fingerprint(preview, pending_context)
         monkeypatch.setattr(
             mod,
             "create_violation_ticket_with_retries",
@@ -4058,10 +4096,11 @@ class TestRemainingCoveragePaths:
         ]
 
     def test_apply_records_link_warning_without_failing_creation(self, monkeypatch, tmp_path):
-        _run_dir, preview, pending_context, _updates = _run_preview(
+        run_dir, preview, pending_context, _updates = _run_preview(
             monkeypatch, tmp_path, tickets=[], violations=[_violation()]
         )
         preview["proposed_creations"][0]["related_issues"] = [{"key": "RHOAIENG-1"}]
+        _refresh_pending_preview_fingerprint(preview, pending_context)
         monkeypatch.setattr(mod, "resolve_related_link_type", lambda: (None, "unsupported link type"))
         monkeypatch.setattr(
             mod,
@@ -4072,7 +4111,7 @@ class TestRemainingCoveragePaths:
                 "created": {"key": "RHOAIENG-90000", "url": f"{JIRA_BASE}/browse/RHOAIENG-90000"},
             },
         )
-        result = mod._apply_preview(tmp_path, pending_context, preview)
+        result = mod._apply_preview(run_dir, pending_context, preview)
         assert result["status"] == mod.LINK_WARNING_STATUS
         assert result["related_link_warnings"] == ["unsupported link type"]
         assert result["created"][0]["related_links"][0]["status"] == "warning"
@@ -4326,12 +4365,12 @@ class TestRemainingCoveragePaths:
         monkeypatch.setattr(mod, "_load_context", lambda: (tmp_path, {"application": {"release": "rhoai-3.6"}}))
         monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kwargs: pytest.fail("creation attempted"))
         with pytest.raises(RuntimeError, match="dry-run preview"):
-            mod.sync()
+            mod.sync(apply=True)
 
     def test_sync_previews_existing_ticket_checklist_update_only(self, monkeypatch, tmp_path):
         _patch_sync_env(monkeypatch, tmp_path, tickets=[OPEN_TICKET], violations=[_violation()])
         monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: pytest.fail("ticket updated"))
-        result = mod.sync(dry_run=True)
+        result = mod.sync()
         assert result["proposed_creations"] == []
         assert result["proposed_checklist_updates"][0]["key"] == OPEN_TICKET["key"]
 
@@ -4355,7 +4394,7 @@ class TestRemainingCoveragePaths:
         )
         monkeypatch.setattr(mod.jira_ops, "link_issues", lambda *args, **kwargs: pytest.fail("no link expected"))
         _patch_empty_reconciliation(monkeypatch)
-        result = mod.sync()
+        result = mod.sync(apply=True)
         assert result["created"]
 
     def test_main_prefill_dispatch_returns_command_result(self, monkeypatch):
@@ -4375,3 +4414,189 @@ class TestRemainingCoveragePaths:
         self._set_argv(monkeypatch, "repair-conforma-ticket-security", "--keys", "K-1")
         monkeypatch.setattr(mod, "cmd_repair_security", lambda keys, apply: 7)
         assert mod.main() == 7
+
+
+class TestUnattendedWriteAuthorization:
+    def test_ticket_sync_passes_exact_preview_fingerprint_to_authorizer(self, monkeypatch, tmp_path):
+        run_dir, preview, _context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[], violations=[_violation()]
+        )
+        authorization_calls = []
+
+        def authorize(run, action, fingerprint):
+            authorization_calls.append((run, action, fingerprint))
+            return {"authorized": True, "source": "interactive_confirmation", "reason": "confirmed"}
+
+        monkeypatch.setattr(mod.conforma_context_ops, "resolve_write_authorization", authorize)
+        monkeypatch.setattr(
+            mod,
+            "create_violation_ticket_with_retries",
+            lambda *args, **kwargs: {
+                "status": "created",
+                "attempts": 1,
+                "created": {"key": "RHAI-90000", "url": f"{JIRA_BASE}/browse/RHAI-90000"},
+            },
+        )
+
+        result = mod.sync(apply=True)
+        assert result["write_authorization"] == {
+            "authorized": True,
+            "source": "interactive_confirmation",
+            "reason": "confirmed",
+        }
+        assert authorization_calls == [(run_dir, "jira_sync", preview["preview_fingerprint"])]
+
+    def test_private_ticket_apply_path_also_requires_authorization(self, monkeypatch, tmp_path):
+        run_dir, preview, context, _updates = _run_preview(monkeypatch, tmp_path, tickets=[], violations=[_violation()])
+        calls = []
+        monkeypatch.setattr(mod, "create_violation_ticket_with_retries", lambda *args, **kwargs: calls.append(args))
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "resolve_write_authorization",
+            lambda *args, **kwargs: {"authorized": False, "reason": "interactive_confirmation_required"},
+        )
+
+        with pytest.raises(mod.JiraCreationPreviewError, match="authorization"):
+            mod._apply_preview(run_dir, context, preview)
+
+        assert calls == []
+
+    def test_ticket_sync_rejects_apply_without_authorization_before_jira_writes(self, monkeypatch, tmp_path):
+        run_dir, preview, _context, _updates = _run_preview(
+            monkeypatch, tmp_path, tickets=[], violations=[_violation()]
+        )
+        calls = []
+        monkeypatch.setattr(mod.jira_ops, "create_issue", lambda **kwargs: calls.append(("create", kwargs)))
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: calls.append(("update", args)))
+        authorization_calls = []
+
+        def deny(run, action, fingerprint):
+            authorization_calls.append((run, action, fingerprint))
+            return {"authorized": False, "source": "none", "reason": "interactive_confirmation_required"}
+
+        monkeypatch.setattr(mod.conforma_context_ops, "resolve_write_authorization", deny)
+
+        with pytest.raises(mod.JiraCreationPreviewError, match="authorization"):
+            mod.sync(apply=True)
+
+        assert calls == []
+        assert authorization_calls == [(run_dir, "jira_sync", preview["preview_fingerprint"])]
+
+    def test_label_apply_rejects_missing_authorization_before_jira_writes(self, monkeypatch, tmp_path):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        monkeypatch.setattr(
+            mod,
+            "_load_context",
+            lambda: (run_dir, {"execution_mode": "interactive", "application": {"release": "rhoai-3.6"}}),
+        )
+        monkeypatch.setattr(
+            mod,
+            "discover_conforma_tickets",
+            lambda **kwargs: [{"key": "K-1", "labels": [], "summary": "Conforma issue"}],
+        )
+        calls = []
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: calls.append((args, kwargs)))
+        authorization_calls = []
+
+        def deny(run, action, fingerprint):
+            authorization_calls.append((run, action, fingerprint))
+            return {"authorized": False, "source": "none", "reason": "interactive_confirmation_required"}
+
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        _prepare_label_preview_for_apply(monkeypatch)
+        monkeypatch.setattr(mod.conforma_context_ops, "resolve_write_authorization", deny)
+
+        with pytest.raises(RuntimeError, match="authorization"):
+            mod.label_conforma_tickets(apply=True)
+
+        assert calls == []
+        assert authorization_calls[0][0:2] == (run_dir, "jira_labelling")
+        assert authorization_calls[0][2]
+
+    def test_label_apply_rejects_stale_preview_before_authorization(self, monkeypatch, tmp_path):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        context = {"application": {"release": "rhoai-3.6"}}
+        monkeypatch.setattr(mod, "_load_context", lambda: (run_dir, context))
+        monkeypatch.setattr(
+            mod,
+            "discover_conforma_tickets",
+            lambda **kwargs: [{"key": "K-1", "labels": [], "summary": "Conforma issue"}],
+        )
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        _prepare_label_preview_for_apply(monkeypatch)
+        _run_dir, prepared_context = mod._load_context()
+        prepared_context["steps"]["jira_labelling"]["preview_fingerprint"] = "stale-preview"
+        calls = []
+        monkeypatch.setattr(mod.jira_ops, "update_issue", lambda *args, **kwargs: calls.append(args))
+        monkeypatch.setattr(
+            mod.conforma_context_ops,
+            "resolve_write_authorization",
+            lambda *args, **kwargs: pytest.fail("stale preview must be rejected before authorization"),
+        )
+
+        with pytest.raises(RuntimeError, match="missing or stale"):
+            mod.label_conforma_tickets(apply=True)
+
+        assert calls == []
+
+    def test_label_apply_authorizes_exact_preview_before_writing(self, monkeypatch, tmp_path):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        context = {"application": {"release": "rhoai-3.6"}}
+        monkeypatch.setattr(mod, "_load_context", lambda: (run_dir, context))
+        monkeypatch.setattr(
+            mod,
+            "discover_conforma_tickets",
+            lambda **kwargs: [{"key": "K-1", "labels": ["other"], "summary": "Conforma issue"}],
+        )
+        monkeypatch.setattr(mod.conforma_context_ops, "update_step", lambda *args, **kwargs: {})
+        preview = _prepare_label_preview_for_apply(monkeypatch)
+        calls = []
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "update_issue",
+            lambda key, labels=None: calls.append((key, labels)) or {"key": key, "updated": ["labels"]},
+        )
+        monkeypatch.setattr(
+            mod.jira_ops,
+            "get_issue",
+            lambda key, fields=None: {"key": key, "labels": ["other", "conforma", "conforma-violation"]},
+        )
+        authorization_calls = []
+        authorization = {"authorized": True, "source": "interactive_confirmation", "reason": "confirmed"}
+
+        def authorize(run, action, fingerprint):
+            authorization_calls.append((run, action, fingerprint))
+            return authorization
+
+        monkeypatch.setattr(mod.conforma_context_ops, "resolve_write_authorization", authorize)
+
+        result = mod.label_conforma_tickets(apply=True)
+
+        assert authorization_calls == [(run_dir, "jira_labelling", preview["preview_fingerprint"])]
+        assert calls == [("K-1", ["other", *preview["actions"][0]["add"]])]
+        assert result["write_authorization"] == authorization
+
+    def test_cli_ticket_sync_defaults_to_preview(self, monkeypatch):
+        applied = []
+        monkeypatch.setattr(
+            "sys.argv",
+            ["conforma_jira_ticket_ops.py", "create-jiras-for-conforma-violations"],
+        )
+        monkeypatch.setattr(mod, "sync", lambda apply=False: applied.append(apply) or {"actions": [], "violations": []})
+
+        assert mod.main() == 0
+        assert applied == [False]
+
+    def test_cli_ticket_sync_apply_flag_selects_write_path(self, monkeypatch):
+        applied = []
+        monkeypatch.setattr(
+            "sys.argv",
+            ["conforma_jira_ticket_ops.py", "create-jiras-for-conforma-violations", "--apply"],
+        )
+        monkeypatch.setattr(mod, "sync", lambda apply=False: applied.append(apply) or {"actions": [], "violations": []})
+
+        assert mod.main() == 0
+        assert applied == [True]

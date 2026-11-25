@@ -1180,6 +1180,37 @@ def label_conforma_tickets(apply: bool = False) -> dict:
         for ticket in tickets:
             ticket["c14_evidence"] = [classify_ticket_evidence(ticket, violation, release) for violation in violations]
     plan = plan_self_heal_labels(tickets, confirmed_only=bool(violations))
+    discovery = [
+        {
+            "key": ticket.get("key"),
+            "match_sources": ticket.get("match_sources") or [],
+            "c14_evidence": ticket.get("c14_evidence") or [],
+        }
+        for ticket in tickets
+    ]
+    preview_identity = {
+        "run_id": run_dir.name,
+        "release": release,
+        "coverage_sha256": _file_digest(violations_path) if violations_path.is_file() else None,
+        "discovery": discovery,
+        "planned_updates": [{"key": item["key"], "current": item["current"], "add": item["add"]} for item in plan],
+    }
+    preview_fingerprint = _json_digest(preview_identity)
+    authorization = None
+    if apply and plan:
+        action_state = (context.get("steps") or {}).get("jira_labelling") or {}
+        if action_state.get("preview_fingerprint") != preview_fingerprint:
+            raise RuntimeError("Jira label preview is missing or stale; rerun the read-only label preview")
+        authorization = conforma_context_ops.resolve_write_authorization(
+            run_dir,
+            "jira_labelling",
+            preview_fingerprint,
+        )
+        if not authorization.get("authorized"):
+            raise RuntimeError(
+                f"Jira label write authorization failed: {authorization.get('reason', 'unknown reason')}"
+            )
+
     actions: list[dict] = []
     if apply:
         for item in plan:
@@ -1207,22 +1238,17 @@ def label_conforma_tickets(apply: bool = False) -> dict:
     else:
         actions = [{"key": item["key"], "status": "planned", "add": item["add"]} for item in plan]
 
-    status = "completed" if apply or not plan else "pending_confirmation"
     output = {
         "discovered": len(tickets),
         "planned": len(plan),
         "actions": actions,
         "apply": apply,
         "release": release,
-        "discovery": [
-            {
-                "key": ticket.get("key"),
-                "match_sources": ticket.get("match_sources") or [],
-                "c14_evidence": ticket.get("c14_evidence") or [],
-            }
-            for ticket in tickets
-        ],
+        "discovery": discovery,
+        "preview_fingerprint": preview_fingerprint,
     }
+    if authorization is not None:
+        output["write_authorization"] = authorization
     if not apply:
         proposed_lines = [
             f"- {item['key']}: add labels {', '.join(f'`{label}`' for label in item['add'])}" for item in actions
@@ -1239,14 +1265,16 @@ def label_conforma_tickets(apply: bool = False) -> dict:
             }
     report_path = run_dir / "jira_labelling.json"
     report_path.write_text(json.dumps(output, indent=2))
+    step_status = "pending_confirmation" if plan and not apply else "completed"
     conforma_context_ops.update_step(
         run_dir,
         "jira_labelling",
-        status,
+        step_status,
         jira_labelling_json="jira_labelling.json",
         discovered=len(tickets),
         planned=len(plan),
         applied=sum(action.get("status") == "labeled" for action in actions),
+        preview_fingerprint=preview_fingerprint,
     )
     return output
 
@@ -1913,7 +1941,7 @@ def validate_jira_creation_preview(run_dir: Path, context: dict, *, allow_in_pro
     if step.get("status") not in allowed_statuses:
         raise JiraCreationPreviewError(
             "Jira creation requires a current dry-run preview. "
-            "Run create-jiras-for-conforma-violations --dry-run first, then confirm it."
+            "Run create-jiras-for-conforma-violations first, then confirm the persisted preview."
         )
     preview = step.get("preview")
     metadata = (preview or {}).get("preview_metadata") if isinstance(preview, dict) else None
@@ -1928,6 +1956,8 @@ def validate_jira_creation_preview(run_dir: Path, context: dict, *, allow_in_pro
         raise JiraCreationPreviewError("Jira creation preview fingerprint is invalid; rerun the Jira dry-run")
     if preview.get("preview_fingerprint") != _preview_fingerprint(preview):
         raise JiraCreationPreviewError("Jira creation preview payload fingerprint is invalid; rerun the Jira dry-run")
+    if step.get("preview_fingerprint") != preview.get("preview_fingerprint"):
+        raise JiraCreationPreviewError("Jira creation preview fingerprint is stale; rerun the Jira dry-run")
     release = _release_from_context(context)
     environment = context.get("environment", "prod")
     if metadata.get("release") != release or metadata.get("environment") != environment:
@@ -1958,6 +1988,7 @@ def _persist_preview(run_dir: Path, preview: dict) -> None:
         DRY_RUN_STATUS,
         dry_run=True,
         preview_id=metadata["preview_id"],
+        preview_fingerprint=preview["preview_fingerprint"],
         preview=preview,
         proposed=len(preview.get("proposed_creations") or []) + len(preview.get("proposed_checklist_updates") or []),
         skipped=len(preview.get("skipped") or []),
@@ -2628,6 +2659,22 @@ def _apply_one_checklist_update(update: dict) -> dict:
 
 def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
     """Create tickets from the exact persisted preview and persist each outcome."""
+    persisted_preview = validate_jira_creation_preview(run_dir, context)
+    if persisted_preview.get("preview_fingerprint") != preview.get("preview_fingerprint"):
+        raise JiraCreationPreviewError("Jira creation preview changed before apply; rerun the Jira dry-run")
+    if preview.get("proposed_creations") or preview.get("proposed_checklist_updates"):
+        authorization = conforma_context_ops.resolve_write_authorization(
+            run_dir,
+            "jira_sync",
+            preview["preview_fingerprint"],
+        )
+        if not authorization.get("authorized"):
+            raise JiraCreationPreviewError(
+                f"Jira ticket write authorization failed: {authorization.get('reason', 'unknown reason')}"
+            )
+    else:
+        authorization = None
+
     output = json.loads(json.dumps(preview))
     output.update(
         {
@@ -2643,6 +2690,8 @@ def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
             "checklist_progress": [],
         }
     )
+    if authorization is not None:
+        output["write_authorization"] = authorization
     _persist_progress(run_dir, output, IN_PROGRESS_STATUS)
     related_link_type, related_link_warning = resolve_related_link_type()
     output["related_link_type"] = related_link_type
@@ -2814,10 +2863,10 @@ def _mark_preview_group(output: dict, group_id: str, status: str, result: dict) 
             return
 
 
-def sync(dry_run: bool = False) -> dict:
+def sync(apply: bool = False) -> dict:
     """Preview or create Jira tickets for the active Conforma run."""
     run_dir, context = _load_context()
-    if dry_run:
+    if not apply:
         preview = _build_preview()
         _persist_preview(run_dir, preview)
         return preview
@@ -3070,9 +3119,7 @@ def main() -> int:
         "create-jiras-for-conforma-violations",
         help="Preview or create Jira tickets for the analyzed Conforma violations",
     )
-    sync_p.add_argument(
-        "--dry-run", action="store_true", help="Read-only preview; persist proposed tickets for confirmation"
-    )
+    sync_p.add_argument("--apply", action="store_true", help="Apply the current authorized Jira ticket preview")
 
     sub.add_parser("find", help="Discovery only (read-only, no label self-heal)")
 
@@ -3122,7 +3169,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "create-jiras-for-conforma-violations":
-            out = sync(dry_run=args.dry_run)
+            out = sync(apply=args.apply)
             print(json.dumps(out, indent=2))
             print(compact_summary(out))
             question = out.get("user_question")
