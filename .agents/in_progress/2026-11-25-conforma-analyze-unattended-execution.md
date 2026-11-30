@@ -393,9 +393,43 @@
 - [x] Run `python3 tests/check_script_coverage.py --min 99 --strict`; strict coverage passed for all scripts, including `scripts/conforma_jira_ticket_ops.py` at line 100%, branch 99.87%, callable 100%. The changed-script owner check, Ruff check, Ruff format check, and diff check passed.
 - [x] Run `uv run pytest -q` and the repository safeguards before integration: 4,827 passed, 4 skipped; all five repository safety checks passed.
 - [x] Clarify in `AGENTS.md`, the `conforma-analyze` skill, and both analysis workflows that unattended mode requires no user approval; add workflow-contract assertions and verify the existing script authorization tests. Focused verification: 12 passed.
-- [ ] Re-run the deterministic report from a fresh unattended context; verify the Jira presenter reports no action required and the final workflow result reflects the terminal status.
+- [x] Re-run the deterministic report from a fresh unattended context. The Jira presenter now reported `no_action_required`, but the final workflow result remained failed because the analysis artifact was missing and the no-op Jira status remained pending; evidence and root causes are recorded in Phase 4.4.
 
 **Definition of done:** The regression test catches the missing action marker, the Jira presenter accepts a no-op unattended preview without asking a question, all Jira owner coverage and repository checks pass, and the fresh report completes without an authorization prompt.
+
+## Phase 4.4 — Persist Analysis Output and No-op Jira Completion
+
+**Status:** IN PROGRESS — reproduced in a fresh `rhoai-3.6` unattended run.
+
+**Owning branch:** `fix/conforma-unattended-stage-completion`.
+**Integration target:** `skill/conforma`.
+**Worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/fix-conforma-unattended-stage-completion`.
+**Specification:** Existing approved unattended design at `docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md`; no new write type is introduced.
+
+### Reproduction evidence
+
+- Run `20261130T150345Z` stored `execution_mode: unattended_all_writes`, resolved the RHOAI 3.6 release date, completed fetch, parse, coverage, and guide generation, and published the guide under unattended policy.
+- The final workflow result was `failed`, with `failed_stages: [analyze]`, `failed_writes: [jira_sync]`, and `generated_artifacts.analysis_file: null`.
+- The analysis command used `--format markdown` without `--output`, so `analyze_csv_report.py` printed to stdout. The guide generator only attaches `conforma-analysis.md` when that file already exists in the active run.
+- The Jira creation presenter emitted `no_action_required` for a preview with no proposed changes, but left `steps.jira_sync.status` as `jira_creation_pending_confirmation`. The workflow result consequently treated the no-op as a failed write. No ticket proposals or Jira mutations were present in this run.
+
+### Requirements and design
+
+- With an active run context and no explicit `--output`, the analysis script writes its report to the active run's `conforma-analysis.md`. Explicit `--output` and context-free stdout behavior remain unchanged.
+- After a validated preview contains no Jira creations or checklist updates, the presenter persists the Jira sync stage as completed with no action required. This no-op authorizes no write and requires no write-authorization record.
+- A fresh unattended workflow result is `completed` when required stages and publication succeed, including when Jira has no work.
+
+### Steps and focused verification
+
+- [x] Add a context-based analysis regression test and observe it fail because no analysis artifact is written.
+- [x] Add a no-op Jira presenter regression test and observe it fail because the stage remains pending.
+- [x] Implement the active-run analysis output default and persist the no-op Jira terminal state.
+- [x] Run focused tests for `test_conforma_analyze_analyze_csv_report.py`, `test_conforma_analyze_present_conforma_output.py`, and `test_conforma_analyze_generate_resolution_guide.py`: 466 passed.
+- [x] Run `python3 tests/check_script_coverage.py --min 99 --strict`; all discovered scripts passed the line, branch, and callable gates.
+- [ ] Run the complete default suite, Ruff, ownership, and repository safeguards before integration.
+- [ ] Start a new unattended run and verify a completed final workflow result, valid analysis artifact, Jira no-action state, and fresh guide publication.
+
+**Definition of done:** The analysis file is persisted where the guide generator expects it, no-op Jira work is a successful terminal state, and a fresh unattended run completes and publishes its validated guide.
 
 ## Repository Gate Cadence
 

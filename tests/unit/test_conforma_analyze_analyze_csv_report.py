@@ -120,8 +120,15 @@ class TestExtractUntrustedTasks:
 
     def test_ignores_trusted_messages_without_task_name(self):
         record = analyze_csv_report.ViolationRecord(
-            type="violation", component_name="comp", image="img", message="not trusted",
-            effective_on="", code="trusted_task.trusted", title="t", description="d", solution="s",
+            type="violation",
+            component_name="comp",
+            image="img",
+            message="not trusted",
+            effective_on="",
+            code="trusted_task.trusted",
+            title="t",
+            description="d",
+            solution="s",
         )
         assert analyze_csv_report.extract_untrusted_tasks([record]) == {}
 
@@ -320,12 +327,20 @@ class TestAnalyzeWithUpcoming:
     def test_updates_earliest_date_for_repeated_code(self):
         upcoming = [
             analyze_csv_report.UpcomingViolation(
-                component_name="comp-a", code="rule.a", title="Rule", message="m",
-                effective_on="2026-07-10", days_until_effective=10,
+                component_name="comp-a",
+                code="rule.a",
+                title="Rule",
+                message="m",
+                effective_on="2026-07-10",
+                days_until_effective=10,
             ),
             analyze_csv_report.UpcomingViolation(
-                component_name="comp-b", code="rule.a", title="Rule", message="m",
-                effective_on="2026-06-05", days_until_effective=5,
+                component_name="comp-b",
+                code="rule.a",
+                title="Rule",
+                message="m",
+                effective_on="2026-06-05",
+                days_until_effective=5,
             ),
         ]
         result = analyze_csv_report.analyze([], upcoming=upcoming)
@@ -533,6 +548,17 @@ class TestContextIntegration:
         rc = analyze_csv_report.main()
         assert rc == 0
 
+    def test_context_run_persists_default_analysis_artifact(self, tmp_path, monkeypatch):
+        run_dir, work_dir = self._setup_run_with_csv(tmp_path)
+        monkeypatch.setenv("CONFORMA_WORKDIR", str(work_dir))
+        monkeypatch.setattr("sys.argv", ["analyze_csv_report.py", "--format", "markdown"])
+
+        assert analyze_csv_report.main() == 0
+
+        artifact = run_dir / "conforma-analysis.md"
+        assert artifact.is_file()
+        assert "# Conforma Violations Analysis" in artifact.read_text(encoding="utf-8")
+
     def test_cli_overrides_context(self, tmp_path, monkeypatch, tmp_csv):
         """Explicit --csv overrides context-based discovery."""
         run_dir, work_dir = self._setup_run_with_csv(tmp_path)
@@ -630,11 +656,23 @@ class TestContextIntegration:
             "warning,comp,img,msg,2099-01-01,rule.a,title,desc,fix\n"
         )
         owners = tmp_path / "violations.yaml"
-        owners.write_text(yaml.safe_dump({"violation_data": {"violations_by_component": {"comp": {"jira_component": "Team"}}}}))
+        owners.write_text(
+            yaml.safe_dump({"violation_data": {"violations_by_component": {"comp": {"jira_component": "Team"}}}})
+        )
         output = tmp_path / "nested" / "report.json"
         monkeypatch.setattr(
             "sys.argv",
-            ["analyze_csv_report.py", "--csv", str(csv_path), "--violations-yaml", str(owners), "--format", "json", "--output", str(output)],
+            [
+                "analyze_csv_report.py",
+                "--csv",
+                str(csv_path),
+                "--violations-yaml",
+                str(owners),
+                "--format",
+                "json",
+                "--output",
+                str(output),
+            ],
         )
         assert analyze_csv_report.main() == 0
         assert json.loads(output.read_text())["component_owners"] == {"comp": "Team"}
@@ -649,7 +687,8 @@ class TestContextIntegration:
         metadata = tmp_path / "metadata.json"
         metadata.write_text(json.dumps({"releases": {}}))
         monkeypatch.setattr(
-            "sys.argv", ["analyze_csv_report.py", "--csv", str(csv_path), "--no-warnings", "--metadata-file", str(metadata)]
+            "sys.argv",
+            ["analyze_csv_report.py", "--csv", str(csv_path), "--no-warnings", "--metadata-file", str(metadata)],
         )
         assert analyze_csv_report.main() == 0
         assert "requires --release" in capsys.readouterr().err
@@ -680,7 +719,9 @@ class TestAdditionalReportCoverage:
 
     def test_report_header_handles_fresh_stale_and_invalid_metadata(self, tmp_path, capsys):
         path = tmp_path / "metadata.json"
-        path.write_text(json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": "2020-01-01T00:00:00Z"}}}))
+        path.write_text(
+            json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": "2020-01-01T00:00:00Z"}}})
+        )
         assert "Stale report" in analyze_csv_report._build_report_header(str(path), "release", "markdown")
         assert "WARNING: Report is" in analyze_csv_report._build_report_header(str(path), "release", "text")
         path.write_text(json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": "bad-date"}}}))
@@ -694,7 +735,11 @@ class TestAdditionalReportCoverage:
         assert analyze_csv_report._build_report_header(str(path), "release", "text") == ""
         path.write_text(
             json.dumps(
-                {"releases": {"release": {"source_path": "report.csv", "created_at": datetime.now(timezone.utc).isoformat()}}}
+                {
+                    "releases": {
+                        "release": {"source_path": "report.csv", "created_at": datetime.now(timezone.utc).isoformat()}
+                    }
+                }
             )
         )
         assert "Report: report.csv" in analyze_csv_report._build_report_header(str(path), "release", "text")
@@ -720,7 +765,8 @@ class TestAdditionalReportCoverage:
         metadata = tmp_path / "metadata.json"
         metadata.write_text(json.dumps({"releases": {"release": {"source_path": "report.csv", "created_at": ""}}}))
         monkeypatch.setattr(
-            "sys.argv", ["analyze_csv_report.py", "--csv", str(csv_path), "--release", "release", "--metadata-file", str(metadata)]
+            "sys.argv",
+            ["analyze_csv_report.py", "--csv", str(csv_path), "--release", "release", "--metadata-file", str(metadata)],
         )
         assert analyze_csv_report.main() == 0
         assert "Report: report.csv" in capsys.readouterr().out

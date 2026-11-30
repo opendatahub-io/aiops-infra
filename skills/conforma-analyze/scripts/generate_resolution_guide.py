@@ -610,7 +610,7 @@ def main() -> int:
 
     analysis_output_file = args.analysis_output_file
     if analysis_output_file is None and run_dir:
-        candidate = Path(run_dir) / "conforma-analysis.md"
+        candidate = Path(run_dir) / analysis.ANALYSIS_OUTPUT_FILENAME
         if candidate.exists():
             analysis_output_file = str(candidate)
 

@@ -567,6 +567,15 @@ def present_jira_creation(run_dir: Path) -> str:
             "Jira creation preview proposed_checklist_updates must be a list"
         )
     if not proposals and not checklist_updates:
+        conforma_context_ops.update_step(
+            run_dir,
+            "jira_sync",
+            "completed",
+            no_action_required=True,
+            planned=0,
+            created=[],
+            updated_checklists=[],
+        )
         return f"{BEGIN_JIRA_STATUS_MARKER}\nno_action_required\n{END_JIRA_STATUS_MARKER}\n"
 
     if context.get("execution_mode", "interactive") == "unattended_all_writes":

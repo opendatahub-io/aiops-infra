@@ -1185,6 +1185,9 @@ def test_present_jira_creation_reports_no_action_when_no_proposals(tmp_path: Pat
 
     assert output == ("BEGIN_JIRA_CREATION_STATUS\nno_action_required\nEND_JIRA_CREATION_STATUS\n")
     assert "BEGIN_JIRA_CREATION_QUESTION" not in output
+    step = conforma_context_ops.get(run_dir, "steps.jira_sync")
+    assert step["status"] == "completed"
+    assert step["no_action_required"] is True
 
 
 def test_present_jira_creation_requires_confirmation_for_checklist_updates(tmp_path: Path):

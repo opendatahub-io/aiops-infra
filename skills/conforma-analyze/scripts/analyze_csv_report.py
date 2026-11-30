@@ -40,6 +40,8 @@ from pathlib import Path
 
 import conforma_context_ops  # noqa: E402
 import conforma_counting
+from conforma_constants import CONFORMA_REPORTER_ACTIONS_URL, CONFORMA_REPORTER_URL  # noqa: E402
+from date_ops import parse_date as _parse_date  # noqa: E402, F401
 
 
 @dataclass
@@ -59,6 +61,7 @@ class ViolationRecord:
 
 
 DEFAULT_UPCOMING_THRESHOLD_DAYS = 21
+ANALYSIS_OUTPUT_FILENAME = "conforma-analysis.md"
 
 
 @dataclass
@@ -660,9 +663,6 @@ def format_json(result: AnalysisResult, component_owners: dict[str, str | None] 
     return json.dumps(data, indent=2, default=list)
 
 
-from conforma_constants import CONFORMA_REPORTER_ACTIONS_URL, CONFORMA_REPORTER_URL
-from date_ops import parse_date as _parse_date  # noqa: F401
-
 STALENESS_THRESHOLD_DAYS = 3
 
 
@@ -873,8 +873,8 @@ def main() -> int:
     if header:
         output = header + output
 
-    if args.output:
-        output_path = Path(args.output)
+    output_path = Path(args.output) if args.output else Path(run_dir) / ANALYSIS_OUTPUT_FILENAME if run_dir else None
+    if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(output, encoding="utf-8")
         print(f"Report written to {output_path}", file=sys.stderr)
