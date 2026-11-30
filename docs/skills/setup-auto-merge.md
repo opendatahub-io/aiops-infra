@@ -16,10 +16,10 @@ it to the auto-merge configuration in `rhods-devops-infra`.
 | File | Change |
 |------|--------|
 | `src/config/upstream-source-map.yaml` | Appends entry mapping the upstream repo to its midstream counterpart |
-| `src/config/main-release-source-map.yaml` | Appends entry for the main→release branch merge path |
+| `src/config/stable-release-source-map.yaml` | Appends entry for the stable→release branch merge path |
 | `src/config/main-stable-source-map.yaml` | Appends matching entry for the main→stable PR creator workflow |
 | `.github/workflows/upstream-auto-merge.yaml` | Adds `<repo_name>` to the `repositories` input options list |
-| `.github/workflows/main-release-auto-merge.yaml` | Adds `<repo_name>` to the `repositories` input options list |
+| `.github/workflows/stable-release-auto-merge.yaml` | Adds `<repo_name>` to the `repositories` input options list |
 
 ### upstream-source-map.yaml entry
 
@@ -35,7 +35,7 @@ it to the auto-merge configuration in `rhods-devops-infra`.
     branch: main
 ```
 
-### main-release-source-map.yaml entry
+### stable-release-source-map.yaml entry
 
 ```yaml
 - name: <repo_name>
@@ -50,7 +50,7 @@ branches).
 
 ### main-stable-source-map.yaml entry
 
-Same `name`, `automerge`, and `repo-url` as main-release (no `ignore-files`; file
+Same `name`, `automerge`, and `repo-url` as stable-release (no `ignore-files`; file
 defaults define branches and sync type). Indent list items with a leading space to
 match the existing file format.
 
