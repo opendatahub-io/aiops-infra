@@ -2,7 +2,7 @@
 
 Status: **DONE — CONSOLIDATED AND INTEGRATED**
 
-Plan: [`2026-11-25-conforma-analyze-unattended-execution.md`](../../../.agents/done/2026-11-25-conforma-analyze-unattended-execution.md)
+Plan: [`2026-11-25-conforma-analyze-unattended-execution.md`](../../../.agents/in_progress/2026-11-25-conforma-analyze-unattended-execution.md)
 
 The confirmation state work in the historical plan below is consolidated into
 the unattended execution plan. No separate authorization helper was added.

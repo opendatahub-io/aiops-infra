@@ -4543,6 +4543,23 @@ class TestRemainingCoveragePaths:
         assert "user_question" not in result
         assert result["proposed_creations"]
 
+    def test_unattended_sync_preview_with_no_changes_continues_without_a_question(self, monkeypatch, tmp_path):
+        context = {
+            "environment": "prod",
+            "application": {"release": "rhoai-3.6"},
+            "execution_mode": "unattended_all_writes",
+        }
+        run_dir = _patch_sync_env(monkeypatch, tmp_path, tickets=[], violations=[], context=context)
+
+        result = mod.sync()
+        preview = mod.validate_jira_creation_preview(run_dir, context, allow_in_progress=False)
+
+        assert result["proposed_creations"] == []
+        assert result["proposed_checklist_updates"] == []
+        assert "user_question" not in result
+        assert preview["unattended_action"] == "continue"
+        assert "user_question" not in preview
+
     def test_sync_does_not_link_prior_issue_without_key(self, monkeypatch, tmp_path):
         _run_dir, _preview, _context, _updates = _run_preview(
             monkeypatch, tmp_path, tickets=[], violations=[_violation()]

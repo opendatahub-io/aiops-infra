@@ -2,7 +2,7 @@
 
 Status: **DONE — IMPLEMENTED AND INTEGRATED**
 
-Plan: [`2026-11-25-conforma-analyze-unattended-execution.md`](../../../.agents/done/2026-11-25-conforma-analyze-unattended-execution.md)
+Plan: [`2026-11-25-conforma-analyze-unattended-execution.md`](../../../.agents/in_progress/2026-11-25-conforma-analyze-unattended-execution.md)
 
 Specification: [`2026-11-22-conforma-analyze-unattended-design.md`](../../../docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md)
 

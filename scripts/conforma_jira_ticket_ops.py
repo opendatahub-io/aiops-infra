@@ -2577,7 +2577,9 @@ def _build_preview() -> dict:
         "attempts": {},
         "progress": [],
     }
-    if proposed or proposed_checklist_updates:
+    if context.get("execution_mode", "interactive") == "unattended_all_writes":
+        sync_output["unattended_action"] = "continue"
+    elif proposed or proposed_checklist_updates:
         listing_parts = ["Proposed ticket creations:"] if proposed else []
         listing_parts.extend(line for item in proposed for line in _proposal_display_lines(item))
         if proposed_checklist_updates:
@@ -2593,13 +2595,10 @@ def _build_preview() -> dict:
                 if item["reappeared"]:
                     listing_parts.append("  - Reopen checklist items: " + ", ".join(item["reappeared"]))
         listing = "\n".join(listing_parts)
-        if context.get("execution_mode", "interactive") == "unattended_all_writes":
-            sync_output["unattended_action"] = "continue"
-        else:
-            sync_output["user_question"] = {
-                "question_text": f"Apply the proposed Jira ticket changes?\n{listing}",
-                "question_options": ["Yes, apply Jira changes", "No, do not change Jira"],
-            }
+        sync_output["user_question"] = {
+            "question_text": f"Apply the proposed Jira ticket changes?\n{listing}",
+            "question_options": ["Yes, apply Jira changes", "No, do not change Jira"],
+        }
     sync_output["preview_fingerprint"] = _preview_fingerprint(sync_output)
     return sync_output
 

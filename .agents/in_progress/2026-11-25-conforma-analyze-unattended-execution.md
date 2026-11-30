@@ -112,6 +112,7 @@
 | [Phase 3.2 — Enforce guide publication authorization](#phase-32-enforce-guide-publication-authorization) | [x] |
 | [Phase 4.1 — Persist final outcomes and update agent instructions](#phase-41-persist-final-outcomes-and-update-agent-instructions) | [x] |
 | [Phase 4.2 — Run final validation and prepare handover](#phase-42-run-final-validation-and-prepare-handover) | [x] |
+| [Phase 4.3 — Preserve unattended action for no-op Jira previews](#phase-43-preserve-unattended-action-for-no-op-jira-previews) | [ ] |
 
 ## Phase 0.1 — Verify Source, Worktree, and Existing Confirmation Plan
 
@@ -361,6 +362,38 @@
 - [x] **Step 8: Finish the plan lifecycle after verified integration.** Fast-forwarded `skill/conforma` to `d3bcc56`, verified the full suite, strict coverage, Ruff, ownership, and repository safeguards, moved this plan and both completed skill TODO records into their `done/` directories, updated the indexes, and committed the lifecycle changes. Removed the feature and default-brief worktrees after preserving the feature worktree's unrelated `AGENTS.md` preference line in the original checkout. The linked Vikunja item remains in progress because its `mark_done` operation returned `schema_invalid`: `The task description does not match the installed YAML schema. Repair the task metadata using the installed schema before continuing.` Do not retry until the task metadata is repaired.
 
 **Definition of done:** All required checks pass, write behavior is covered with mocks, the final plan and TODO records reflect actual results, and the implementation is integrated and verified on `skill/conforma`.
+
+## Phase 4.3 — Preserve Unattended Action for No-op Jira Previews
+
+**Status:** IN PROGRESS — regression reproduced against the integrated unattended workflow.
+
+**Owning branch:** `fix/conforma-unattended-jira-noop-preview`.
+**Integration target:** `skill/conforma`.
+**Worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/fix-conforma-unattended-jira-noop-preview`.
+**Specification:** Existing approved unattended design at `docs/superpowers/specs/2026-11-22-conforma-analyze-unattended-design.md`; no new behavior or write type is introduced.
+
+### Reproduction evidence
+
+- A real `rhoai-3.6` unattended run persisted a Jira preview with `execution_mode: unattended_all_writes`, zero proposed creations, zero checklist updates, no `user_question`, and no `unattended_action`.
+- `present_conforma_output.py jira-creation` failed with `Unattended Jira preview must include continue action without a question`.
+- The cause is that `_build_preview()` adds `unattended_action: continue` only inside the branch for non-empty proposals, while `validate_jira_creation_preview()` requires that action for every unattended preview.
+
+### Requirements and design
+
+- Every unattended Jira preview, including a no-op preview, carries `unattended_action: continue` and contains no user question.
+- The presenter accepts a valid no-op preview and emits `no_action_required`.
+- A no-op preview authorizes no Jira mutation. Non-empty previews continue to use the existing active-run and exact-preview authorization checks.
+
+### Steps and focused verification
+
+- [x] Add a regression test for an unattended Jira preview with no proposed changes; assert `continue`, no question, and no proposals.
+- [x] Run the regression test and observe the expected failure before changing implementation: `Unattended Jira preview must include continue action without a question`.
+- [x] Move unattended action assignment out of the non-empty-proposal branch and run the complete `tests/unit/test_conforma_jira_ticket_ops.py` owner suite: 318 passed.
+- [x] Run `python3 tests/check_script_coverage.py --min 99 --strict`; strict coverage passed for all scripts, including `scripts/conforma_jira_ticket_ops.py` at line 100%, branch 99.87%, callable 100%. The changed-script owner check, Ruff check, Ruff format check, and diff check passed.
+- [x] Run `uv run pytest -q` and the repository safeguards before integration: 4,827 passed, 4 skipped; all five repository safety checks passed.
+- [ ] Re-run the deterministic report from a fresh unattended context; verify the Jira presenter reports no action required and the final workflow result reflects the terminal status.
+
+**Definition of done:** The regression test catches the missing action marker, the Jira presenter accepts a no-op unattended preview without asking a question, all Jira owner coverage and repository checks pass, and the fresh report completes without an authorization prompt.
 
 ## Repository Gate Cadence
 
