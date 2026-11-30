@@ -134,7 +134,7 @@ Follow them in ALL generated content — code, comments, commit messages, docume
 - **Maximum determinism**: All logic MUST live in scripts. The AI presents script output verbatim. Leave nothing to LLM interpretation.
 - **Conforma routing**: Every ordinary Conforma report, status, violation, scan, or "what is failing" request MUST enter through the `conforma` skill and route to `conforma-analyze`. Do not invoke `conforma-report-fetch` or its scripts directly for these requests. Direct report fetching is reserved for an explicit user request for raw Tekton/PipelineRun data and remains experimental and unfinished; do not use it until this instruction is changed.
 - **Never ask for tokens/secrets in chat**: Always instruct the user to write credentials to the project's env file directly.
-- **Confirmation before external actions**: In interactive mode, show output to the user first and ask for explicit confirmation before publishing or submitting. For `conforma-analyze` runs that explicitly persist `unattended_all_writes`, existing Jira label and ticket writes and GitHub guide publication may proceed only through their script-enforced active-run authorization and current-preview checks. This exception does not authorize Git pushes or any new write type.
+- **Confirmation before external actions**: In interactive mode, show output to the user first and ask for explicit confirmation before publishing or submitting. For a `conforma-analyze` run whose active context records `execution_mode: unattended_all_writes`, do not ask the user for authorization or confirmation before existing Jira label and ticket writes or GitHub guide publication. Let scripts proceed when their active-run, current-preview, and artifact checks pass. This mode does not authorize Git pushes or new write types.
 - **Missing auth is a hard stop**: If authentication fails or is missing (GitHub, GitLab, Jira, Slack), stop completely. Never skip a data source or produce incomplete reports.
 - **Don't add unrequested files**: Never create files (Makefiles, configs, etc.) the user didn't ask for.
 - **Always write tests**: Every new testable script or function must have a corresponding test.
@@ -145,7 +145,7 @@ Follow them in ALL generated content — code, comments, commit messages, docume
 - **Never silently skip data sources**: If Slack, Jira, or any source is unreachable, report it explicitly — do not silently omit it.
 - **Don't launch heavyweight subagents** when a direct file read suffices. Route queries efficiently.
 - **Auto-discover values from context**: Infer KONFLUX_APPLICATION, cluster domains, etc. from the user's query rather than asking the user to provide them manually.
-- **Confirmation-before-action**: In interactive mode, show analysis results before offering next-step actions and wait for explicit confirmation. For a `conforma-analyze` run explicitly persisted as `unattended_all_writes`, follow only the scripts' current-run authorization and deterministic action results; do not infer unattended authorization for other workflows.
+- **Confirmation-before-action**: In interactive mode, show analysis results and wait for explicit confirmation before next-step actions. For a `conforma-analyze` run whose active context records `execution_mode: unattended_all_writes`, follow deterministic script actions without requesting user authorization. Do not infer this mode for another workflow or run.
 
 ### Structure and Formatting
 

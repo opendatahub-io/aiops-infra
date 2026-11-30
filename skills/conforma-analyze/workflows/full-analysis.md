@@ -20,7 +20,7 @@ Interactive mode is the default. The agent presents every script-generated displ
 
 For a run explicitly selected as `unattended-all-writes` at initialization, the scripts emit deterministic actions instead of questions. Follow `unattended_action` or `UNATTENDED_ACTION` exactly. Do not request input, infer a release, skip an unavailable required source, or switch to manual analysis. The run's persisted mode applies only to that run.
 
-Unattended mode authorizes the existing Jira label, Jira ticket, and GitHub guide publication steps only after each script validates the current run, preview or artifact, and authorization. It does not authorize a new write type or a Git push.
+Unattended mode does not require user authorization or confirmation for the existing Jira label, Jira ticket, and GitHub guide publication steps. Follow each script's continue action; scripts perform active-run, exact-preview, and artifact checks before writing. This mode does not authorize a new write type or a Git push.
 
 When interactive output contains a question, relay the associated script-generated display first and use its exact `question_text` and `question_options`. Never compose questions in the agent. Tool descriptions and interaction APIs are host-specific and are not part of this workflow contract.
 

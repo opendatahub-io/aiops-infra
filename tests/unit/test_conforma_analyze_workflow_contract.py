@@ -17,7 +17,9 @@ def test_skill_defines_explicit_run_scoped_mode_and_default():
 
     assert "Interactive mode is the default" in skill
     assert "--execution-mode unattended-all-writes" in skill
+    assert "does not require user authorization" in skill
     assert "Never infer this selection from an ordinary analysis request or a previous run" in workflow
+    assert "does not require user authorization" in workflow
     assert "execution_mode" in workflow
 
 
@@ -93,6 +95,7 @@ def test_regeneration_uses_the_active_runs_mode_and_final_result():
 
     assert "execution mode" in workflow
     assert "explicitly marked `unattended_all_writes`" in workflow
+    assert "without user authorization" in workflow
     assert "submit_resolution_guide.py --submit" in workflow
     assert "present_conforma_output.py workflow-result" in workflow
     assert "does not fetch data or repeat analysis" in workflow

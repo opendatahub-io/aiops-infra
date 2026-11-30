@@ -383,6 +383,7 @@
 - Every unattended Jira preview, including a no-op preview, carries `unattended_action: continue` and contains no user question.
 - The presenter accepts a valid no-op preview and emits `no_action_required`.
 - A no-op preview authorizes no Jira mutation. Non-empty previews continue to use the existing active-run and exact-preview authorization checks.
+- An active unattended run requires no user authorization or confirmation. Script-side active-run, exact-preview, and artifact checks remain mandatory and separate from user approval.
 
 ### Steps and focused verification
 
@@ -391,6 +392,7 @@
 - [x] Move unattended action assignment out of the non-empty-proposal branch and run the complete `tests/unit/test_conforma_jira_ticket_ops.py` owner suite: 318 passed.
 - [x] Run `python3 tests/check_script_coverage.py --min 99 --strict`; strict coverage passed for all scripts, including `scripts/conforma_jira_ticket_ops.py` at line 100%, branch 99.87%, callable 100%. The changed-script owner check, Ruff check, Ruff format check, and diff check passed.
 - [x] Run `uv run pytest -q` and the repository safeguards before integration: 4,827 passed, 4 skipped; all five repository safety checks passed.
+- [x] Clarify in `AGENTS.md`, the `conforma-analyze` skill, and both analysis workflows that unattended mode requires no user approval; add workflow-contract assertions and verify the existing script authorization tests. Focused verification: 12 passed.
 - [ ] Re-run the deterministic report from a fresh unattended context; verify the Jira presenter reports no action required and the final workflow result reflects the terminal status.
 
 **Definition of done:** The regression test catches the missing action marker, the Jira presenter accepts a no-op unattended preview without asking a question, all Jira owner coverage and repository checks pass, and the fresh report completes without an authorization prompt.
