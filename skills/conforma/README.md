@@ -60,3 +60,16 @@ are there any blocking violations for rhoai-3.5-ea.1
 ```
 create an exception for rule xyz on component abc
 ```
+
+## Unattended command-line runs
+
+From the `aiops-infra` checkout, initialize an unattended report run:
+
+```bash
+python3 scripts/bootstrap_conforma_runtime.py
+~/.conforma/bin/conforma_run.sh scripts/init_conforma_run.py "conforma report rhoai-3.6 unattended" --execution-mode unattended-all-writes
+```
+
+These commands initialize the run; they do not execute the full report. Continue through the ordered stages in the [full analysis workflow](../conforma-analyze/workflows/full-analysis.md), including its emitted long-task wait commands, presentation gates, Jira previews, guide publication, and final workflow result. The scripts read the selected mode from that run's `context.yaml`. Unattended mode applies existing Jira and GitHub writes only when the current run's previews and artifacts pass validation.
+
+For GitLab CI, provide the credentials and connectivity checked by the prerequisites step, store secrets in protected CI variables or the runtime environment file, and orchestrate the workflow stages sequentially. This repository does not currently provide a single-command report runner or a GitLab CI pipeline for the full workflow.
