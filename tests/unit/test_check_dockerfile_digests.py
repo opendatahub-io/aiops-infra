@@ -91,3 +91,35 @@ def test_fetch_does_not_forward_token_on_redirect(monkeypatch: pytest.MonkeyPatc
 
     assert redirected is not None
     assert redirected.get_header("Authorization") is None
+
+
+def test_pqc_requires_instruction_in_shipped_stage():
+    content = """FROM ubi AS builder
+RUN update-crypto-policies --set DEFAULT:PQ --no-reload
+FROM ubi-minimal-pqc AS runtime
+"""
+    assert "runtime" in CHECKER.check_pqc(content, "")
+    assert CHECKER.check_pqc(content, "builder") == ""
+    assert "not found" in CHECKER.check_pqc(content, "unknown")
+
+
+def test_pqc_accepts_continued_chain_and_rejects_overrides():
+    content = (
+        "FROM ubi AS runtime\n"
+        "RUN microdnf install -y crypto-policies && \\\n"
+        "    update-crypto-policies --set DEFAULT:PQ --no-reload\n"
+    )
+    assert CHECKER.check_pqc(content, "") == ""
+    assert CHECKER.check_pqc(content + "RUN update-crypto-policies --set DEFAULT\n", "")
+    assert CHECKER.check_pqc(content + "COPY policies /etc/crypto-policies/\n", "")
+    assert CHECKER.check_pqc(content.rstrip() + " || true\n", "")
+
+
+def test_pqc_ignores_dockerfile_instructions_inside_heredoc():
+    content = """FROM ubi AS runtime
+COPY <<EOF_INNER /tmp/file
+FROM ubi AS fake
+RUN update-crypto-policies --set DEFAULT:PQ --no-reload
+EOF_INNER
+"""
+    assert "runtime" in CHECKER.check_pqc(content, "")

@@ -20,6 +20,8 @@ Exit 1  — one or more violations found (details on stderr)
 Exit 2  — Dockerfile could not be fetched/read
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import re
@@ -79,6 +81,84 @@ def is_external_image(ref: str) -> bool:
     return "." in host or ":" in host or host == "localhost"
 
 
+PQC_COMMAND = "update-crypto-policies --set DEFAULT:PQ --no-reload"
+
+
+def check_pqc(content: str, target: str | None) -> str:
+    """Return a diagnostic if the shipped stage fails the static policy check."""
+    escape = "\\"
+    stages = []
+    pending = ""
+    heredocs = []
+    for line in content.splitlines():
+        if heredocs:
+            if line.lstrip("\t") == heredocs[0]:
+                heredocs.pop(0)
+            continue
+        line = line.strip()
+        if line.startswith("#"):
+            directive = re.fullmatch(r"#\s*escape\s*=\s*([\\`])", line, re.I)
+            if directive and not stages and not pending:
+                escape = directive[1]
+            continue
+        if not line:
+            continue
+        if line.endswith(escape):
+            pending += line[:-1] + " "
+            continue
+        instruction, *arguments = (pending + line).split(maxsplit=1)
+        value = arguments[0] if arguments else ""
+        pending = ""
+        instruction = instruction.upper()
+        value = value.strip()
+        if instruction == "FROM":
+            alias = re.search(r"\s+AS\s+(\S+)$", value, re.I)
+            stages.append((alias[1] if alias else "", []))
+        elif stages:
+            stages[-1][1].append((instruction, value))
+            if instruction in {"RUN", "COPY", "ADD"}:
+                heredocs = re.findall(r"<<-?\s*['\"]?([\w.-]+)", value)
+
+    if target:
+        selected = next((stage for stage in stages if stage[0].lower() == target.lower()), None)
+    else:
+        selected = stages[-1] if stages else None
+    if selected is None:
+        return f"Runtime stage {target or '(last FROM)'} not found."
+
+    alias, instructions = selected
+    stage = alias or "(unnamed stage)"
+    configured = False
+    for instruction, value in instructions:
+        commands = [value]
+        if instruction == "RUN":
+            chain = value.split("&&")
+            # Complex shell forms cannot establish that the policy command runs
+            # and that its failure propagates.
+            if all(
+                re.fullmatch(r"[\w./:@%+=, -]+", command.strip())
+                and command.split()[0] not in {"exit", "exec", "return", "eval"}
+                for command in chain
+            ):
+                commands = chain
+        for command in commands:
+            if instruction == "RUN" and " ".join(command.split()) == PQC_COMMAND:
+                configured = True
+            elif instruction in {"RUN", "COPY", "ADD"} and (
+                "/etc/crypto-policies" in command
+                or ("update-crypto-policies" in command and "--set" in command)
+            ):
+                configured = False
+
+    if not configured:
+        return (
+            f"Runtime stage {stage}: explicit policy instruction missing, "
+            f"could not be verified, or was overridden. Add RUN {PQC_COMMAND} "
+            "in the runtime stage and preserve the resulting policy."
+        )
+    return ""
+
+
 def main() -> None:
     p = argparse.ArgumentParser(
         description="Verify all Dockerfile FROM instructions use @sha256 digests"
@@ -86,10 +166,20 @@ def main() -> None:
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--dockerfile-url", metavar="URL", help="HTTP(S) URL of the Dockerfile")
     src.add_argument("--dockerfile-path", metavar="PATH", help="Local filesystem path")
+    p.add_argument("--require-pqc", action="store_true", help="Require the RHAI-22559 policy instruction")
+    p.add_argument("--target", help="Named stage shipped by the build (default: last FROM)")
     args = p.parse_args()
 
     source = args.dockerfile_url or args.dockerfile_path
     content = fetch(source)
+    if args.require_pqc:
+        if not args.target:
+            print("PQC check assumes the last FROM stage (no build target supplied).")
+        error = check_pqc(content, args.target)
+        if error:
+            print(f"FAIL: {source}: {error}", file=sys.stderr)
+            sys.exit(1)
+        print("OK: Dockerfile meets the RHAI-22559 policy instruction requirement.")
     froms = parse_froms(content)
 
     if not froms:

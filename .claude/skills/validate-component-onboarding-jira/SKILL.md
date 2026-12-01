@@ -193,7 +193,7 @@ Please correct repo_branch in the YAML, re-upload it, and re-run /validate-compo
 
 Then stop with: `"ERROR in Step 3b (Branch Cross-Validation): repo_branch '<repo_branch>' does not match expected '<expected_branch>'. Aborting."`
 
-### Step 5c: Dockerfile digest check
+### Step 5c: Dockerfile digest and PQC checks
 
 When isolated test mode is enabled, validate `repo_url` against the test GitHub
 organization before accessing the component repository:
@@ -205,10 +205,9 @@ if [[ "${AIOPS_TEST_REPO_MODE:-false}" == "true" ]]; then
 fi
 ```
 
-**Skip this entire step if `inputs.product_context == "ODH"`.** Digest pinning is only
-required for RHOAI components. If ODH, print:
+**Skip this entire step if `inputs.product_context == "ODH"`.** Digest pinning and RHAI-22559 policy validation are required for RHOAI components. If ODH, print:
 ```
-Dockerfile digest check skipped (not required for ODH components).
+Dockerfile digest and PQC checks skipped (not required for ODH components).
 ```
 and proceed to Step 6.
 
@@ -223,22 +222,28 @@ CONTEXT_PATH=$(grep -m1 'context_path:' "$WORKDIR/component_onboarding_details.y
 DOCKERFILE_PATH=$(grep -m1 'dockerfile_path:' "$WORKDIR/component_onboarding_details.yaml" | awk '{print $2}' | tr -d '"'"'")
 ```
 
-Construct the raw GitHub URL:
+Set `BUILD_TARGET` from the onboarding build's configured `--target`, if available.
+Otherwise leave it unset and report the script's last-stage assumption.
+Construct the raw GitHub URL and run both checks:
 
 ```bash
-REPO_RAW_BASE="${repo_url/github.com/raw.githubusercontent.com}"
-CLEAN_CTX="${context_path%/}"; CLEAN_CTX="${CLEAN_CTX#./}"
+REPO_RAW_BASE="${REPO_URL/github.com/raw.githubusercontent.com}"
+CLEAN_CTX="${CONTEXT_PATH%/}"; CLEAN_CTX="${CLEAN_CTX#./}"
 if [[ -z "$CLEAN_CTX" || "$CLEAN_CTX" == "." ]]; then
-  DOCKERFILE_RAW_URL="${REPO_RAW_BASE}/${repo_branch}/${dockerfile_path}"
+  DOCKERFILE_RAW_URL="${REPO_RAW_BASE}/${REPO_BRANCH}/${DOCKERFILE_PATH}"
 else
-  DOCKERFILE_RAW_URL="${REPO_RAW_BASE}/${repo_branch}/${CLEAN_CTX}/${dockerfile_path}"
+  DOCKERFILE_RAW_URL="${REPO_RAW_BASE}/${REPO_BRANCH}/${CLEAN_CTX}/${DOCKERFILE_PATH}"
 fi
 
+TARGET_ARGS=()
+if [[ -n "${BUILD_TARGET:-}" ]]; then
+  TARGET_ARGS=(--target "$BUILD_TARGET")
+fi
 uv run --script "$SCRIPTS_DIR/check_dockerfile_digests.py" \
-  --dockerfile-url "$DOCKERFILE_RAW_URL"
+  --dockerfile-url "$DOCKERFILE_RAW_URL" --require-pqc "${TARGET_ARGS[@]}"
 ```
 
-On **exit 0**: print `Dockerfile digest check passed.` and continue.
+On **exit 0**: print `Dockerfile digest and PQC checks passed.` and continue.
 
 On **exit 2** (Dockerfile not reachable): update Jira and stop:
 
@@ -246,7 +251,7 @@ On **exit 2** (Dockerfile not reachable): update Jira and stop:
 uv run --script "$SCRIPTS_DIR/update_jira_issue.py" <jira_url> \
   --add-label "validation-failed" \
   --remove-label "validation-successful" \
-  --comment "Validation failed at Step 5c (Dockerfile Digest Check).
+  --comment "Validation failed at Step 5c (Dockerfile Digest and PQC Checks).
 
 Could not fetch the Dockerfile at:
   $DOCKERFILE_RAW_URL
@@ -256,28 +261,29 @@ and that the Dockerfile exists on the specified branch. For private repositories
 GITHUB_TOKEN is set and has read access to the repository."
 ```
 
-Then stop with: `ERROR in Step 5c (Dockerfile Digest Check): Could not fetch Dockerfile. Aborting.`
+Then stop with: `ERROR in Step 5c (Dockerfile Digest and PQC Checks): Could not fetch Dockerfile. Aborting.`
 
-On **exit 1** (digest violations found): capture stderr as `<digest_errors>`, update Jira and stop:
+On **exit 1** (policy or digest violation): capture stderr as `<dockerfile_errors>`, update Jira and stop:
 
 ```bash
 uv run --script "$SCRIPTS_DIR/update_jira_issue.py" <jira_url> \
   --add-label "validation-failed" \
   --remove-label "validation-successful" \
-  --comment "Validation failed at Step 5c (Dockerfile Digest Check).
+  --comment "Validation failed at Step 5c (Dockerfile Digest and PQC Checks).
 
-The Dockerfile at $DOCKERFILE_RAW_URL contains FROM instructions that do not pin images
-with @sha256 digests:
+The Dockerfile at $DOCKERFILE_RAW_URL failed validation:
 
-<digest_errors>
+<dockerfile_errors>
 
-All base and builder images must be pinned using SHA digests, not tags alone.
-Example: FROM registry.access.redhat.com/ubi9/ubi-minimal@sha256:<hex>
+Pin external base and builder images with SHA digests. The shipped runtime stage
+must explicitly run update-crypto-policies --set DEFAULT:PQ --no-reload
+as required by RHAI-22559. A base image that inherits the policy still requires
+the explicit instruction.
 
 Please update the Dockerfile and re-run /validate-component-onboarding-jira."
 ```
 
-Then stop with: `ERROR in Step 5c (Dockerfile Digest Check): FROM instructions without @sha256 digests found. Aborting.`
+Then stop with: `ERROR in Step 5c (Dockerfile Digest and PQC Checks): Dockerfile policy or digest check failed. Aborting.`
 
 ---
 
