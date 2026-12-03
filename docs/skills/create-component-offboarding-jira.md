@@ -29,7 +29,7 @@ RHOAI versions are accepted in several forms (`3.4`, `3.4.0`, `3.4-ea2`, `3.4-ea
 
 | Action | Detail |
 |--------|--------|
-| New ticket (no URL given) | Clones [`RHOAIENG-32534`](https://redhat.atlassian.net/browse/RHOAIENG-32534) into `RHAI` by default; links to the parent feature; sets reporter to current user |
+| New ticket (no URL given) | Clones [`RHAI-60331`](https://redhat.atlassian.net/browse/RHAI-60331) into `RHAI` by default; links to the parent feature; sets reporter to current user |
 | Attachment | Uploads `component_offboarding_details.yaml` to the ticket |
 | Labels added | `offboarding-yaml-attached`, `component-offboarding` |
 | Comment | Summary of component, product, repo, operator flag |
