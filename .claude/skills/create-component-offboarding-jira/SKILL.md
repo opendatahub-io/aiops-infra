@@ -11,7 +11,7 @@ Interactively collects parameters needed to offboard an ODH or RHOAI component f
 the Konflux CI/build platform, produces a validated `component_offboarding_details.yaml`,
 and creates or updates a Jira ticket with the YAML attached. When no Jira URL is
 provided, a new ticket is created in RHAI by cloning the offboarding template
-(`RHOAIENG-32534`).
+(`RHAI-60331`).
 
 ## Prerequisites
 
@@ -31,7 +31,7 @@ provided, a new ticket is created in RHAI by cloning the offboarding template
 ```
 
 The Jira URL is **optional**. Without it, the skill automatically creates a new Jira by
-cloning the offboarding template (`RHOAIENG-32534`), then attaches the YAML and updates
+cloning the offboarding template (`RHAI-60331`), then attaches the YAML and updates
 the ticket. Providing a URL skips template cloning and attaches directly to the given ticket.
 
 ## Implementation
@@ -259,13 +259,13 @@ Continue to Step 7c.
 
 ### Path B — No Jira URL provided
 
-The offboarding template remains in RHOAIENG, but the cloned issue is created in
+The offboarding template lives in `RHAI`, and the cloned issue is created in
 `RHAI` by default. Set `JIRA_CREATE_PROJECT_KEY` to override this destination.
 
 #### Step 7b-1: Clone the offboarding template
 
 ```bash
-TEMPLATE_ID="RHOAIENG-32534"
+TEMPLATE_ID="RHAI-60331"
 
 NEW_JIRA_URL=$(uv run --script scripts/update_offboarding_jira.py "new" \
   --clone-from "$TEMPLATE_ID" \
@@ -346,5 +346,5 @@ Next step: /offboard-konflux-components-for-odh-and-rhoai <JIRA_URL>
 | Jira fetch fails (401/403/404) | 2 | Check credentials and issue key |
 | YAML generation fails | 5 | Check arguments; see stderr |
 | YAML validation fails | 6 | Correct the inputs and re-generate |
-| Clone fails (`RHOAIENG-32534`) | 7b-1 | Check Jira credentials and permissions |
+| Clone fails (`RHAI-60331`) | 7b-1 | Check Jira credentials and permissions |
 | Attach/upload fails | 7, 7b-2 | Check credentials; re-run |
