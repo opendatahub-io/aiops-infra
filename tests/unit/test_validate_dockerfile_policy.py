@@ -155,3 +155,63 @@ def test_reports_unknown_major():
     )
     errors = validate(content, expected_major=9)
     assert any("unable to determine RHEL/UBI major" in error for error in errors)
+
+
+def test_backtick_escape_directive_does_not_join_disallowed_from():
+    content = """# escape=`
+FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN echo ok \\
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_comment_between_continuation_lines_is_ignored():
+    content = """FROM \\
+# Docker removes comments before resolving continuations.
+registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+"""
+    assert validate(content, expected_major=9) == []
+
+
+def test_heredoc_contents_are_not_parsed_as_instructions():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+COPY <<EOF /tmp/Dockerfile
+FROM scratch
+EOF
+"""
+    assert validate(content, expected_major=9) == []
+
+
+def test_malformed_image_reference_is_reported_without_traceback():
+    content = """FROM [ AS malformed
+FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+"""
+    errors = validate(content, expected_major=9)
+    assert any("malformed image reference" in error for error in errors)
+
+
+def test_chained_arg_defaults_are_expanded():
+    content = """ARG UBI_MAJOR=9
+ARG BASE_IMAGE=registry.redhat.io/ubi${UBI_MAJOR}/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+FROM ${BASE_IMAGE} AS runtime
+"""
+    assert validate(content, expected_major=9) == []
+
+
+def test_mixed_case_stage_alias_can_be_referenced_in_lowercase():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS Builder
+FROM builder AS runtime
+"""
+    assert validate(content, expected_major=9) == []
+
+
+def test_unknown_target_reports_independent_stage_failure():
+    content = (
+        "FROM registry.redhat.io/ubi9/ubi-minimal:9.5@"
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime\n"
+    )
+    errors = validate(content, expected_major=10, target="missing")
+    assert any("Stage 0" in error and "RHEL_VERSION is 10" in error for error in errors)
+    assert any("Target stage 'missing' was not found" in error for error in errors)

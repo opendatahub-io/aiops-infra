@@ -36,6 +36,8 @@ ALLOWED_REGISTRIES = {"registry.redhat.io", "registry.access.redhat.com"}
 QUAY_ALLOWED_PATH = "aipcc/base-images"
 DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 ARG_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+HEREDOC_RE = re.compile(r'<<-?(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z_][A-Za-z0-9_]*))')
+ESCAPE_DIRECTIVE_RE = re.compile(r"^#\s*escape\s*=\s*([\\`])\s*$", re.IGNORECASE)
 VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 MAJOR_RE = re.compile(r"(?<![A-Za-z0-9])(?:ubi|rhel)([0-9]+)(?![A-Za-z0-9])", re.IGNORECASE)
 
@@ -70,28 +72,69 @@ def fetch(source: str) -> str:
         raise ValueError(f"could not read Dockerfile from {source!r}: {exc}") from exc
 
 
-def logical_lines(content: str) -> list[tuple[int, str]]:
-    """Return logical Dockerfile instructions with their starting line number."""
-    lines = content.splitlines()
-    result: list[tuple[int, str]] = []
-    index = 0
-    while index < len(lines):
-        start = index + 1
-        line = lines[index].strip()
-        index += 1
-        if not line or line.startswith("#"):
+def detect_escape_directive(content: str) -> str:
+    """Return the Dockerfile line-continuation escape character."""
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped:
             continue
-        while line.endswith("\\"):
-            line = line[:-1].rstrip()
-            if index >= len(lines):
-                break
-            continuation = lines[index].strip()
-            index += 1
-            if not continuation or continuation.startswith("#"):
-                continue
-            line = f"{line} {continuation}".strip()
-        if line:
-            result.append((start, line))
+        if stripped.startswith("#"):
+            match = ESCAPE_DIRECTIVE_RE.fullmatch(stripped)
+            if match:
+                return match.group(1)
+            continue
+        break
+    return "\\"
+
+
+def _heredoc_delimiters(instruction: str) -> list[str]:
+    delimiters: list[str] = []
+    for match in HEREDOC_RE.finditer(instruction):
+        value = next(group for group in match.groups() if group is not None)
+        delimiters.append(value)
+    return delimiters
+
+
+def logical_lines(content: str) -> list[tuple[int, str]]:
+    """Return logical Dockerfile instructions with their starting line number.
+
+    Docker comments are removed before instruction continuation is resolved, so
+    comments between continuation lines do not terminate the instruction. Heredoc
+    bodies are consumed through their delimiters and are never interpreted as
+    Dockerfile instructions.
+    """
+    lines = content.splitlines()
+    escape = detect_escape_directive(content)
+    result: list[tuple[int, str]] = []
+    pending: Optional[str] = None
+    start_line = 0
+    active_heredocs: list[str] = []
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+
+        if active_heredocs:
+            if stripped == active_heredocs[0]:
+                active_heredocs.pop(0)
+            continue
+
+        if stripped.startswith("#") or not stripped:
+            continue
+
+        if pending is None:
+            start_line = index + 1
+            current = stripped
+        else:
+            current = f"{pending} {stripped}".strip()
+
+        if current.endswith(escape):
+            pending = current[:-1].rstrip()
+            continue
+
+        pending = None
+        result.append((start_line, current))
+        active_heredocs.extend(_heredoc_delimiters(current))
+
     return result
 
 
@@ -205,7 +248,7 @@ def parse_stages(content: str) -> tuple[list[Stage], dict[str, int], list[str]]:
         if instruction == "ARG" and not seen_from:
             name, value = parse_arg(rest)
             if name and value is not None:
-                global_args[name] = value
+                global_args[name] = expand_vars(value, global_args)[0]
             continue
 
         if instruction != "FROM":
@@ -233,20 +276,28 @@ def parse_stages(content: str) -> tuple[list[Stage], dict[str, int], list[str]]:
         )
         if expanded.lower() == "scratch":
             stage.scratch = True
-        elif is_external_image(expanded):
-            stage.image = expanded
         else:
-            target = aliases.get(expanded)
-            if target is None:
+            try:
+                external = is_external_image(expanded)
+            except ValueError:
                 errors.append(
-                    f"Line {line_number}: FROM references unknown stage alias {expanded!r}."
+                    f"Line {line_number}: malformed image reference {expanded!r}."
                 )
                 continue
-            stage.base_stage = target
-            stage.image = None
+            if external:
+                stage.image = expanded
+            else:
+                target = aliases.get(expanded)
+                if target is None:
+                    errors.append(
+                        f"Line {line_number}: FROM references unknown stage alias {expanded!r}."
+                    )
+                    continue
+                stage.base_stage = target
+                stage.image = None
         stages.append(stage)
         if alias:
-            aliases[alias] = stage_number
+            aliases[alias.lower()] = stage_number
 
     return stages, aliases, errors
 
@@ -357,22 +408,6 @@ def validate(
             errors.extend(validate_image(stage, expected_major))
     resolve_stage_bases(stages)
 
-    selected = select_stage(stages, target)
-    if selected is None:
-        errors.append(f"Target stage {target!r} was not found.")
-        return errors
-
-    if selected.major is None:
-        errors.append(
-            f"Final runtime stage {selected.number} ({selected.alias or 'unnamed'}) has an "
-            "unknown RHEL/UBI major."
-        )
-    elif selected.major != expected_major:
-        errors.append(
-            f"Final runtime stage {selected.number} ({selected.alias or 'unnamed'}) uses "
-            f"RHEL/UBI {selected.major}, but RHEL_VERSION is {expected_major}."
-        )
-
     if not skip_mixed:
         for stage in stages:
             if stage.major is None:
@@ -382,6 +417,20 @@ def validate(
                     f"Stage {stage.number} ({stage.alias or 'unnamed'}) uses RHEL/UBI "
                     f"{stage.major}, but RHEL_VERSION is {expected_major}."
                 )
+
+    selected = select_stage(stages, target)
+    if selected is None:
+        errors.append(f"Target stage {target!r} was not found.")
+    elif selected.major is None:
+        errors.append(
+            f"Final runtime stage {selected.number} ({selected.alias or 'unnamed'}) has an "
+            "unknown RHEL/UBI major."
+        )
+    elif selected.major != expected_major:
+        errors.append(
+            f"Final runtime stage {selected.number} ({selected.alias or 'unnamed'}) uses "
+            f"RHEL/UBI {selected.major}, but RHEL_VERSION is {expected_major}."
+        )
 
     return errors
 
