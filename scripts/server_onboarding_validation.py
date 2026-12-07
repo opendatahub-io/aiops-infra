@@ -173,6 +173,44 @@ def set_label(jira: JIRA, issue_key: str, present: bool, label: str = SERVER_LAB
     issue.update(update={"labels": [{"add" if present else "remove": label}]})
 
 
+def check_mismatch_history(jira: JIRA, issue_key: str, labels: set[str],
+                           events: list[dict], allowed: frozenset[str],
+                           fingerprint: dict | None = None, records: list[dict] | None = None) -> None:
+    """Restore an improperly removed mismatch marker and always block that run."""
+    if MISMATCH_LABEL in labels:
+        raise MismatchBlocked(f"{MISMATCH_LABEL} is present. An allowlisted user must review and remove it.")
+    if not events:
+        return
+    last = events[-1]
+    if last["action"] == "remove" and last["account_id"] not in allowed:
+        receipt_error = None
+        if (fingerprint is not None and records is not None and len(events) >= 2
+                and events[-2]["action"] == "add"
+                and _matching_receipt(records, fingerprint, events[-2],
+                                      events[-3] if len(events) >= 3 else None)):
+            try:
+                jira.add_comment(issue_key, RECEIPT_PREFIX + json.dumps(fingerprint, sort_keys=True))
+            except Exception as exc:
+                receipt_error = exc
+        try:
+            set_label(jira, issue_key, True, MISMATCH_LABEL)
+        except Exception as exc:
+            raise MismatchBlocked(
+                f"Mismatch label removal was unauthorized and restoring {MISMATCH_LABEL} failed; "
+                "onboarding remains blocked."
+            ) from exc
+        if receipt_error is not None:
+            raise MismatchBlocked(
+                f"Mismatch label removal was unauthorized; {MISMATCH_LABEL} was restored, "
+                "but the validation receipt could not be refreshed."
+            ) from receipt_error
+        raise MismatchBlocked(f"Mismatch label removal was unauthorized; {MISMATCH_LABEL} was restored.")
+    if last["action"] != "remove":
+        raise MismatchBlocked("Latest mismatch label removal is missing or unauthorized.")
+    if len(events) < 2 or events[-2]["action"] != "add":
+        raise MismatchBlocked("Mismatch label has no verifiable preceding addition.")
+
+
 def _timestamp(value: str) -> datetime:
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -278,14 +316,7 @@ def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
         mismatch_events = authorization.label_events(jira, issue_key, MISMATCH_LABEL)
         records = _receipts(jira, issue_key, bot_accounts)
 
-        if MISMATCH_LABEL in labels:
-            raise MismatchBlocked(f"{MISMATCH_LABEL} is present. An allowlisted user must review and remove it.")
-        if mismatch_events:
-            last = mismatch_events[-1]
-            if last["action"] != "remove" or last["account_id"] not in allowed:
-                raise MismatchBlocked("Latest mismatch label removal is missing or unauthorized.")
-            if len(mismatch_events) < 2 or mismatch_events[-2]["action"] != "add":
-                raise MismatchBlocked("Mismatch label has no verifiable preceding addition.")
+        check_mismatch_history(jira, issue_key, labels, mismatch_events, allowed, fingerprint, records)
 
         current_add = server_events[-1] if server_events else None
         if SERVER_LABEL in labels and (current_add is None or current_add["action"] != "add"):
@@ -377,6 +408,10 @@ def verify_current(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> N
         labels = set(jira.issue(issue_key).fields.labels or [])
         server_events = authorization.label_events(jira, issue_key, SERVER_LABEL)
         mismatch_events = authorization.label_events(jira, issue_key, MISMATCH_LABEL)
+        records = _receipts(jira, issue_key, frozenset(
+            entry["account_id"] for entry in yaml.safe_load(IDENTITIES_FILE.read_text(encoding="utf-8"))["bots"]
+        ))
+        check_mismatch_history(jira, issue_key, labels, mismatch_events, allowed, receipt, records)
         if (receipt.get("issue") != issue_key or str(latest.id) != receipt.get("attachment_id")
                 or hashlib.sha256(target.read_bytes()).hexdigest() != receipt.get("attachment_sha256")
                 or repository_snapshot(inputs) != receipt.get("component_head")
@@ -387,9 +422,6 @@ def verify_current(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> N
                 or (mismatch_events and (mismatch_events[-1]["action"] != "remove"
                                          or mismatch_events[-1]["account_id"] not in allowed))):
             raise ValidationError("Validated Jira attachment or component branch changed; rerun onboarding")
-        records = _receipts(jira, issue_key, frozenset(
-            entry["account_id"] for entry in yaml.safe_load(IDENTITIES_FILE.read_text(encoding="utf-8"))["bots"]
-        ))
         if not _matching_receipt(records, receipt, server_events[-1]):
             raise ValidationError("Server validation receipt is missing or untrusted")
         if mismatch_events and (

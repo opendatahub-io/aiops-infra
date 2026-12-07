@@ -218,8 +218,52 @@ def test_unauthorized_mismatch_removal_blocks(environment, monkeypatch):
     with pytest.raises(validation.MismatchBlocked):
         validation.run(jira, "RHAI-123", workdir, schema)
     jira.change(validation.MISMATCH_LABEL, False, "not-allowed")
-    with pytest.raises(validation.MismatchBlocked, match="unauthorized"):
+    with pytest.raises(validation.MismatchBlocked, match="unauthorized.*restored"):
         validation.run(jira, "RHAI-123", workdir, schema)
+    assert validation.MISMATCH_LABEL in jira.labels
+    with pytest.raises(validation.MismatchBlocked, match="is present"):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    jira.change(validation.MISMATCH_LABEL, False, "712020:393c254f-3c3c-4a2e-b904-02737931b1fb")
+    validation.run(jira, "RHAI-123", workdir, schema)
+    assert validation.SERVER_LABEL in jira.labels
+
+
+def test_unauthorized_removal_restoration_failure_still_blocks(environment, monkeypatch):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: "a" * 40)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: (["wrong RHEL"], []))
+    jira = FakeJira()
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    with pytest.raises(validation.MismatchBlocked):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    jira.change(validation.MISMATCH_LABEL, False, "not-allowed")
+    original_update = jira.update
+
+    def fail_restore(update):
+        if update["labels"][0].get("add") == validation.MISMATCH_LABEL:
+            raise RuntimeError("Jira unavailable")
+        original_update(update)
+
+    monkeypatch.setattr(jira, "update", fail_restore)
+    with pytest.raises(validation.MismatchBlocked, match="restoring .* failed"):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    assert validation.SERVER_LABEL not in jira.labels
+
+
+def test_verify_current_restores_unauthorized_removal(environment, monkeypatch):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: "a" * 40)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: ([], []))
+    jira = FakeJira()
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    validation.run(jira, "RHAI-123", workdir, schema)
+    jira.change(validation.MISMATCH_LABEL, True)
+    jira.change(validation.MISMATCH_LABEL, False, "not-allowed")
+    with pytest.raises(validation.ValidationError, match="unauthorized.*restored"):
+        validation.verify_current(jira, "RHAI-123", workdir, schema)
+    assert validation.MISMATCH_LABEL in jira.labels
 
 
 def test_changed_revision_cannot_reuse_mismatch_approval(environment, monkeypatch):

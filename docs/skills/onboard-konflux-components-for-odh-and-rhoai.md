@@ -25,7 +25,9 @@ never authorizes server execution. The server checks schema, branch consistency,
 Dockerfile digest/PQC and RHEL stage policy. A detected RHEL version mismatch
 sets `onboarding-rhel-version-mismatch` and blocks onboarding; an allowlisted
 user may approve that exact input revision by removing it. Other validation
-errors cannot be approved by removing the mismatch label. A changed input or
+errors cannot be approved by removing the mismatch label. If someone outside
+the allowlist removes it, the next check restores it and keeps onboarding
+blocked; failure to restore it also blocks the run. A changed input or
 validator requires fresh checks. The RHEL target defaults to 9; authorized
 target-version override labels are separate work.
 
