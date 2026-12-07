@@ -215,3 +215,75 @@ def test_unknown_target_reports_independent_stage_failure():
     errors = validate(content, expected_major=10, target="missing")
     assert any("Stage 0" in error and "RHEL_VERSION is 10" in error for error in errors)
     assert any("Target stage 'missing' was not found" in error for error in errors)
+
+
+def test_escape_directive_after_ordinary_comment_is_ignored():
+    content = """# Ordinary comment
+# escape=`
+FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN echo ok # see `
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_known_directives_before_escape_are_recognized():
+    content = """# syntax=docker/dockerfile:1
+# check=error=true
+# escape=`
+FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+"""
+    assert validate(content, expected_major=9) == []
+
+
+def test_label_value_with_heredoc_text_does_not_hide_from():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+LABEL marker="<<EOF"
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_shell_left_shift_expression_does_not_create_heredoc():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN echo $((1<<SHIFT))
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_heredoc_terminator_requires_exact_unindented_match():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+COPY <<EOF /tmp/file
+ EOF
+RUN <<HIDE
+EOF
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_dash_heredoc_terminator_allows_leading_tabs_only():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN <<-EOF
+body
+\tEOF
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_json_run_heredoc_is_recognized():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN ["sh", "-c", "cat <<EOF"]
+body
+EOF
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
