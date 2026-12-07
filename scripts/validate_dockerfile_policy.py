@@ -83,6 +83,32 @@ def _redact_source(source: str) -> str:
     )
 
 
+def _redact_exception_message(message: str, source: str, redacted: str) -> str:
+    """Remove URL userinfo fragments that may survive in exception text."""
+    message = message.replace(source, redacted)
+    try:
+        parsed = urllib.parse.urlsplit(source)
+    except ValueError:
+        return message
+
+    authority = parsed.netloc
+    raw_secrets: list[str] = []
+    if "@" in authority:
+        raw_userinfo = authority.rsplit("@", 1)[0]
+        message = message.replace(raw_userinfo, "[REDACTED]")
+        raw_user, separator, raw_password = raw_userinfo.partition(":")
+        raw_secrets.extend((raw_user, raw_password) if separator else (raw_user,))
+    raw_secrets.extend((parsed.username, parsed.password))
+    for secret in raw_secrets:
+        if not secret:
+            continue
+        message = message.replace(secret, "[REDACTED]")
+        decoded = urllib.parse.unquote(secret)
+        if decoded != secret:
+            message = message.replace(decoded, "[REDACTED]")
+    return message
+
+
 def fetch(source: str) -> str:
     redacted = _redact_source(source)
     try:
@@ -97,7 +123,7 @@ def fetch(source: str) -> str:
         with open(source) as handle:
             return handle.read()
     except Exception as exc:
-        message = str(exc).replace(source, redacted)
+        message = _redact_exception_message(str(exc), source, redacted)
         raise ValueError(
             f"could not read Dockerfile from {redacted!r}: {message}"
         ) from exc

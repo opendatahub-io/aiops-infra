@@ -357,7 +357,7 @@ FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef012345
 
 def test_fetch_error_redacts_url_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     def urlopen(_request):
-        raise OSError("connection refused")
+        raise ValueError("nonnumeric port: 'super-secret@host'")
 
     monkeypatch.setattr(VALIDATOR.urllib.request, "urlopen", urlopen)
     source = "https://user:super-secret@host/Dockerfile"
@@ -368,4 +368,24 @@ def test_fetch_error_redacts_url_credentials(monkeypatch: pytest.MonkeyPatch) ->
     message = str(raised.value)
     assert "super-secret" not in message
     assert "user:super-secret" not in message
+    assert "user" not in message
     assert "https://host/Dockerfile" in message
+    assert "[REDACTED]" in message
+
+
+def test_fetch_error_redacts_percent_encoded_url_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    def urlopen(_request):
+        raise ValueError("bad p@ss and p%40ss")
+
+    monkeypatch.setattr(VALIDATOR.urllib.request, "urlopen", urlopen)
+    source = "https://user:p%40ss@host/Dockerfile"
+
+    with pytest.raises(ValueError) as raised:
+        VALIDATOR.fetch(source)
+
+    message = str(raised.value)
+    assert "p@ss" not in message
+    assert "p%40ss" not in message
+    assert "user" not in message
+    assert "https://host/Dockerfile" in message
+    assert "[REDACTED]" in message
