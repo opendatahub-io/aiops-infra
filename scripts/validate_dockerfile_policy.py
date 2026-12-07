@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import json
 import os
 import re
 import shlex
@@ -73,25 +74,73 @@ def fetch(source: str) -> str:
 
 
 def detect_escape_directive(content: str) -> str:
-    """Return the Dockerfile line-continuation escape character."""
+    """Return Docker's line-continuation escape character, if declared.
+
+    Parser directives are recognized only in the initial directive block. Docker
+    stops looking for them at an empty line, an ordinary comment, an unknown
+    directive, or the first instruction.
+    """
+    syntax_re = re.compile(r"^#\s*syntax\s*=", re.IGNORECASE)
+    check_re = re.compile(r"^#\s*check\s*=", re.IGNORECASE)
     for line in content.splitlines():
         stripped = line.strip()
         if not stripped:
-            continue
-        if stripped.startswith("#"):
-            match = ESCAPE_DIRECTIVE_RE.fullmatch(stripped)
-            if match:
-                return match.group(1)
+            break
+        if not stripped.startswith("#"):
+            break
+        escape_match = ESCAPE_DIRECTIVE_RE.fullmatch(stripped)
+        if escape_match:
+            return escape_match.group(1)
+        if syntax_re.fullmatch(stripped) or check_re.fullmatch(stripped):
             continue
         break
     return "\\"
 
 
-def _heredoc_delimiters(instruction: str) -> list[str]:
-    delimiters: list[str] = []
-    for match in HEREDOC_RE.finditer(instruction):
-        value = next(group for group in match.groups() if group is not None)
-        delimiters.append(value)
+def _heredoc_tokens(value: str) -> list[str]:
+    """Return complete-word heredoc tokens from a shell or JSON argument."""
+    try:
+        tokens = shlex.split(value, posix=True)
+    except ValueError:
+        return []
+    return [token for token in tokens if HEREDOC_RE.fullmatch(token)]
+
+
+def _heredoc_delimiters(instruction: str) -> list[tuple[str, bool]]:
+    """Return Docker-eligible heredoc delimiters and their tab-strip mode."""
+    parts = instruction.split(maxsplit=1)
+    if not parts:
+        return []
+    opcode = parts[0].upper()
+    rest = parts[1].strip() if len(parts) == 2 else ""
+
+    if opcode == "ONBUILD":
+        return _heredoc_delimiters(rest)
+
+    if opcode not in {"RUN", "COPY", "ADD"}:
+        return []
+
+    candidates: list[str] = []
+    if rest.startswith("["):
+        try:
+            parsed = json.loads(rest)
+        except (json.JSONDecodeError, TypeError):
+            parsed = None
+        if isinstance(parsed, list):
+            for item in parsed:
+                if isinstance(item, str):
+                    candidates.extend(_heredoc_tokens(item))
+        else:
+            candidates.extend(_heredoc_tokens(rest))
+    else:
+        candidates.extend(_heredoc_tokens(rest))
+
+    delimiters: list[tuple[str, bool]] = []
+    for token in candidates:
+        match = HEREDOC_RE.fullmatch(token)
+        if match:
+            value = next(group for group in match.groups() if group is not None)
+            delimiters.append((value, token.startswith("<<-")))
     return delimiters
 
 
@@ -108,15 +157,17 @@ def logical_lines(content: str) -> list[tuple[int, str]]:
     result: list[tuple[int, str]] = []
     pending: Optional[str] = None
     start_line = 0
-    active_heredocs: list[str] = []
+    active_heredocs: list[tuple[str, bool]] = []
 
     for index, line in enumerate(lines):
-        stripped = line.strip()
-
         if active_heredocs:
-            if stripped == active_heredocs[0]:
+            delimiter, strip_tabs = active_heredocs[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate == delimiter:
                 active_heredocs.pop(0)
             continue
+
+        stripped = line.strip()
 
         if stripped.startswith("#") or not stripped:
             continue
