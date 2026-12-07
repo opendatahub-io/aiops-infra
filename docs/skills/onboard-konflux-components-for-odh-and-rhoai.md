@@ -18,15 +18,16 @@ The orchestrator does not edit files or raise PRs directly. Instead it:
 5. Posts a consolidated progress table to the Jira ticket as a comment.
 6. Transitions the Jira status: `Open -> In Progress -> Review -> Resolved`.
 
-`server-validation-successful` is an informational marker, not a cache or
-authorization credential. The server resets `validate` to pending and repeats
-the checks on every run regardless of existing state or labels. Failure blocks
-onboarding before its external write steps; it attempts to remove the server
-marker and report an actionable error on Jira. The preflight pins the RHOAI
-Dockerfile check to a branch commit, and rechecks the attachment and branch
-before later orchestration steps. Checks currently cover the schema,
-RHOAI release-branch consistency, and the existing RHOAI Dockerfile digest/PQC
-validator. The stronger RHEL base-image and policy-label checks are separate work.
+The server checks `server-validation-successful` against Jira changelog and the
+account allowlist; it reuses validation only if a trusted receipt matches the
+attachment, component commit and validator revision. The local success label
+never authorizes server execution. The server checks schema, branch consistency,
+Dockerfile digest/PQC and RHEL stage policy. A detected RHEL version mismatch
+sets `onboarding-rhel-version-mismatch` and blocks onboarding; an allowlisted
+user may approve that exact input revision by removing it. Other validation
+errors cannot be approved by removing the mismatch label. A changed input or
+validator requires fresh checks. The RHEL target defaults to 9; authorized
+target-version override labels are separate work.
 
 ## Steps orchestrated
 

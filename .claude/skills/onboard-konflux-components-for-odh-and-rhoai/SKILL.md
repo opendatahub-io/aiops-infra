@@ -124,12 +124,12 @@ Use it directly in all `jq` and `bash` calls — never reconstruct it by appendi
 
 ---
 
-## Step 3: Server-side validation — always run
+## Step 3: Server-side validation
 
-Run the deterministic preflight on **every invocation**, including resumed runs.
-Never trust `steps.validate.status`, `yaml-attached`, `validation-successful`, or
-`server-validation-successful` as authorization to skip the checks. Local use of
-`validate-component-onboarding-jira` remains available for early feedback.
+Run the preflight on **every invocation**, including resumed runs. It may reuse
+an authorized server-validation marker only when current inputs and the validator
+match a trusted receipt. Never trust `steps.validate.status`, `yaml-attached`, or
+local `validation-successful`. Local validation remains available for feedback.
 
 ```bash
 bash "$SCRIPTS_DIR/pipeline_state.sh" set \
@@ -157,8 +157,8 @@ On success:
   ```
 
 On any nonzero exit: **hard blocker**. Print the error and stop immediately; do
-not execute any onboarding steps or restore `validate` from Jira labels. The
-server label is informational, not a cached validation result.
+not execute any onboarding steps or restore `validate` from Jira labels. A RHEL
+mismatch blocks until an allowlisted account removes its marker for the same inputs.
 
 ---
 

@@ -5,8 +5,8 @@
 # ///
 """Run the current onboarding preflight against freshly downloaded Jira inputs.
 
-The server-validation-successful label is informational: callers must invoke
-this preflight on every run and must never use the label to skip validation.
+The server validation label is trusted only with an authorized changelog event
+and a matching bot-authored receipt of the exact inputs and validator revision.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -30,15 +31,24 @@ from jsonschema import Draft202012Validator
 
 import download_jira_attachment
 import fetch_jira_details
+import onboarding_jira_authorization as authorization
+import validate_dockerfile_policy as docker_policy
 from validate_yaml_schema import _is_unsupported_release_category, format_error
 
 SERVER_LABEL = "server-validation-successful"
+MISMATCH_LABEL = "onboarding-rhel-version-mismatch"
 ATTACHMENT_NAME = "component_onboarding_details.yaml"
 SCRIPT_DIR = Path(__file__).resolve().parent
+IDENTITIES_FILE = SCRIPT_DIR.parent / "config/onboarding-jira-identities.yaml"
+RECEIPT_PREFIX = "[server-onboarding-validation:v1] "
 
 
 class ValidationError(Exception):
     """A preflight failure that must block the current onboarding run."""
+
+
+class MismatchBlocked(ValidationError):
+    """The detected mismatch requires an authorized label removal."""
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -93,9 +103,9 @@ def dockerfile_url(inputs: dict) -> str:
     )
 
 
-def check_dockerfile(inputs: dict, head: str | None = None) -> None:
+def check_dockerfile(inputs: dict, head: str | None = None) -> tuple[list[str], list[str]]:
     if inputs["product_context"] != "RHOAI":
-        return
+        return [], []
     if os.environ.get("AIOPS_TEST_REPO_MODE", "false").lower() == "true":
         repo_check = subprocess.run(
             ["bash", str(SCRIPT_DIR / "check_test_repo_overrides.sh"), "--component-repo-url", inputs["repo_url"]],
@@ -106,14 +116,27 @@ def check_dockerfile(inputs: dict, head: str | None = None) -> None:
     pinned_inputs = dict(inputs)
     if head:
         pinned_inputs["repo_branch"] = head
+    source = dockerfile_url(pinned_inputs)
+    try:
+        content = docker_policy.fetch(source)
+    except ValueError as exc:
+        raise ValidationError(f"Cannot read Dockerfile: {exc}") from exc
+    # The current policy defaults to RHEL 9. Label-based target overrides are
+    # implemented separately; do not accept an unverified YAML value as policy.
+    errors = docker_policy.validate(content, Path(inputs["dockerfile_path"]).name,
+                                    expected_major=9, target=os.environ.get("BUILD_TARGET") or None)
+    mismatch_re = re.compile(r"^(?:Final runtime stage|Stage) \d+ \(.*\) uses RHEL/UBI \d+, but RHEL_VERSION is 9\.$")
+    mismatch = [error for error in errors if mismatch_re.fullmatch(error)]
+    other_errors = [error for error in errors if not mismatch_re.fullmatch(error)]
     command = [sys.executable, str(SCRIPT_DIR / "check_dockerfile_digests.py"),
-               "--dockerfile-url", dockerfile_url(pinned_inputs), "--require-pqc"]
+               "--dockerfile-url", source, "--require-pqc"]
     if os.environ.get("BUILD_TARGET"):
         command.extend(["--target", os.environ["BUILD_TARGET"]])
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode:
-        raise ValidationError("Dockerfile digest/PQC validation failed:\n" + (result.stderr or result.stdout).strip())
+        other_errors.append("Dockerfile digest/PQC validation failed:\n" + (result.stderr or result.stdout).strip())
     print(result.stdout.strip())
+    return mismatch, other_errors
 
 
 def repository_snapshot(inputs: dict) -> str | None:
@@ -141,47 +164,201 @@ def repository_snapshot(inputs: dict) -> str | None:
     return sha.lower()
 
 
-def set_label(jira: JIRA, issue_key: str, present: bool) -> None:
+def set_label(jira: JIRA, issue_key: str, present: bool, label: str = SERVER_LABEL) -> None:
     issue = jira.issue(issue_key)
     labels = list(issue.fields.labels or [])
-    if (SERVER_LABEL in labels) == present:
+    if (label in labels) == present:
         return
     # Atomic label operations avoid overwriting unrelated concurrent edits.
-    issue.update(update={"labels": [{"add" if present else "remove": SERVER_LABEL}]})
+    issue.update(update={"labels": [{"add" if present else "remove": label}]})
+
+
+def _timestamp(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("timezone missing")
+        return parsed
+    except (ValueError, AttributeError) as exc:
+        raise ValidationError("Jira history timestamp is invalid") from exc
+
+
+def _validator_fingerprint(schema: Path) -> str:
+    paths = [schema, IDENTITIES_FILE, Path(__file__), SCRIPT_DIR / "onboarding_jira_authorization.py",
+             SCRIPT_DIR / "validate_dockerfile_policy.py", SCRIPT_DIR / "check_dockerfile_digests.py",
+             SCRIPT_DIR / "validate_yaml_schema.py", SCRIPT_DIR / "check_test_repo_overrides.sh",
+             SCRIPT_DIR / "download_jira_attachment.py", SCRIPT_DIR / "fetch_jira_details.py"]
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    digest.update(os.environ.get("BUILD_TARGET", "").encode())
+    digest.update(os.environ.get("AIOPS_TEST_REPO_MODE", "false").encode())
+    return digest.hexdigest()
+
+
+def _identity(jira, allowed: frozenset[str]) -> str:
+    info = jira.myself()
+    account = info.get("accountId") if isinstance(info, dict) else None
+    if not account or account not in allowed:
+        raise ValidationError("Current Jira account is not in the onboarding identity allowlist")
+    return account
+
+
+def _receipts(jira, issue_key: str, allowed: frozenset[str]) -> list[dict]:
+    start = 0
+    records = []
+    expected_total = None
+    while True:
+        try:
+            page = jira._get_json(f"issue/{quote(issue_key, safe='')}/comment",
+                                  params={"startAt": start, "maxResults": 100})
+            comments, total = page["comments"], page["total"]
+            if not isinstance(comments, list) or not isinstance(total, int) or page.get("startAt", start) != start:
+                raise ValueError("invalid comment page")
+            if expected_total is not None and total != expected_total:
+                raise ValueError("comments changed during pagination")
+            expected_total = total
+            for comment in comments:
+                author = (comment.get("author") or {}).get("accountId")
+                body = comment.get("body")
+                if author not in allowed or not isinstance(body, str) or not body.startswith(RECEIPT_PREFIX):
+                    continue
+                if comment.get("updated") != comment.get("created"):
+                    continue
+                try:
+                    receipt = json.loads(body[len(RECEIPT_PREFIX):])
+                    records.append({"receipt": receipt, "created": comment["created"], "author": author})
+                except (ValueError, KeyError, TypeError):
+                    continue
+            start += len(comments)
+            if start == total:
+                return records
+            if start > total:
+                raise ValueError("comments exceed advertised total")
+            if not comments or start > 10000:
+                raise ValueError("incomplete comment pagination")
+        except Exception as exc:
+            raise ValidationError(f"Cannot read validation receipt history: {type(exc).__name__}") from exc
+
+
+def _matching_receipt(records: list[dict], fingerprint: dict, event: dict | None = None,
+                      after: dict | None = None) -> bool:
+    return any(record["receipt"] == fingerprint and
+               (event is None or _timestamp(record["created"]) <= _timestamp(event["created"])) and
+               (after is None or _timestamp(record["created"]) > _timestamp(after["created"]))
+               for record in records)
 
 
 def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "server_validation_receipt.json").unlink(missing_ok=True)
     try:
-        # Remove old success before validation. Failure to clear it blocks the run.
-        set_label(jira, issue_key, False)
+        allowed = authorization.allowed_accounts(IDENTITIES_FILE)
+        current_account = _identity(jira, allowed)
+        bot_config = yaml.safe_load(IDENTITIES_FILE.read_text(encoding="utf-8"))
+        bot_accounts = frozenset(entry["account_id"] for entry in bot_config["bots"])
+        if current_account not in bot_accounts:
+            raise ValidationError("The central validation Jira account must be a configured automation bot")
         details = fetch_jira_details.fetch_issue_as_dict(jira, issue_key)
         (workdir / "component_onboarding_details.json").write_text(json.dumps(details, indent=2), encoding="utf-8")
         attachment = download_jira_attachment.find_attachment(jira, issue_key, ATTACHMENT_NAME)
-        # Existing helper writes to its output argument and uses the authenticated session.
         target = workdir / ATTACHMENT_NAME
         download_jira_attachment.download_attachment(jira, attachment, str(target))
         attachment_hash = hashlib.sha256(target.read_bytes()).hexdigest()
         inputs = check_schema(target, schema)
         check_branch(inputs)
         head = repository_snapshot(inputs)
-        check_dockerfile(inputs, head)
+        if inputs["product_context"] == "RHOAI" and inputs.get("base_rhel_version", "rhel9") != "rhel9":
+            raise ValidationError("RHEL target overrides require authorized policy resolution, which is not enabled")
+        fingerprint = {"issue": issue_key, "attachment_id": str(attachment.id),
+                       "attachment_sha256": attachment_hash, "component_head": head,
+                       "validator_sha256": _validator_fingerprint(schema)}
+        labels = set(jira.issue(issue_key).fields.labels or [])
+        server_events = authorization.label_events(jira, issue_key, SERVER_LABEL)
+        mismatch_events = authorization.label_events(jira, issue_key, MISMATCH_LABEL)
+        records = _receipts(jira, issue_key, bot_accounts)
+
+        if MISMATCH_LABEL in labels:
+            raise MismatchBlocked(f"{MISMATCH_LABEL} is present. An allowlisted user must review and remove it.")
+        if mismatch_events:
+            last = mismatch_events[-1]
+            if last["action"] != "remove" or last["account_id"] not in allowed:
+                raise MismatchBlocked("Latest mismatch label removal is missing or unauthorized.")
+            if len(mismatch_events) < 2 or mismatch_events[-2]["action"] != "add":
+                raise MismatchBlocked("Mismatch label has no verifiable preceding addition.")
+
+        current_add = server_events[-1] if server_events else None
+        if SERVER_LABEL in labels and (current_add is None or current_add["action"] != "add"):
+            raise ValidationError("Current server-validation label has no verifiable addition in Jira history")
+        valid_marker = (SERVER_LABEL in labels and current_add is not None and
+                        current_add["action"] == "add" and current_add["account_id"] in allowed)
+        can_skip = valid_marker and _matching_receipt(records, fingerprint, current_add)
+        if can_skip and mismatch_events:
+            can_skip = _timestamp(current_add["created"]) >= _timestamp(mismatch_events[-1]["created"])
+        if can_skip and mismatch_events:
+            can_skip = _matching_receipt(records, fingerprint, mismatch_events[-2],
+                                         mismatch_events[-3] if len(mismatch_events) >= 3 else None)
+        if SERVER_LABEL in labels and not can_skip:
+            set_label(jira, issue_key, False)
+
+        if not can_skip:
+            mismatch, other_errors = check_dockerfile(inputs, head)
+            if head != repository_snapshot(inputs):
+                raise ValidationError("Component branch changed during validation; rerun the onboarding workflow")
+            latest = download_jira_attachment.find_attachment(jira, issue_key, ATTACHMENT_NAME)
+            if str(latest.id) != str(attachment.id):
+                raise ValidationError("Jira attachment changed during validation; rerun the onboarding workflow")
+            if other_errors:
+                raise ValidationError("Dockerfile policy validation failed:\n" + "\n".join(other_errors))
+            if mismatch:
+                approved = bool(mismatch_events and mismatch_events[-1]["action"] == "remove" and
+                                mismatch_events[-1]["account_id"] in allowed and
+                                _matching_receipt(records, fingerprint, mismatch_events[-2],
+                                                  mismatch_events[-3] if len(mismatch_events) >= 3 else None))
+                if not approved:
+                    jira.add_comment(issue_key, RECEIPT_PREFIX + json.dumps(fingerprint, sort_keys=True))
+                    set_label(jira, issue_key, True, MISMATCH_LABEL)
+                    jira.add_comment(issue_key, "RHEL/UBI version mismatch detected:\n\n" + "\n".join(mismatch)
+                                     + "\n\nOnboarding is blocked. An allowlisted DevOps member may review and remove "
+                                     f"{MISMATCH_LABEL} to approve this exact input revision.")
+                    raise MismatchBlocked("RHEL/UBI mismatch detected; onboarding is blocked pending review.")
         if head != repository_snapshot(inputs):
             raise ValidationError("Component branch changed during validation; rerun the onboarding workflow")
-        # Prevent a replacement attachment from being accepted as the one validated.
         latest = download_jira_attachment.find_attachment(jira, issue_key, ATTACHMENT_NAME)
         if str(latest.id) != str(attachment.id):
             raise ValidationError("Jira attachment changed during validation; rerun the onboarding workflow")
-        set_label(jira, issue_key, True)
-        receipt = {"issue": issue_key, "attachment_id": str(attachment.id),
-                   "attachment_sha256": attachment_hash, "component_head": head}
+        if not can_skip:
+            jira.add_comment(issue_key, RECEIPT_PREFIX + json.dumps(fingerprint, sort_keys=True))
+            set_label(jira, issue_key, True)
+        receipt = fingerprint
+        verified_details = fetch_jira_details.fetch_issue_as_dict(jira, issue_key)
+        (workdir / "component_onboarding_details.json").write_text(json.dumps(verified_details, indent=2), encoding="utf-8")
+        # Match the standalone validator's Jira success lifecycle without
+        # transitioning resumed Review issues backwards to In Progress.
+        set_label(jira, issue_key, True, "validation-successful")
+        set_label(jira, issue_key, False, "validation-failed")
+        issue = jira.issue(issue_key)
+        status = getattr(getattr(issue.fields, "status", None), "name", "")
+        if status.lower() in {"open", "new", "to do", "todo"}:
+            transitions = jira.transitions(issue)
+            target_transition = next((t for t in transitions if t.get("to", {}).get("name", "").lower() == "in progress"), None)
+            if target_transition is None:
+                raise ValidationError("Jira cannot transition this issue to In Progress")
+            jira.transition_issue(issue, target_transition["id"])
         (workdir / "server_validation_receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
-        print(f"Server validation passed for {issue_key}; attachment id={attachment.id}, "
-              f"sha256={attachment_hash}, component head={head or 'not checked (ODH)'}")
+        print(f"Server validation {'reused' if can_skip else 'passed'} for {issue_key}; "
+              f"attachment id={attachment.id}, component head={head or 'not checked (ODH)'}")
+    except MismatchBlocked:
+        with contextlib.suppress(Exception):
+            set_label(jira, issue_key, False)
+            set_label(jira, issue_key, False, "validation-successful")
+            set_label(jira, issue_key, True, "validation-failed")
+        raise
     except (Exception, SystemExit) as exc:
         with contextlib.suppress(Exception):
             set_label(jira, issue_key, False)
+            set_label(jira, issue_key, False, "validation-successful")
+            set_label(jira, issue_key, True, "validation-failed")
         detail = str(exc) if not isinstance(exc, SystemExit) else "A Jira fetch/download step failed; see job logs"
         with contextlib.suppress(Exception):
             jira.add_comment(issue_key, "Server-side onboarding validation failed. Onboarding is blocked.\n\n"
@@ -189,17 +366,38 @@ def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
         raise ValidationError(detail) from exc
 
 
-def verify_current(jira: JIRA, issue_key: str, workdir: Path) -> None:
+def verify_current(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
     """Recheck the validated attachment and branch immediately before write steps."""
     try:
         receipt = json.loads((workdir / "server_validation_receipt.json").read_text(encoding="utf-8"))
         target = workdir / ATTACHMENT_NAME
         inputs = yaml.safe_load(target.read_text(encoding="utf-8"))["inputs"]
         latest = download_jira_attachment.find_attachment(jira, issue_key, ATTACHMENT_NAME)
+        allowed = authorization.allowed_accounts(IDENTITIES_FILE)
+        labels = set(jira.issue(issue_key).fields.labels or [])
+        server_events = authorization.label_events(jira, issue_key, SERVER_LABEL)
+        mismatch_events = authorization.label_events(jira, issue_key, MISMATCH_LABEL)
         if (receipt.get("issue") != issue_key or str(latest.id) != receipt.get("attachment_id")
                 or hashlib.sha256(target.read_bytes()).hexdigest() != receipt.get("attachment_sha256")
-                or repository_snapshot(inputs) != receipt.get("component_head")):
+                or repository_snapshot(inputs) != receipt.get("component_head")
+                or _validator_fingerprint(schema) != receipt.get("validator_sha256")
+                or MISMATCH_LABEL in labels or SERVER_LABEL not in labels
+                or not server_events or server_events[-1]["action"] != "add"
+                or server_events[-1]["account_id"] not in allowed
+                or (mismatch_events and (mismatch_events[-1]["action"] != "remove"
+                                         or mismatch_events[-1]["account_id"] not in allowed))):
             raise ValidationError("Validated Jira attachment or component branch changed; rerun onboarding")
+        records = _receipts(jira, issue_key, frozenset(
+            entry["account_id"] for entry in yaml.safe_load(IDENTITIES_FILE.read_text(encoding="utf-8"))["bots"]
+        ))
+        if not _matching_receipt(records, receipt, server_events[-1]):
+            raise ValidationError("Server validation receipt is missing or untrusted")
+        if mismatch_events and (
+            len(mismatch_events) < 2 or mismatch_events[-2]["action"] != "add"
+            or not _matching_receipt(records, receipt, mismatch_events[-2],
+                                     mismatch_events[-3] if len(mismatch_events) >= 3 else None)
+        ):
+            raise ValidationError("Mismatch approval does not match the validated inputs")
         print(f"Validated inputs remain current for {issue_key}.")
     except (Exception, SystemExit) as exc:
         with contextlib.suppress(Exception):
@@ -223,7 +421,7 @@ def main() -> int:
             raise ValidationError("Invalid Jira issue key")
         jira = JIRA(server=os.environ.get("JIRA_SERVER", "https://redhat.atlassian.net"), basic_auth=(email, token))
         if args.verify_current:
-            verify_current(jira, issue_key, args.workdir)
+            verify_current(jira, issue_key, args.workdir, args.schema)
         else:
             run(jira, issue_key, args.workdir, args.schema)
         return 0
