@@ -59,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --konflux-central-url)   KONFLUX_CENTRAL_URL="$2";  shift 2 ;;
     --platforms)             PLATFORMS_CSV="$2";         shift 2 ;;
     --prefetch-input)        PREFETCH_INPUT="$2";        shift 2 ;;
+    --image-repo-suffix)     IMAGE_REPO_SUFFIX="$2";      shift 2 ;;
     *) echo "ERROR: Unknown argument: $1" >&2; exit 1 ;;
   esac
 done

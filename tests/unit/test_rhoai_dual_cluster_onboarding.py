@@ -34,7 +34,7 @@ def onboarding(tmp_path: Path):
     for name in ("run_step_krd.sh", "edit_yaml.py"):
         shutil.copy(ROOT / "scripts" / name, scripts / name)
     _write(scripts / "parse_component_details.sh", """#!/bin/bash
-echo 'COMPONENT_NAME=odh-sample PRODUCT_CONTEXT='"${TEST_PRODUCT:-RHOAI}"' QUAY_ORG=rhoai KONFLUX_NAMESPACE=rhoai-tenant REPO_URL=https://github.com/red-hat-data-services/sample REPO_BRANCH=rhoai-3.7-ea.1'
+echo 'COMPONENT_NAME=odh-sample PRODUCT_CONTEXT='"${TEST_PRODUCT:-RHOAI}"' QUAY_ORG=rhoai KONFLUX_NAMESPACE=rhoai-tenant REPO_URL=https://github.com/red-hat-data-services/sample REPO_BRANCH=rhoai-3.7-ea.1 CONTEXT_PATH=. DOCKERFILE_PATH=Dockerfile.konflux TARGET_RHOAI_VERSION=3.7-ea-1 BASE_RHEL_VERSION=rhel9 IMAGE_REPO_SUFFIX=-rhel9'
 """)
     _write(scripts / "check_konflux_component.sh", "#!/bin/bash\ntouch \"$WORKDIR/checked-cluster\"\nexit 0\n")
     _write(scripts / "setup_gitlab_playpen.sh", """#!/bin/bash
