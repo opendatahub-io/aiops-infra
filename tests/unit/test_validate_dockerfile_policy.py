@@ -324,7 +324,7 @@ FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef012345
 
 
 def test_single_quoted_backslash_does_not_escape_closing_quote():
-    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+    content = r"""FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
 RUN echo 'x\' <<EOF
 RUN <<HIDE
 EOF
@@ -353,3 +353,19 @@ FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef012345
 """
     errors = validate(content, expected_major=9)
     assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_fetch_error_redacts_url_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    def urlopen(_request):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(VALIDATOR.urllib.request, "urlopen", urlopen)
+    source = "https://user:super-secret@host/Dockerfile"
+
+    with pytest.raises(ValueError) as raised:
+        VALIDATOR.fetch(source)
+
+    message = str(raised.value)
+    assert "super-secret" not in message
+    assert "user:super-secret" not in message
+    assert "https://host/Dockerfile" in message
