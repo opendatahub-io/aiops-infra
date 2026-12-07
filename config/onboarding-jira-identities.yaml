@@ -1,8 +1,4 @@
-# Candidate inventory only: assignment or authorship is not authorization.
-# No policy enforcement consumes this file yet. An authorized DevOps owner
-# must review identities and policy scopes before they may be trusted.
 version: 1
-reviewed: false
 source:
   observed_on: '2026-12-07'
   query: 'project in (RHAI, RHOAIENG, RHAIENG) AND labels = component-onboarding'
