@@ -92,4 +92,5 @@ def test_component_repo_map_runner_passes_shared_suffix():
     ).read_text(encoding="utf-8")
 
     assert 'parse_component_details.sh' in runner
-    assert '--image-repo-suffix "$IMAGE_REPO_SUFFIX"' in runner
+    assert '--image-repo-suffix="$IMAGE_REPO_SUFFIX"' in runner
+    assert '--image-repo-suffix "$IMAGE_REPO_SUFFIX"' not in runner

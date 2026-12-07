@@ -78,7 +78,7 @@ if [[ "$VERIFY_MERGED" == true ]]; then
   }
   uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
     --details "$YAML_FILE" --map-file "$TMP_MAP" \
-    --image-repo-suffix "$IMAGE_REPO_SUFFIX" --verify
+    --image-repo-suffix="$IMAGE_REPO_SUFFIX" --verify
   mark_done "[step:component_repo_map] The component/image associations are verified in ${MAP_PATH} on konflux-central main. Onboarding may complete."
   exit 0
 fi
@@ -92,7 +92,7 @@ fi
 
 if uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
   --details "$YAML_FILE" --map-file "$TMP_MAP" \
-  --image-repo-suffix "$IMAGE_REPO_SUFFIX" --verify >/dev/null 2>&1; then
+  --image-repo-suffix="$IMAGE_REPO_SUFFIX" --verify >/dev/null 2>&1; then
   mark_done "[step:component_repo_map] The requested component/image associations already exist in ${MAP_PATH} on konflux-central main. No PR was needed."
   echo "Mapping already correct on main; no PR needed."
   exit 2
@@ -113,7 +113,7 @@ CLONE_MAP="$CLONE_DIR/$MAP_PATH"
 
 RESULT=$(uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
   --details "$YAML_FILE" --map-file "$CLONE_MAP" \
-  --image-repo-suffix "$IMAGE_REPO_SUFFIX") || exit 1
+  --image-repo-suffix="$IMAGE_REPO_SUFFIX") || exit 1
 if [[ "$RESULT" == "already-correct" ]]; then
   mark_done "[step:component_repo_map] The requested component/image associations are already present in ${MAP_PATH} on konflux-central main. No PR was needed."
   echo "Mapping already correct on main; no PR needed."
