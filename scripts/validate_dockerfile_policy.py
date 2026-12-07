@@ -37,7 +37,9 @@ ALLOWED_REGISTRIES = {"registry.redhat.io", "registry.access.redhat.com"}
 QUAY_ALLOWED_PATH = "aipcc/base-images"
 DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 ARG_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-HEREDOC_RE = re.compile(r'<<-?(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z_][A-Za-z0-9_]*))')
+HEREDOC_TOKEN_RE = re.compile(
+    r"(?P<operator><<-?)(?:(?P<quote>[\"'])(?P<quoted>[^\"'\s]+)(?P=quote)|(?P<unquoted>[A-Za-z_][A-Za-z0-9_.-]*))"
+)
 ESCAPE_DIRECTIVE_RE = re.compile(r"^#\s*escape\s*=\s*([\\`])\s*$", re.IGNORECASE)
 VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 MAJOR_RE = re.compile(r"(?<![A-Za-z0-9])(?:ubi|rhel)([0-9]+)(?![A-Za-z0-9])", re.IGNORECASE)
@@ -91,19 +93,19 @@ def detect_escape_directive(content: str) -> str:
         escape_match = ESCAPE_DIRECTIVE_RE.fullmatch(stripped)
         if escape_match:
             return escape_match.group(1)
-        if syntax_re.fullmatch(stripped) or check_re.fullmatch(stripped):
+        if syntax_re.match(stripped) or check_re.match(stripped):
             continue
         break
     return "\\"
 
 
 def _heredoc_tokens(value: str) -> list[str]:
-    """Return complete-word heredoc tokens from a shell or JSON argument."""
+    """Return quote-preserving, complete-word heredoc tokens."""
     try:
-        tokens = shlex.split(value, posix=True)
+        tokens = shlex.split(value, posix=False)
     except ValueError:
         return []
-    return [token for token in tokens if HEREDOC_RE.fullmatch(token)]
+    return [token for token in tokens if HEREDOC_TOKEN_RE.fullmatch(token)]
 
 
 def _heredoc_delimiters(instruction: str) -> list[tuple[str, bool]]:
@@ -137,9 +139,9 @@ def _heredoc_delimiters(instruction: str) -> list[tuple[str, bool]]:
 
     delimiters: list[tuple[str, bool]] = []
     for token in candidates:
-        match = HEREDOC_RE.fullmatch(token)
+        match = HEREDOC_TOKEN_RE.fullmatch(token)
         if match:
-            value = next(group for group in match.groups() if group is not None)
+            value = match.group("quoted") or match.group("unquoted")
             delimiters.append((value, token.startswith("<<-")))
     return delimiters
 
