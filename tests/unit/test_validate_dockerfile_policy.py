@@ -323,10 +323,32 @@ FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef012345
     assert any("docker.io" in error and "unapproved registry" in error for error in errors)
 
 
-def test_backtick_escaped_space_does_not_hide_runtime_from():
+def test_single_quoted_backslash_does_not_escape_closing_quote():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN echo 'x\' <<EOF
+RUN <<HIDE
+EOF
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_backtick_directive_does_not_change_heredoc_escape_lexing():
     content = """# escape=`
 FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
-RUN echo a` <<EOF
+RUN true \\` <<EOF
+RUN <<HIDE
+EOF
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_double_quoted_backslash_escape_does_not_hide_runtime_from():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN echo "x\\" <<EOF"
 FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 """
     errors = validate(content, expected_major=9)
