@@ -8,12 +8,25 @@ posts a progress update to Jira. Re-running it for the same Jira is safe and exp
 
 The orchestrator does not edit files or raise PRs directly. Instead it:
 
-1. Calls [validate-component-onboarding-jira](validate-component-onboarding-jira.md) as a pre-flight check.
+1. Runs `server_onboarding_validation.py` on every invocation with the current
+   checkout, current Jira attachment and Dockerfile. The standalone
+   [validate-component-onboarding-jira](validate-component-onboarding-jira.md)
+   remains available for local feedback but cannot authorize server writes.
 2. Reads the current state of all tracked PRs/MRs from Jira labels and GitHub/GitLab APIs.
 3. Determines which steps are unblocked (all `depends_on` steps are merged/done).
 4. Invokes the relevant child skill for each unblocked step.
 5. Posts a consolidated progress table to the Jira ticket as a comment.
 6. Transitions the Jira status: `Open -> In Progress -> Review -> Resolved`.
+
+`server-validation-successful` is an informational marker, not a cache or
+authorization credential. The server resets `validate` to pending and repeats
+the checks on every run regardless of existing state or labels. Failure blocks
+onboarding before its external write steps; it attempts to remove the server
+marker and report an actionable error on Jira. The preflight pins the RHOAI
+Dockerfile check to a branch commit, and rechecks the attachment and branch
+before later orchestration steps. Checks currently cover the schema,
+RHOAI release-branch consistency, and the existing RHOAI Dockerfile digest/PQC
+validator. The stronger RHEL base-image and policy-label checks are separate work.
 
 ## Steps orchestrated
 
