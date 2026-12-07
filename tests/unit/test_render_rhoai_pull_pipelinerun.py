@@ -239,6 +239,26 @@ class TestStage2PullPipeline:
             "quay.io/rhoai/odh-sample-rhel9:on-pr-{{pull_request_number}}"
         )
 
+    def test_renderer_accepts_shared_rhel10_suffix(self, tmp_path: Path):
+        command = [
+            "bash",
+            str(REPO_ROOT / "scripts" / "render_rhoai_pipelinerun.sh"),
+            "--mode", "pull-request",
+            "--component-name", "odh-sample",
+            "--version-var", "v3-7",
+            "--branch-name", "rhoai-3.7",
+            "--repo-url", "https://github.com/red-hat-data-services/sample",
+            "--context-path", ".",
+            "--dockerfile-path", "Dockerfile.konflux",
+            "--rhoai-minor-version", "3.7.0",
+            "--image-repo-suffix", "-rhel10",
+        ]
+        result = subprocess.run(command, text=True, capture_output=True, check=True)
+        document = yaml.safe_load(result.stdout)
+        assert _param(document, "output-image") == (
+            "quay.io/rhoai/odh-sample-rhel10:on-pr-{{pull_request_number}}"
+        )
+
     def test_pull_request_is_always_x86_64_and_arm64_and_prefetch_is_retained(
         self, tmp_path: Path
     ):

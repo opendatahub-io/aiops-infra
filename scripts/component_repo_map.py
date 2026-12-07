@@ -3,7 +3,11 @@
 # requires-python = ">=3.9"
 # dependencies = ["PyYAML>=6.0"]
 # ///
-"""Update or verify component_repo_map.json entries from onboarding details."""
+"""Update or verify component_repo_map.json entries from onboarding details.
+
+The primary image repository is derived from the shared OS-specific suffix supplied
+by the onboarding runtime; this writer never invents its own RHEL default.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ def canonical_component_name(name: str) -> str:
     return VERSION_SUFFIX.sub("", name)
 
 
-def expected_entries(details: dict) -> tuple[str, dict[str, str]]:
+def expected_entries(details: dict, image_repo_suffix: str) -> tuple[str, dict[str, str]]:
     inputs = details.get("inputs", details)
     repo_url = inputs.get("repo_url", "")
     repo_name = urlparse(repo_url).path.rstrip("/").split("/")[-1].removesuffix(".git")
@@ -35,8 +39,12 @@ def expected_entries(details: dict) -> tuple[str, dict[str, str]]:
     if not component_name:
         raise ValueError("inputs.component_name is required")
     component_name = canonical_component_name(component_name)
-    image_namespace = "rhoai-beta" if inputs.get("release_category") == "Beta" else "rhoai"
-    entries = {component_name: f"{image_namespace}/{component_name}-rhel9"}
+    image_namespace = (
+        "rhoai-beta"
+        if inputs.get("release_category") in {"Beta", "DevPreview"}
+        else "rhoai"
+    )
+    entries = {component_name: f"{image_namespace}/{component_name}{image_repo_suffix}"}
 
     for entry in inputs.get("component_repo_map", []):
         name = canonical_component_name(entry.get("component_name", ""))
@@ -115,12 +123,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--details", required=True, help="component_onboarding_details.yaml")
     parser.add_argument("--map-file", required=True, help="config/component_repo_map.json")
+    parser.add_argument(
+        "--image-repo-suffix",
+        required=True,
+        help="Shared RHOAI image repository suffix, e.g. -rhel9 or -rhel10",
+    )
     parser.add_argument("--verify", action="store_true", help="verify entries instead of updating the map")
     args = parser.parse_args()
 
     try:
         details = yaml.safe_load(Path(args.details).read_text(encoding="utf-8"))
-        repo_name, entries = expected_entries(details)
+        repo_name, entries = expected_entries(details, args.image_repo_suffix)
         map_path = Path(args.map_file)
         data = _validate_map(json.loads(map_path.read_text(encoding="utf-8")))
         if args.verify:

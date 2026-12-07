@@ -81,7 +81,8 @@ provisioned from each cluster's versioned Component. ODH remains single-cluster.
 The final RHOAI action adds each component/image delivery repository association to
 `config/component_repo_map.json` on `konflux-central` `main`. GAP uses this map to
 select required builds for child PRs. It uses canonical, release-independent component
-keys and actual delivery repository paths; conflicts fail without overwriting existing
+keys, the shared OS-specific image suffix, and actual delivery repository paths;
+conflicts fail without overwriting existing
 data. An open PR keeps onboarding in review, and a merged PR is marked done only after
 its entries are verified on main. Optional additional components can be listed in
 `inputs.component_repo_map` with `component_name` and `image_repository`.

@@ -21,7 +21,7 @@ import sys
 import urllib.request
 
 from jira_target_version import jira_target_version_name
-from resolve_rhel_version import resolve_base_rhel_version
+from resolve_rhel_version import resolve
 
 
 def canonical_version_from_repo_branch(repo_branch: str) -> str:
@@ -36,6 +36,13 @@ def canonical_version_from_repo_branch(repo_branch: str) -> str:
     if match.group(2):
         return f"{match.group(1)}-ea-{match.group(2)}"
     return match.group(1)
+
+
+def derived_quay_image(product_context: str, component_name: str, image_repo_suffix: str) -> str:
+    """Return the repository shown in the onboarding Jira table."""
+    if product_context == "ODH":
+        return f"quay.io/opendatahub/{component_name}"
+    return f"quay.io/rhoai/{component_name}{image_repo_suffix}"
 
 
 def jira_request(url, *, email, token, method="GET", data=None):
@@ -74,11 +81,12 @@ def main():
                    help="Resolved RHOAI base OS (legacy callers use the schema default)")
     args = p.parse_args()
 
-    if args.product_context == "RHOAI":
-        try:
-            args.base_rhel_version = resolve_base_rhel_version(args.base_rhel_version)
-        except ValueError as exc:
-            p.error(str(exc))
+    try:
+        args.base_rhel_version, image_repo_suffix = resolve(
+            args.product_context, args.base_rhel_version
+        )
+    except ValueError as exc:
+        p.error(str(exc))
 
     email = os.environ.get("JIRA_USER_EMAIL", "")
     token = os.environ.get("JIRA_API_TOKEN", "")
@@ -91,10 +99,9 @@ def main():
     api_base = f"{jira_server}/rest/api/2/issue/{jira_id}"
 
     # Derived values
-    if args.product_context == "ODH":
-        quay_image = f"quay.io/opendatahub/{args.component_name}"
-    else:
-        quay_image = f"quay.io/rhoai/{args.component_name}-{args.base_rhel_version}"
+    quay_image = derived_quay_image(
+        args.product_context, args.component_name, image_repo_suffix
+    )
 
     clean_ctx = args.context_path.rstrip("/").lstrip("./")
     if clean_ctx and clean_ctx != ".":
