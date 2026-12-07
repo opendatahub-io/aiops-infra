@@ -99,13 +99,13 @@ def detect_escape_directive(content: str) -> str:
     return "\\"
 
 
-def _heredoc_tokens(value: str, escape: str) -> list[str]:
+def _heredoc_tokens(value: str) -> list[str]:
     """Return quote-preserving, complete-word heredoc tokens.
 
     Unlike ``shlex.split(..., posix=False)``, this scanner keeps a quoted span
-    (including spaces inside it) and an escaped character in the same word. It
-    uses Docker's selected escape character rather than always treating a backslash
-    as an escape.
+    (including spaces inside it) and an escaped character in the same word. Docker's
+    heredoc lexer uses backslash independently of the parser's line-continuation
+    escape directive, and single quotes do not honor backslash escapes.
     """
     tokens: list[str] = []
     current: list[str] = []
@@ -116,7 +116,7 @@ def _heredoc_tokens(value: str, escape: str) -> list[str]:
         char = value[index]
 
         if quote is not None:
-            if char == escape and index + 1 < len(value):
+            if quote != "'" and char == "\\" and index + 1 < len(value):
                 current.extend((char, value[index + 1]))
                 index += 2
                 continue
@@ -126,7 +126,7 @@ def _heredoc_tokens(value: str, escape: str) -> list[str]:
             index += 1
             continue
 
-        if char == escape and index + 1 < len(value):
+        if char == "\\" and index + 1 < len(value):
             current.extend((char, value[index + 1]))
             index += 2
             continue
@@ -149,7 +149,7 @@ def _heredoc_tokens(value: str, escape: str) -> list[str]:
     return [token for token in tokens if HEREDOC_TOKEN_RE.fullmatch(token)]
 
 
-def _heredoc_delimiters(instruction: str, escape: str) -> list[tuple[str, bool]]:
+def _heredoc_delimiters(instruction: str) -> list[tuple[str, bool]]:
     """Return Docker-eligible heredoc delimiters and their tab-strip mode."""
     parts = instruction.split(maxsplit=1)
     if not parts:
@@ -158,7 +158,7 @@ def _heredoc_delimiters(instruction: str, escape: str) -> list[tuple[str, bool]]
     rest = parts[1].strip() if len(parts) == 2 else ""
 
     if opcode == "ONBUILD":
-        return _heredoc_delimiters(rest, escape)
+        return _heredoc_delimiters(rest)
 
     if opcode not in {"RUN", "COPY", "ADD"}:
         return []
@@ -172,11 +172,11 @@ def _heredoc_delimiters(instruction: str, escape: str) -> list[tuple[str, bool]]
         if isinstance(parsed, list):
             for item in parsed:
                 if isinstance(item, str):
-                    candidates.extend(_heredoc_tokens(item, escape))
+                    candidates.extend(_heredoc_tokens(item))
         else:
-            candidates.extend(_heredoc_tokens(rest, escape))
+            candidates.extend(_heredoc_tokens(rest))
     else:
-        candidates.extend(_heredoc_tokens(rest, escape))
+        candidates.extend(_heredoc_tokens(rest))
 
     delimiters: list[tuple[str, bool]] = []
     for token in candidates:
@@ -227,7 +227,7 @@ def logical_lines(content: str) -> list[tuple[int, str]]:
 
         pending = None
         result.append((start_line, current))
-        active_heredocs.extend(_heredoc_delimiters(current, escape))
+        active_heredocs.extend(_heredoc_delimiters(current))
 
     return result
 
