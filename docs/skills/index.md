@@ -51,6 +51,7 @@ left off. Steps execute when all their dependencies are met (merged/done).
 | Skill | Purpose |
 |-------|---------|
 | [add-rhoai-dockerfile-labels](add-rhoai-dockerfile-labels.md) | Ensure mandatory OCI labels are present in the component Dockerfile |
+| [validate-dockerfile-policy](validate-dockerfile-policy.md) | Validate Dockerfile naming, base images, and RHEL/UBI stage policy |
 | [onboard-konflux-components-for-odh-and-rhoai](onboard-konflux-components-for-odh-and-rhoai.md) | Master orchestrator — runs all pipeline steps above |
 
 ## Offboarding pipeline
