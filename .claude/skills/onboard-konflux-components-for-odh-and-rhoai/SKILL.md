@@ -507,7 +507,8 @@ Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
 
 This is the final onboarding action. It registers each requested component under the
 exact source repository name in `config/component_repo_map.json`, using the actual
-RHOAI delivery image repository (`rhoai/...` or `rhoai-beta/...`). The release-
+RHOAI delivery image repository (`rhoai/...` or `rhoai-beta/...`) with the shared
+OS suffix. The release-
 independent map is consumed by GAP to select required builds for child PRs. Existing
 unrelated mappings are preserved; conflicting associations stop the step without
 overwriting them. An already-correct map on main is a verified no-op.

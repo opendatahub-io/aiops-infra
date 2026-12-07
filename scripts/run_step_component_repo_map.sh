@@ -42,6 +42,11 @@ MAP_URL="https://raw.githubusercontent.com/${RKC_PATH}/main/${MAP_PATH}"
   echo "ERROR: component_repo_map is only applicable to RHOAI onboarding." >&2; exit 1;
 }
 
+eval "$(bash "$SCRIPTS_DIR/parse_component_details.sh" \
+  --workdir "$WORKDIR" \
+  --jira-id "$JIRA_ID" \
+  --scripts-dir "$SCRIPTS_DIR")"
+
 fetch_map() {
   local dest="$1"
   [[ -n "${GITHUB_TOKEN:-}" ]] || { echo "ERROR: GITHUB_TOKEN is required." >&2; return 1; }
@@ -72,7 +77,8 @@ if [[ "$VERIFY_MERGED" == true ]]; then
     echo "ERROR: component_repo_map is not in merged state; refusing verification." >&2; exit 1;
   }
   uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
-    --details "$YAML_FILE" --map-file "$TMP_MAP" --verify
+    --details "$YAML_FILE" --map-file "$TMP_MAP" \
+    --image-repo-suffix "$IMAGE_REPO_SUFFIX" --verify
   mark_done "[step:component_repo_map] The component/image associations are verified in ${MAP_PATH} on konflux-central main. Onboarding may complete."
   exit 0
 fi
@@ -85,7 +91,8 @@ if [[ -n "$EXISTING_URL" ]]; then
 fi
 
 if uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
-  --details "$YAML_FILE" --map-file "$TMP_MAP" --verify >/dev/null 2>&1; then
+  --details "$YAML_FILE" --map-file "$TMP_MAP" \
+  --image-repo-suffix "$IMAGE_REPO_SUFFIX" --verify >/dev/null 2>&1; then
   mark_done "[step:component_repo_map] The requested component/image associations already exist in ${MAP_PATH} on konflux-central main. No PR was needed."
   echo "Mapping already correct on main; no PR needed."
   exit 2
@@ -105,7 +112,8 @@ CLONE_MAP="$CLONE_DIR/$MAP_PATH"
 [[ -f "$CLONE_MAP" ]] || { echo "ERROR: $MAP_PATH not found in cloned konflux-central." >&2; exit 1; }
 
 RESULT=$(uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
-  --details "$YAML_FILE" --map-file "$CLONE_MAP") || exit 1
+  --details "$YAML_FILE" --map-file "$CLONE_MAP" \
+  --image-repo-suffix "$IMAGE_REPO_SUFFIX") || exit 1
 if [[ "$RESULT" == "already-correct" ]]; then
   mark_done "[step:component_repo_map] The requested component/image associations are already present in ${MAP_PATH} on konflux-central main. No PR was needed."
   echo "Mapping already correct on main; no PR needed."

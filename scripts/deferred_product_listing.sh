@@ -43,7 +43,9 @@ eval "$OS_VARS"
 
 PIPELINE_STATE="${WORKDIR}/pipeline_state.json"
 DELIVERY_RESULT_FILE="${WORKDIR}/monitor_delivery_repo.result"
-PRODUCT_LISTING_ENTRY="registry.access.redhat.com/rhoai/${COMPONENT_NAME}${IMAGE_REPO_SUFFIX}"
+PRODUCT_LINE="rhoai"
+[[ "$RELEASE_CATEGORY" == "Beta" || "$RELEASE_CATEGORY" == "DevPreview" ]] && PRODUCT_LINE="rhoai-beta"
+PRODUCT_LISTING_ENTRY="registry.access.redhat.com/${PRODUCT_LINE}/${COMPONENT_NAME}${IMAGE_REPO_SUFFIX}"
 
 echo "[deferred_product_listing] Starting. Waiting for delivery-repo MR to merge..."
 echo "[deferred_product_listing] Watching: $DELIVERY_RESULT_FILE"

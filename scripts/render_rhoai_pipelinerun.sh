@@ -44,7 +44,7 @@ RHOAI_MINOR_VERSION=""
 KONFLUX_CENTRAL_URL="https://github.com/red-hat-data-services/konflux-central.git"
 PLATFORMS_CSV=""
 PREFETCH_INPUT=""
-IMAGE_REPO_SUFFIX="-rhel9"
+IMAGE_REPO_SUFFIX=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -69,7 +69,7 @@ done
   exit 1
 }
 
-for _var in COMPONENT_NAME VERSION_VAR BRANCH_NAME REPO_URL DOCKERFILE_PATH RHOAI_MINOR_VERSION; do
+for _var in COMPONENT_NAME VERSION_VAR BRANCH_NAME REPO_URL DOCKERFILE_PATH RHOAI_MINOR_VERSION IMAGE_REPO_SUFFIX; do
   [[ -n "${!_var}" ]] || {
     echo "ERROR: --$(echo "$_var" | tr '[:upper:]_' '[:lower:]-') is required." >&2
     exit 1

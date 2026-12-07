@@ -208,6 +208,8 @@ def _render_pipelinerun(mode: str, *extra: str) -> dict:
             "Dockerfile.konflux",
             "--rhoai-minor-version",
             "3.7.0-ea.1",
+            "--image-repo-suffix",
+            "-rhel9",
             *extra,
         ],
         text=True,
@@ -281,3 +283,13 @@ def test_pull_request_and_push_templates_share_common_fields():
         "{{pull_request_number}}"
     )
     assert "build.appstudio.redhat.com/pull_request_number" not in push["metadata"]["annotations"]
+
+
+def test_push_template_uses_shared_image_repo_suffix():
+    doc = _render_pipelinerun(
+        "push",
+        "--platforms", "linux/x86_64",
+        "--image-repo-suffix", "-rhel10",
+    )
+    params = {item["name"]: item["value"] for item in doc["spec"]["params"]}
+    assert params["output-image"] == "quay.io/rhoai/odh-sample-rhel10:{{target_branch}}"
