@@ -99,16 +99,57 @@ def detect_escape_directive(content: str) -> str:
     return "\\"
 
 
-def _heredoc_tokens(value: str) -> list[str]:
-    """Return quote-preserving, complete-word heredoc tokens."""
-    try:
-        tokens = shlex.split(value, posix=False)
-    except ValueError:
-        return []
+def _heredoc_tokens(value: str, escape: str) -> list[str]:
+    """Return quote-preserving, complete-word heredoc tokens.
+
+    Unlike ``shlex.split(..., posix=False)``, this scanner keeps a quoted span
+    (including spaces inside it) and an escaped character in the same word. It
+    uses Docker's selected escape character rather than always treating a backslash
+    as an escape.
+    """
+    tokens: list[str] = []
+    current: list[str] = []
+    quote: Optional[str] = None
+    index = 0
+
+    while index < len(value):
+        char = value[index]
+
+        if quote is not None:
+            if char == escape and index + 1 < len(value):
+                current.extend((char, value[index + 1]))
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            current.append(char)
+            index += 1
+            continue
+
+        if char == escape and index + 1 < len(value):
+            current.extend((char, value[index + 1]))
+            index += 2
+            continue
+        if char in {'"', "'"}:
+            quote = char
+            current.append(char)
+            index += 1
+            continue
+        if char.isspace():
+            if current:
+                tokens.append("".join(current))
+                current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+
+    if current:
+        tokens.append("".join(current))
     return [token for token in tokens if HEREDOC_TOKEN_RE.fullmatch(token)]
 
 
-def _heredoc_delimiters(instruction: str) -> list[tuple[str, bool]]:
+def _heredoc_delimiters(instruction: str, escape: str) -> list[tuple[str, bool]]:
     """Return Docker-eligible heredoc delimiters and their tab-strip mode."""
     parts = instruction.split(maxsplit=1)
     if not parts:
@@ -117,7 +158,7 @@ def _heredoc_delimiters(instruction: str) -> list[tuple[str, bool]]:
     rest = parts[1].strip() if len(parts) == 2 else ""
 
     if opcode == "ONBUILD":
-        return _heredoc_delimiters(rest)
+        return _heredoc_delimiters(rest, escape)
 
     if opcode not in {"RUN", "COPY", "ADD"}:
         return []
@@ -131,11 +172,11 @@ def _heredoc_delimiters(instruction: str) -> list[tuple[str, bool]]:
         if isinstance(parsed, list):
             for item in parsed:
                 if isinstance(item, str):
-                    candidates.extend(_heredoc_tokens(item))
+                    candidates.extend(_heredoc_tokens(item, escape))
         else:
-            candidates.extend(_heredoc_tokens(rest))
+            candidates.extend(_heredoc_tokens(rest, escape))
     else:
-        candidates.extend(_heredoc_tokens(rest))
+        candidates.extend(_heredoc_tokens(rest, escape))
 
     delimiters: list[tuple[str, bool]] = []
     for token in candidates:
@@ -186,7 +227,7 @@ def logical_lines(content: str) -> list[tuple[int, str]]:
 
         pending = None
         result.append((start_line, current))
-        active_heredocs.extend(_heredoc_delimiters(current))
+        active_heredocs.extend(_heredoc_delimiters(current, escape))
 
     return result
 

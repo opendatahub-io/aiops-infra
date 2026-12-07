@@ -303,3 +303,31 @@ def test_quoted_punctuation_delimiter_does_not_hide_runtime():
     )
     errors = validate(content, expected_major=9)
     assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_quoted_span_does_not_hide_runtime_from():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN echo prefix" <<HIDE suffix"
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_backslash_escaped_space_does_not_hide_runtime_from():
+    content = """FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN true \\<<EOF
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
+
+
+def test_backtick_escaped_space_does_not_hide_runtime_from():
+    content = """# escape=`
+FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+RUN echo a` <<EOF
+FROM docker.io/library/alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+"""
+    errors = validate(content, expected_major=9)
+    assert any("docker.io" in error and "unapproved registry" in error for error in errors)
