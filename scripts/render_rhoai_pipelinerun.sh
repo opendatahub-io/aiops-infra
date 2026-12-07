@@ -44,6 +44,7 @@ RHOAI_MINOR_VERSION=""
 KONFLUX_CENTRAL_URL="https://github.com/red-hat-data-services/konflux-central.git"
 PLATFORMS_CSV=""
 PREFETCH_INPUT=""
+IMAGE_REPO_SUFFIX="-rhel9"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -58,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --konflux-central-url)   KONFLUX_CENTRAL_URL="$2";  shift 2 ;;
     --platforms)             PLATFORMS_CSV="$2";         shift 2 ;;
     --prefetch-input)        PREFETCH_INPUT="$2";        shift 2 ;;
+    --image-repo-suffix)     IMAGE_REPO_SUFFIX="$2";      shift 2 ;;
     *) echo "ERROR: Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -110,12 +112,12 @@ fi
 if [[ "$MODE" == "pull-request" ]]; then
   PIPELINERUN_FILE="${COMPONENT_NAME}-pull-request.yaml"
   PIPELINE_REF_REVISION='{{ cel: pac.target_branch.matches("^rhoai-\\d+\\.\\d+(-ea\\.\\d+)?$") ? pac.target_branch : "main" }}'
-  OUTPUT_IMAGE="quay.io/rhoai/${COMPONENT_NAME}-rhel9:on-pr-{{pull_request_number}}"
+  OUTPUT_IMAGE="quay.io/rhoai/${COMPONENT_NAME}${IMAGE_REPO_SUFFIX}:on-pr-{{pull_request_number}}"
   META_NAME="${COMPONENT_NAME}-on-pull-request-{{pull_request_number}}"
 else
   PIPELINERUN_FILE="${COMPONENT_NAME}-${VERSION_VAR}-push.yaml"
   PIPELINE_REF_REVISION='{{ target_branch }}'
-  OUTPUT_IMAGE="quay.io/rhoai/${COMPONENT_NAME}-rhel9:{{target_branch}}"
+  OUTPUT_IMAGE="quay.io/rhoai/${COMPONENT_NAME}${IMAGE_REPO_SUFFIX}:{{target_branch}}"
   META_NAME="${COMPONENT_NAME}-${VERSION_VAR}-on-push"
 fi
 

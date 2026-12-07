@@ -68,17 +68,21 @@ else
   [[ ! -f "$YAML_FILE" ]] && { echo "ERROR: $YAML_FILE not found" >&2; exit 1; }
 fi
 
-COMPONENT_NAME=$(grep -m1 'component_name:' "$YAML_FILE" | awk '{print $2}' | tr -d '"')
-REPO_URL=$(grep -m1       'repo_url:'       "$YAML_FILE" | awk '{print $2}' | tr -d '"')
-CONTEXT_PATH=$(grep -m1   'context_path:'   "$YAML_FILE" | awk '{print $2}' | tr -d '"')
-DOCKERFILE_PATH=$(grep -m1 'dockerfile_path:' "$YAML_FILE" | awk '{print $2}' | tr -d '"')
-TARGET_RHOAI_VERSION=$(grep -m1 'target_rhoai_version:' "$YAML_FILE" | awk '{print $2}' | tr -d '"')
+INPUT_VARS=$(uv run --script "$SCRIPTS_DIR/read_onboarding_inputs.py" "$YAML_FILE") || exit 1
+eval "$INPUT_VARS"
+OS_ARGS=()
+if [[ "$BASE_RHEL_VERSION_PRESENT" == true ]]; then
+  OS_ARGS=(--base-rhel-version "$BASE_RHEL_VERSION_INPUT")
+fi
+OS_VARS=$(uv run --script "$SCRIPTS_DIR/resolve_rhel_version.py" \
+  --product-context RHOAI "${OS_ARGS[@]}") || exit 1
+eval "$OS_VARS"
 
 [[ -z "$TARGET_RHOAI_VERSION" ]] && {
   echo "ERROR: target_rhoai_version missing." >&2; exit 1
 }
 
-eval "$(bash "$SCRIPTS_DIR/parse_rhoai_version.sh" --version "$TARGET_RHOAI_VERSION")"
+eval "$(bash "$SCRIPTS_DIR/parse_rhoai_version.sh" --version "$TARGET_RHOAI_VERSION" "${OS_ARGS[@]}")"
 # Sets: VERSION_VAR, BRANCH_NAME, RHOAI_MINOR_VERSION
 
 REPO_NAME="${REPO_URL##*/}"; REPO_NAME="${REPO_NAME%.git}"
@@ -118,7 +122,8 @@ render_pull_pipelinerun() {
     --dockerfile-path "$DOCKERFILE_PATH" \
     --rhoai-minor-version "$RHOAI_MINOR_VERSION" \
     --konflux-central-url "$RKC_URL" \
-    --prefetch-input "$PREFETCH_INPUT"
+    --prefetch-input "$PREFETCH_INPUT" \
+    --image-repo-suffix "$IMAGE_REPO_SUFFIX"
 }
 
 if [[ "$RENDER_ONLY" -eq 1 ]]; then

@@ -68,7 +68,7 @@ service account, and the git-auth workspace are defined once. The intentional
 differences are the P01/P02 cluster routing, the event, the image tag, and the
 platform list.
 
-- Image: `quay.io/rhoai/<component_name>-rhel9:on-pr-{{pull_request_number}}`.
+- Image: `quay.io/rhoai/<component_name><image_repo_suffix>:on-pr-{{pull_request_number}}` (`image_repo_suffix` derives from `inputs.base_rhel_version`; legacy RHOAI tickets default to `-rhel9`).
   This is the component delivery repository. The tag above is the only image
   tag; the params list has no `additional-tags` entry.
 - `additional-labels`: `version=on-pr-{{revision}}` and
