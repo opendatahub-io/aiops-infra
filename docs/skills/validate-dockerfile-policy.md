@@ -10,6 +10,7 @@ The validator checks:
 - Required tag and SHA-256 digest pinning
 - Allowed base-image registries
 - RHEL/UBI major version for every stage
+- Dockerfile escape directives, comments inside continuations, and heredoc bodies
 - Final runtime stage selection and expected RHEL version
 - Optional mixed-stage exception handling
 
