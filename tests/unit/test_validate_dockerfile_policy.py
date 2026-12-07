@@ -389,3 +389,21 @@ def test_fetch_error_redacts_percent_encoded_url_credentials(monkeypatch: pytest
     assert "user" not in message
     assert "https://host/Dockerfile" in message
     assert "[REDACTED]" in message
+
+
+def test_fetch_error_redacts_password_suffix_after_final_colon(monkeypatch: pytest.MonkeyPatch) -> None:
+    def urlopen(_request):
+        raise ValueError("nonnumeric port: 'word@host'")
+
+    monkeypatch.setattr(VALIDATOR.urllib.request, "urlopen", urlopen)
+    source = "https://user:pass:word@host/Dockerfile"
+
+    with pytest.raises(ValueError) as raised:
+        VALIDATOR.fetch(source)
+
+    message = str(raised.value)
+    assert "word" not in message
+    assert "pass:word" not in message
+    assert "user" not in message
+    assert "https://host/Dockerfile" in message
+    assert "[REDACTED]" in message

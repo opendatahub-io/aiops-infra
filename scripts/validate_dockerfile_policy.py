@@ -98,6 +98,8 @@ def _redact_exception_message(message: str, source: str, redacted: str) -> str:
         message = message.replace(raw_userinfo, "[REDACTED]")
         raw_user, separator, raw_password = raw_userinfo.partition(":")
         raw_secrets.extend((raw_user, raw_password) if separator else (raw_user,))
+        if separator:
+            raw_secrets.append(raw_userinfo.rpartition(":")[2])
     raw_secrets.extend((parsed.username, parsed.password))
     for secret in raw_secrets:
         if not secret:
