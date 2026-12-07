@@ -29,9 +29,39 @@ validation = importlib.import_module("server_onboarding_validation")
 
 class FakeJira:
     def __init__(self, labels=()):
-        self.labels = list(labels)
+        self.labels = []
         self.events = []
         self.comments = []
+        self.history = []
+        self.clock = 0
+        self.actor = "712020:233445fd-72e2-4191-82a9-eb41b5e5eae7"
+        for label in labels:
+            self.change(label, True)
+        self.events.clear()
+
+    def myself(self):
+        return {"accountId": self.actor}
+
+    def stamp(self):
+        self.clock += 1
+        return f"2026-12-07T15:{self.clock // 60:02d}:{self.clock % 60:02d}+00:00"
+
+    def change(self, label, present, actor=None):
+        before = " ".join(self.labels)
+        if present:
+            self.labels.append(label)
+        else:
+            self.labels.remove(label)
+        self.history.append({"id": str(len(self.history) + 1), "created": self.stamp(),
+                             "author": {"accountId": actor or self.actor},
+                             "items": [{"field": "labels", "fromString": before,
+                                        "toString": " ".join(self.labels)}]})
+
+    def _get_json(self, path, params):
+        values = self.history if path.endswith("/changelog") else self.comments
+        start = params["startAt"]
+        key = "values" if path.endswith("/changelog") else "comments"
+        return {key: values[start:start + params["maxResults"]], "startAt": start, "total": len(values)}
 
     def issue(self, key):
         return SimpleNamespace(fields=SimpleNamespace(labels=list(self.labels)), update=self.update)
@@ -40,13 +70,12 @@ class FakeJira:
         operation = update["labels"][0]
         verb, label = next(iter(operation.items()))
         self.events.append(verb)
-        if verb == "add":
-            self.labels.append(label)
-        else:
-            self.labels.remove(label)
+        self.change(label, verb == "add")
 
     def add_comment(self, key, comment):
-        self.comments.append(comment)
+        created = self.stamp()
+        self.comments.append({"body": comment, "author": {"accountId": self.actor},
+                              "created": created, "updated": created})
 
 
 @pytest.fixture
@@ -62,13 +91,13 @@ def environment(monkeypatch, tmp_path):
     return tmp_path, inputs
 
 
-def test_every_run_removes_and_recreates_informational_label(environment):
+def test_authorized_current_validation_is_reused(environment):
     workdir, _ = environment
     jira = FakeJira([validation.SERVER_LABEL, "validation-successful"])
     schema = ROOT / "schemas/component_onboarding_details.schema.json"
     validation.run(jira, "RHAI-123", workdir, schema)
     validation.run(jira, "RHAI-123", workdir, schema)
-    assert jira.events == ["remove", "add", "remove", "add"]
+    assert jira.events == ["remove", "add"]
     assert "validation-successful" in jira.labels
 
 
@@ -79,17 +108,18 @@ def test_invalid_attachment_blocks_without_success_marker(environment):
     with pytest.raises(validation.ValidationError, match="schema validation failed"):
         validation.run(jira, "RHAI-123", workdir, ROOT / "schemas/component_onboarding_details.schema.json")
     assert validation.SERVER_LABEL not in jira.labels
-    assert jira.comments and "blocked" in jira.comments[0]
+    assert jira.comments and "blocked" in jira.comments[0]["body"]
 
 
 def test_verify_rejects_a_changed_attachment_and_removes_marker(environment, monkeypatch):
     workdir, _ = environment
     jira = FakeJira()
     validation.run(jira, "RHAI-123", workdir, ROOT / "schemas/component_onboarding_details.schema.json")
-    validation.verify_current(jira, "RHAI-123", workdir)
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    validation.verify_current(jira, "RHAI-123", workdir, schema)
     monkeypatch.setattr(validation.download_jira_attachment, "find_attachment", lambda *_: SimpleNamespace(id="124"))
     with pytest.raises(validation.ValidationError, match="changed"):
-        validation.verify_current(jira, "RHAI-123", workdir)
+        validation.verify_current(jira, "RHAI-123", workdir, schema)
     assert validation.SERVER_LABEL not in jira.labels
 
 
@@ -139,7 +169,7 @@ def test_changed_branch_during_validation_blocks(environment, monkeypatch):
     inputs["inputs"].pop("build_type")
     heads = iter(["a" * 40, "b" * 40])
     monkeypatch.setattr(validation, "repository_snapshot", lambda _: next(heads))
-    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: None)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: ([], []))
     jira = FakeJira()
     with pytest.raises(validation.ValidationError, match="branch changed"):
         validation.run(jira, "RHAI-123", workdir, ROOT / "schemas/component_onboarding_details.schema.json")
@@ -151,3 +181,104 @@ def test_skill_resets_state_and_requires_preflight_before_write_steps():
     assert '--step validate --field status --value "pending"' in skill
     assert 'if ! uv run --script "$SCRIPTS_DIR/server_onboarding_validation.py"' in skill
     assert skill.index("server_onboarding_validation.py") < skill.index("## Step 4b:")
+
+
+def _rhoai(inputs):
+    inputs["inputs"].update(product_context="RHOAI", target_rhoai_version="3.7", repo_branch="rhoai-3.7",
+                            architectures=["x86_64"], long_description="A component", short_description="Component",
+                            release_category="Generally Available")
+    inputs["inputs"].pop("build_type")
+
+
+def test_mismatch_blocks_then_authorized_removal_allows_same_revision(environment, monkeypatch):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: "a" * 40)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: (["Stage 0 uses wrong RHEL"], []))
+    jira = FakeJira()
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    with pytest.raises(validation.MismatchBlocked, match="mismatch detected"):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    assert validation.MISMATCH_LABEL in jira.labels
+    with pytest.raises(validation.MismatchBlocked, match="is present"):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    jira.change(validation.MISMATCH_LABEL, False, "712020:393c254f-3c3c-4a2e-b904-02737931b1fb")
+    validation.run(jira, "RHAI-123", workdir, schema)
+    assert validation.SERVER_LABEL in jira.labels
+    validation.verify_current(jira, "RHAI-123", workdir, schema)
+
+
+def test_unauthorized_mismatch_removal_blocks(environment, monkeypatch):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: "a" * 40)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: (["wrong RHEL"], []))
+    jira = FakeJira()
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    with pytest.raises(validation.MismatchBlocked):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    jira.change(validation.MISMATCH_LABEL, False, "not-allowed")
+    with pytest.raises(validation.MismatchBlocked, match="unauthorized"):
+        validation.run(jira, "RHAI-123", workdir, schema)
+
+
+def test_changed_revision_cannot_reuse_mismatch_approval(environment, monkeypatch):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    head = ["a" * 40]
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: head[0])
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: (["wrong RHEL"], []))
+    jira = FakeJira()
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    with pytest.raises(validation.MismatchBlocked):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    jira.change(validation.MISMATCH_LABEL, False, "712020:393c254f-3c3c-4a2e-b904-02737931b1fb")
+    head[0] = "b" * 40
+    with pytest.raises(validation.MismatchBlocked, match="mismatch detected"):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    assert validation.MISMATCH_LABEL in jira.labels
+
+
+def test_untrusted_validation_marker_is_replaced(environment):
+    workdir, _ = environment
+    jira = FakeJira()
+    jira.change(validation.SERVER_LABEL, True, "not-allowed")
+    validation.run(jira, "RHAI-123", workdir, ROOT / "schemas/component_onboarding_details.schema.json")
+    assert jira.events == ["remove", "add", "add"]
+
+
+def test_other_dockerfile_errors_cannot_be_approved(environment, monkeypatch):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: "a" * 40)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: (["wrong RHEL"], ["invalid digest"]))
+    jira = FakeJira()
+    with pytest.raises(validation.ValidationError, match="invalid digest"):
+        validation.run(jira, "RHAI-123", workdir, ROOT / "schemas/component_onboarding_details.schema.json")
+    assert validation.MISMATCH_LABEL not in jira.labels
+
+
+def test_policy_validator_is_invoked_and_classifies_mismatch(monkeypatch):
+    digest = "0123456789abcdef" * 4
+    content = (f"FROM registry.redhat.io/ubi10/ubi:10.0@sha256:{digest} AS runtime\n"
+               "RUN update-crypto-policies --set DEFAULT:PQ --no-reload\n")
+    monkeypatch.setattr(validation.docker_policy, "fetch", lambda _: content)
+    monkeypatch.setattr(validation.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    inputs = {"product_context": "RHOAI", "repo_url": "https://github.com/org/repo", "repo_branch": "rhoai-3.7",
+              "context_path": ".", "dockerfile_path": "Dockerfile.konflux"}
+    mismatches, other = validation.check_dockerfile(inputs, "a" * 40)
+    assert any("Final runtime stage 0" in error for error in mismatches)
+    assert other == []
+
+
+def test_history_paginates_and_fails_on_missing_author():
+    jira = FakeJira()
+    for index in range(102):
+        jira.change("label-" + str(index), True)
+    jira.change(validation.MISMATCH_LABEL, True)
+    jira.change(validation.MISMATCH_LABEL, False)
+    events = validation.authorization.label_events(jira, "RHAI-123", validation.MISMATCH_LABEL)
+    assert [event["action"] for event in events] == ["add", "remove"]
+    jira.history[-1]["author"] = {}
+    with pytest.raises(validation.authorization.AuthorizationError, match="incomplete"):
+        validation.authorization.label_events(jira, "RHAI-123", validation.MISMATCH_LABEL)
