@@ -1,0 +1,157 @@
+"""Tests for the shared Dockerfile policy validator."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+SCRIPT_PATH = REPO_ROOT / "scripts" / "validate_dockerfile_policy.py"
+SPEC = importlib.util.spec_from_file_location("validate_dockerfile_policy", SCRIPT_PATH)
+assert SPEC and SPEC.loader
+VALIDATOR = importlib.util.module_from_spec(SPEC)
+sys.modules[VALIDATOR.__name__] = VALIDATOR
+SPEC.loader.exec_module(VALIDATOR)
+
+
+def validate(content: str, *, filename: str = "Dockerfile.konflux", **kwargs) -> list[str]:
+    return VALIDATOR.validate(content, filename, **kwargs)
+
+
+def test_accepts_valid_filename_image_tag_digest_and_rhel_major():
+    content = (
+        "FROM registry.redhat.io/ubi9/ubi-minimal:9.5@"
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime\n"
+    )
+    assert validate(content, expected_major=9) == []
+
+
+def test_rejects_non_policy_filename():
+    content = "FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+    errors = validate(content, filename="Dockerfile", expected_major=9)
+    assert any("does not match a MintMaker/Renovate pattern" in error for error in errors)
+
+
+def test_resolves_arg_default_and_stage_alias():
+    content = """ARG BASE_IMAGE=registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS builder
+FROM builder AS runtime
+"""
+    assert validate(content, expected_major=9) == []
+
+
+def test_rejects_unresolved_arg():
+    content = """ARG BASE_IMAGE
+FROM ${BASE_IMAGE} AS runtime
+"""
+    errors = validate(content, expected_major=9)
+    assert any("unresolved ARG" in error for error in errors)
+
+
+def test_rejects_missing_tag_and_digest():
+    content = "FROM registry.redhat.io/ubi9/ubi-minimal AS runtime\n"
+    errors = validate(content, expected_major=9)
+    assert any("missing a tag" in error for error in errors)
+    assert any("missing a SHA-256 digest" in error for error in errors)
+
+
+def test_rejects_invalid_digest():
+    content = "FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:not-a-digest AS runtime\n"
+    errors = validate(content, expected_major=9)
+    assert any("invalid SHA-256 digest" in error for error in errors)
+
+
+def test_rejects_unapproved_registry():
+    content = (
+        "FROM docker.io/library/ubi9:9.5@"
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime\n"
+    )
+    errors = validate(content, expected_major=9)
+    assert any("unapproved registry" in error for error in errors)
+
+
+def test_accepts_quay_aipcc_base_images_repository():
+    content = (
+        "FROM quay.io/aipcc/base-images/ubi9:9.5@"
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime\n"
+    )
+    assert validate(content, expected_major=9) == []
+
+
+def test_rejects_final_runtime_major_mismatch():
+    content = (
+        "FROM registry.redhat.io/ubi9/ubi-minimal:9.5@"
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime\n"
+    )
+    errors = validate(content, expected_major=10)
+    assert any("Final runtime stage 0" in error and "RHEL_VERSION is 10" in error for error in errors)
+
+
+def test_rejects_mixed_stages_without_exception():
+    content = f"""FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS builder
+FROM registry.redhat.io/ubi10/ubi:10.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+"""
+    errors = validate(content, expected_major=10)
+    assert any("Stage 0" in error and "RHEL/UBI 9" in error for error in errors)
+    assert not any("Stage 1" in error and "RHEL/UBI 10" in error for error in errors)
+
+
+def test_allows_mixed_stages_with_verified_exception():
+    content = f"""FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS builder
+FROM registry.redhat.io/ubi10/ubi:10.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+"""
+    assert validate(content, expected_major=10, skip_mixed=True) == []
+
+
+def test_selects_target_stage_alias():
+    content = f"""FROM registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS builder
+FROM registry.redhat.io/ubi10/ubi:10.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime
+"""
+    errors = validate(content, expected_major=9, target="builder", skip_mixed=True)
+    assert errors == []
+
+
+def test_rejects_unknown_stage_alias():
+    content = "FROM does-not-exist AS runtime\n"
+    errors = validate(content, expected_major=9)
+    assert any("unknown stage alias" in error for error in errors)
+
+
+def test_rejects_scratch_runtime():
+    content = "FROM scratch AS runtime\n"
+    errors = validate(content, expected_major=9)
+    assert any("FROM scratch" in error for error in errors)
+
+
+def test_rejects_dockerfile_without_from():
+    errors = validate("RUN echo hello\n", expected_major=9)
+    assert any("contains no FROM stages" in error for error in errors)
+
+
+def test_handles_multiline_from_and_platform_flag():
+    content = """FROM --platform=$BUILDPLATFORM \\
+    registry.redhat.io/ubi9/ubi-minimal:9.5@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \\
+    AS runtime
+"""
+    assert validate(content, expected_major=9) == []
+
+
+def test_reports_conflicting_major_indicators():
+    content = (
+        "FROM registry.redhat.io/ubi9/rhel10:9.5@"
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime\n"
+    )
+    errors = validate(content, expected_major=9)
+    assert any("conflicting RHEL/UBI major" in error for error in errors)
+
+
+def test_reports_unknown_major():
+    content = (
+        "FROM registry.redhat.io/some/base:1.0@"
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS runtime\n"
+    )
+    errors = validate(content, expected_major=9)
+    assert any("unable to determine RHEL/UBI major" in error for error in errors)
