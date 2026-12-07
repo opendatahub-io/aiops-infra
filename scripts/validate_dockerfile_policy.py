@@ -59,7 +59,32 @@ class Stage:
     major_conflict: bool = False
 
 
+def _redact_source(source: str) -> str:
+    """Remove URL userinfo before a source is included in an error message."""
+    try:
+        parsed = urllib.parse.urlsplit(source)
+    except ValueError:
+        return "<invalid Dockerfile source>"
+    if parsed.username is None and parsed.password is None:
+        return source
+
+    hostname = parsed.hostname or ""
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    netloc = hostname
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
+    )
+
+
 def fetch(source: str) -> str:
+    redacted = _redact_source(source)
     try:
         if source.startswith(("http://", "https://")):
             request = urllib.request.Request(source)
@@ -72,7 +97,10 @@ def fetch(source: str) -> str:
         with open(source) as handle:
             return handle.read()
     except Exception as exc:
-        raise ValueError(f"could not read Dockerfile from {source!r}: {exc}") from exc
+        message = str(exc).replace(source, redacted)
+        raise ValueError(
+            f"could not read Dockerfile from {redacted!r}: {message}"
+        ) from exc
 
 
 def detect_escape_directive(content: str) -> str:
