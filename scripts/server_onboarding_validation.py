@@ -316,7 +316,10 @@ def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
         labels = set(jira.issue(issue_key).fields.labels or [])
         server_events = authorization.label_events(jira, issue_key, SERVER_LABEL)
         mismatch_events = authorization.label_events(jira, issue_key, MISMATCH_LABEL)
-        records = _receipts(jira, issue_key, bot_accounts)
+        # Mismatch reports may be authored by allowlisted humans, while
+        # reusable server-validation receipts must still come from a bot.
+        records = _receipts(jira, issue_key, allowed)
+        bot_records = [record for record in records if record["author"] in bot_accounts]
 
         check_mismatch_history(jira, issue_key, labels, mismatch_events, allowed, fingerprint, records)
 
@@ -325,7 +328,7 @@ def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
             raise ValidationError("Current server-validation label has no verifiable addition in Jira history")
         valid_marker = (SERVER_LABEL in labels and current_add is not None and
                         current_add["action"] == "add" and current_add["account_id"] in allowed)
-        can_skip = valid_marker and _matching_receipt(records, fingerprint, current_add)
+        can_skip = valid_marker and _matching_receipt(bot_records, fingerprint, current_add)
         if can_skip and mismatch_events:
             can_skip = _timestamp(current_add["created"]) >= _timestamp(mismatch_events[-1]["created"])
         if can_skip and mismatch_events:
@@ -412,9 +415,15 @@ def verify_current(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> N
         labels = set(jira.issue(issue_key).fields.labels or [])
         server_events = authorization.label_events(jira, issue_key, SERVER_LABEL)
         mismatch_events = authorization.label_events(jira, issue_key, MISMATCH_LABEL)
-        records = _receipts(jira, issue_key, frozenset(
+        bot_accounts = frozenset(
             entry["account_id"] for entry in yaml.safe_load(IDENTITIES_FILE.read_text(encoding="utf-8"))["bots"]
-        ))
+        )
+        # A human's freshly validated receipt is valid for the immediately
+        # following check in the same local run, not for caching across runs.
+        account = jira.myself().get("accountId")
+        records = _receipts(jira, issue_key, allowed)
+        current_records = [record for record in records
+                           if record["author"] in bot_accounts or record["author"] == account]
         check_mismatch_history(jira, issue_key, labels, mismatch_events, allowed, receipt, records)
         if (receipt.get("issue") != issue_key or str(latest.id) != receipt.get("attachment_id")
                 or hashlib.sha256(target.read_bytes()).hexdigest() != receipt.get("attachment_sha256")
@@ -426,7 +435,7 @@ def verify_current(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> N
                 or (mismatch_events and (mismatch_events[-1]["action"] != "remove"
                                          or mismatch_events[-1]["account_id"] not in allowed))):
             raise ValidationError("Validated Jira attachment or component branch changed; rerun onboarding")
-        if not _matching_receipt(records, receipt, server_events[-1]):
+        if not _matching_receipt(current_records, receipt, server_events[-1]):
             raise ValidationError("Server validation receipt is missing or untrusted")
         if mismatch_events and (
             len(mismatch_events) < 2 or mismatch_events[-2]["action"] != "add"

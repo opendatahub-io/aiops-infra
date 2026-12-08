@@ -96,6 +96,7 @@ def test_authorized_current_validation_is_reused(environment):
     jira = FakeJira([validation.SERVER_LABEL, "validation-successful"])
     schema = ROOT / "schemas/component_onboarding_details.schema.json"
     validation.run(jira, "RHAI-123", workdir, schema)
+    validation.verify_current(jira, "RHAI-123", workdir, schema)
     validation.run(jira, "RHAI-123", workdir, schema)
     assert jira.events == ["remove", "add"]
     assert "validation-successful" in jira.labels
@@ -111,6 +112,7 @@ def test_allowlisted_human_revalidates_and_bot_does_not_trust_human_receipt(envi
     jira.actor = "712020:393c254f-3c3c-4a2e-b904-02737931b1fb"
     schema = ROOT / "schemas/component_onboarding_details.schema.json"
     validation.run(jira, "RHAI-123", workdir, schema)
+    validation.verify_current(jira, "RHAI-123", workdir, schema)
     validation.run(jira, "RHAI-123", workdir, schema)
     assert len(calls) == 2
     jira.actor = "712020:233445fd-72e2-4191-82a9-eb41b5e5eae7"
@@ -236,6 +238,26 @@ def test_mismatch_blocks_then_authorized_removal_allows_same_revision(environmen
     validation.run(jira, "RHAI-123", workdir, schema)
     assert validation.SERVER_LABEL in jira.labels
     validation.verify_current(jira, "RHAI-123", workdir, schema)
+
+
+@pytest.mark.parametrize("next_actor", ["human", "bot"])
+def test_human_mismatch_approval_round_trip(environment, monkeypatch, next_actor):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: "a" * 40)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: (["wrong RHEL"], []))
+    jira = FakeJira()
+    human = "712020:393c254f-3c3c-4a2e-b904-02737931b1fb"
+    jira.actor = human
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    with pytest.raises(validation.MismatchBlocked):
+        validation.run(jira, "RHAI-123", workdir, schema)
+    jira.change(validation.MISMATCH_LABEL, False, human)
+    if next_actor == "bot":
+        jira.actor = "712020:233445fd-72e2-4191-82a9-eb41b5e5eae7"
+    validation.run(jira, "RHAI-123", workdir, schema)
+    validation.verify_current(jira, "RHAI-123", workdir, schema)
+    assert validation.MISMATCH_LABEL not in jira.labels
 
 
 def test_unauthorized_mismatch_removal_blocks(environment, monkeypatch):
