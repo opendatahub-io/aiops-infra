@@ -102,7 +102,7 @@ values and never falls back to another environment or build type.
 
 ### Release Auto-Detection
 
-When `--releases` is omitted and no `context.yaml` release is set, the script reads [`rhai-release-data.yaml`](https://github.com/red-hat-data-services/rhods-devops-infra/blob/main/src/config/rhai-release-data.yaml) through the shared release-data reader. It selects records in `releases[]` where `supported` is `true` and `product` is `rhoai`, then uses each record's `release_id`. A valid file with no supported RHOAI releases and a fetch or schema error both stop discovery with a clear error.
+When `--releases` is omitted and no `context.yaml` release is set, the script fetches the list of supported release branches from [`rhoai-release-data.yaml`](https://github.com/red-hat-data-services/rhods-devops-infra/blob/main/src/config/rhoai-release-data.yaml) in `rhods-devops-infra`. This is the single source of truth for which RHOAI versions are currently supported, including EA/in-development releases.
 
 Some in-development/EA branches may not have a violations report CSV yet. The script reports failures per release -- this is expected and not a blocker.
 

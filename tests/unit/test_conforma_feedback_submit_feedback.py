@@ -70,7 +70,7 @@ class TestLoadingAndClassification:
             ("TypeError", "Failed to parse response", "github_ops.py", True),
             ("JSONDecodeError", "Invalid JSON output", "cli_runner.py", True),
             ("RuntimeError", "git fetch failed: remote unreachable", "manage_exceptions.py", True),
-            ("ReleaseDataError", "rhai-release-data.yaml failed schema validation", "fetch_csv_reports.py", True),
+            ("YAMLError", "rhoai-release-data shape changed", "fetch_csv_reports.py", True),
             ("FileNotFoundError", "Target file not found", "create_gitlab_mr.py", True),
             ("ValueError", "query.py disappeared", "component_catalog_ops.py", False),
             ("FileNotFoundError", "unrelated", "component_catalog_ops.py", False),

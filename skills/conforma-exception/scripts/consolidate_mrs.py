@@ -32,7 +32,6 @@ from pathlib import Path
 
 import gitlab_ops
 import jira_ops
-import release_dates
 from conforma_runtime_failure import MARKER_PREFIX, marker, parse_marker
 from _repo_root import REPO_ROOT
 
@@ -430,10 +429,7 @@ def consolidate(
         eu = spec.get("effective_until", "")
         if not eu:
             continue
-        try:
-            check = validate_effective_until_date(ver, eu)
-        except release_dates.ReleaseDataError as error:
-            return {"status": "failed", "error": str(error)}
+        check = validate_effective_until_date(ver, eu)
         if not check["valid"] and check["expected"]:
             date_corrections.append(
                 {

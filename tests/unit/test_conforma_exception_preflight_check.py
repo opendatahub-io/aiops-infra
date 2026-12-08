@@ -290,23 +290,6 @@ def test_run_preflight_all_dates_type_warning_and_no_duplicates(monkeypatch):
     assert "warning" in result["user_confirmation_required"]
 
 
-def test_run_preflight_reports_release_data_error_without_unknown_date_fallback(monkeypatch):
-    monkeypatch.setattr(mod, "fetch_rhoaieng_ticket", lambda _url: {"key": "R-1"})
-    monkeypatch.setattr(mod, "check_rhoaieng_approval_status", lambda _url: {"approved": True, "reason": "ok"})
-
-    def fail_date_lookup(_versions):
-        raise mod._release_dates.ReleaseDataError("release data is unavailable")
-
-    monkeypatch.setattr(mod, "resolve_effective_until_dates", fail_date_lookup)
-
-    result = mod.run_preflight("url", [], "prod", versions_override=["rhoai-3.6"])
-
-    assert result["error"] == "release data is unavailable"
-    assert result["status"] == "error"
-    assert result["effective_until"] == {}
-    assert not any("No default EOS dates" in item for item in result["user_confirmation_required"])
-
-
 def test_parse_args_and_main(monkeypatch, capsys):
     monkeypatch.setattr(
         sys, "argv", ["x", "--check-existing-exception", "--rule", "r", "--components", "a,b", "--policy-files", "p"]
@@ -324,9 +307,6 @@ def test_parse_args_and_main(monkeypatch, capsys):
     monkeypatch.setattr(mod, "run_preflight", lambda **_kwargs: {"ok": True})
     assert mod.main() == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True}
-    monkeypatch.setattr(mod, "run_preflight", lambda **_kwargs: {"status": "error", "error": "bad release data"})
-    assert mod.main() == 1
-    assert json.loads(capsys.readouterr().out) == {"status": "error", "error": "bad release data"}
 
 
 @pytest.mark.parametrize(

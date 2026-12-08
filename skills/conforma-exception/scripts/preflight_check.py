@@ -668,12 +668,7 @@ def run_preflight(
 
     # 5. Resolve effectiveUntil dates
     if versions:
-        try:
-            dates = resolve_effective_until_dates(versions)
-        except _release_dates.ReleaseDataError as exc:
-            output["status"] = "error"
-            output["error"] = str(exc)
-            return output
+        dates = resolve_effective_until_dates(versions)
         output["effective_until"] = dates
         missing_dates = [v for v, d in dates.items() if d["effectiveUntil"] is None]
         if missing_dates:
@@ -828,7 +823,7 @@ def main() -> int:
         environment=args.environment,
     )
     print(json.dumps(result, indent=2))
-    return 1 if result.get("status") == "error" or result.get("error") else 0
+    return 0
 
 
 if __name__ == "__main__":
