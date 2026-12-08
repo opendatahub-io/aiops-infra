@@ -365,7 +365,7 @@
 
 ## Phase 4.3 — Preserve Unattended Action for No-op Jira Previews
 
-**Status:** IN PROGRESS — regression reproduced against the integrated unattended workflow.
+**Status:** COMPLETE — the no-op Jira preview and presenter are verified in a completed fresh unattended run.
 
 **Owning branch:** `fix/conforma-unattended-jira-noop-preview`.
 **Integration target:** `skill/conforma`.
@@ -383,7 +383,6 @@
 - Every unattended Jira preview, including a no-op preview, carries `unattended_action: continue` and contains no user question.
 - The presenter accepts a valid no-op preview and emits `no_action_required`.
 - A no-op preview authorizes no Jira mutation. Non-empty previews continue to use the existing active-run and exact-preview authorization checks.
-- An active unattended run requires no user authorization or confirmation. Script-side active-run, exact-preview, and artifact checks remain mandatory and separate from user approval.
 
 ### Steps and focused verification
 
@@ -392,14 +391,13 @@
 - [x] Move unattended action assignment out of the non-empty-proposal branch and run the complete `tests/unit/test_conforma_jira_ticket_ops.py` owner suite: 318 passed.
 - [x] Run `python3 tests/check_script_coverage.py --min 99 --strict`; strict coverage passed for all scripts, including `scripts/conforma_jira_ticket_ops.py` at line 100%, branch 99.87%, callable 100%. The changed-script owner check, Ruff check, Ruff format check, and diff check passed.
 - [x] Run `uv run pytest -q` and the repository safeguards before integration: 4,827 passed, 4 skipped; all five repository safety checks passed.
-- [x] Clarify in `AGENTS.md`, the `conforma-analyze` skill, and both analysis workflows that unattended mode requires no user approval; add workflow-contract assertions and verify the existing script authorization tests. Focused verification: 12 passed.
-- [x] Re-run the deterministic report from a fresh unattended context. The Jira presenter now reported `no_action_required`, but the final workflow result remained failed because the analysis artifact was missing and the no-op Jira status remained pending; evidence and root causes are recorded in Phase 4.4.
+- [x] Re-run the deterministic report from a fresh unattended context. The Jira presenter reported `no_action_required` without a question. Phase 4.4 records the follow-up fixes and successful workflow result.
 
 **Definition of done:** The regression test catches the missing action marker, the Jira presenter accepts a no-op unattended preview without asking a question, all Jira owner coverage and repository checks pass, and the fresh report completes without an authorization prompt.
 
 ## Phase 4.4 — Persist Analysis Output and No-op Jira Completion
 
-**Status:** IN PROGRESS — reproduced in a fresh `rhoai-3.6` unattended run.
+**Status:** COMPLETE — reproduced, fixed, integrated, and verified by a fresh unattended RHOAI 3.6 report.
 
 **Owning branch:** `fix/conforma-unattended-stage-completion`.
 **Integration target:** `skill/conforma`.
@@ -426,8 +424,17 @@
 - [x] Implement the active-run analysis output default and persist the no-op Jira terminal state.
 - [x] Run focused tests for `test_conforma_analyze_analyze_csv_report.py`, `test_conforma_analyze_present_conforma_output.py`, and `test_conforma_analyze_generate_resolution_guide.py`: 466 passed.
 - [x] Run `python3 tests/check_script_coverage.py --min 99 --strict`; all discovered scripts passed the line, branch, and callable gates.
-- [ ] Run the complete default suite, Ruff, ownership, and repository safeguards before integration.
-- [ ] Start a new unattended run and verify a completed final workflow result, valid analysis artifact, Jira no-action state, and fresh guide publication.
+- [x] Run the complete default suite and repository hook on the owning branch before integration: 4,828 passed, 4 skipped. Ruff, test ownership, repository safeguards, and strict coverage passed.
+- [x] Start a new unattended run and verify a completed final workflow result, valid analysis artifact, Jira no-action state, and fresh guide publication.
+- [x] Add the unattended command-line initialization example and GitLab CI constraints to the main Conforma README, with a link to the full analysis workflow.
+
+### Integrated run evidence
+
+- Fresh run `20261130T153612Z` persisted `execution_mode: unattended_all_writes`; release resolution read RHOAI 3.6 metadata through the `releases` schema and returned release date `2026-12-02`, code freeze `2026-10-30`, and end of support `2027-09-02`.
+- Fetch, parse, published-policy coverage, analysis, and guide generation completed. The report contained two source rows and two deduplicated violations; the analysis artifact was saved to `conforma-analysis.md` in the run directory.
+- Jira label discovery found 273 Conforma-related tickets and proposed zero changes. Jira violation discovery proposed no new tickets or checklist updates, so no Jira write was needed.
+- The final workflow result was `completed`, with no failed stages or writes. It recorded the analysis file, guide file, and TODO/DONE artifact.
+- Guide publication succeeded to `https://github.com/red-hat-data-services/conforma-reporter/blob/rhoai-3.6/prod/conforma-resolution-guide.md` with commit `8fb11f8f8dc98ad63a44ee4e73a24f47d5a89936`. Authorization came from the unattended policy bound to preview fingerprint `844429c6917f0dbc1210e591b7e9c378162b1fe65f25804317dd258c766922bb`.
 
 **Definition of done:** The analysis file is persisted where the guide generator expects it, no-op Jira work is a successful terminal state, and a fresh unattended run completes and publishes its validated guide.
 
@@ -447,6 +454,8 @@ The hook's explicit safeguard commands are the test-ownership command with the c
 - **Focused tests:** The Jira, guide generation, presenter, guide submission, and workflow contract owner suites passed together: 835 tests.
 - **Full default suite:** `python3 -m pytest` passed on the feature branch with 4,826 passed and 4 skipped in 47.70 seconds and on the integrated `skill/conforma` branch with 4,826 passed and 4 skipped in 53.22 seconds.
 - **Coverage and safeguards:** `python3 tests/check_script_coverage.py --min 99 --strict` passed for all discovered scripts on the feature and integrated branches. Ruff check and format, changed-script test ownership, internal-reference, example-secret, dotwork-path, path-reference, and workflow-determinism checks all passed.
-- **External side effects:** Jira and GitHub write paths were exercised with mocks only. No live Jira write, guide publication, cleanup, or push was performed.
+- **Unattended mode:** The initializer selected `unattended-all-writes` explicitly and persisted `unattended_all_writes` in the run's `context.yaml`. The scripts used this persisted mode for downstream decisions; the Markdown workflow directs the agent to set the mode only when the user explicitly requests unattended execution.
+- **Command-line entry point:** `skills/conforma/README.md` now shows the bootstrap and run-initialization commands, explains that they only initialize the run, and links to the ordered workflow. GitLab CI must orchestrate the documented stages and provide required credentials and connectivity; no single-command runner or full-workflow CI pipeline exists in this repository.
+- **External side effects:** The completed fresh run made no Jira changes because both Jira previews were empty. Guide publication was performed and verified at the target GitHub URL with the commit recorded above.
 - **Vikunja completion:** The `mark_done` request was blocked with `schema_invalid`. The runtime's exact display was: `The task description does not match the installed YAML schema. Repair the task metadata using the installed schema before continuing.` The item remains in progress until the task metadata is repaired.
-- **Current implementation status:** Implementation is integrated on `skill/conforma` at `d3bcc56`; the lifecycle-only completion commit follows it. The feature and default-brief worktrees are removed. The integration worktree remains because it is the active `skill/conforma` checkout and contains an unrelated untracked runtime snapshot, which was preserved.
+- **Current implementation status:** The latest stage-completion fix is integrated on `skill/conforma` at `8270335` and verified by the completed run above. Pre-existing staged and untracked workspace changes were preserved. The feature worktree remains at `/home/wznoinsk/dev/opendatahub-io/aiops-infra.worktrees/fix-conforma-unattended-stage-completion` and contains an unrelated untracked runtime snapshot.

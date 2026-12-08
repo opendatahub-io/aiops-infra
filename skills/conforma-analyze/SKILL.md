@@ -28,7 +28,7 @@ Prohibited actions — the agent MUST NEVER:
 
 Interactive mode is the default. It presents generated confirmation questions and waits for the user's response before applying Jira changes or publishing the guide.
 
-Select `unattended-all-writes` explicitly when initializing a run to let the scripts continue without questions. This mode does not require user authorization or confirmation for existing Jira and GitHub write stages. Scripts apply those writes when active-run, exact-preview, and artifact checks pass. The choice is persisted in that run's `context.yaml`; it does not carry over to another run. Unattended execution stops on ambiguous release data, failed required checks, invalid artifacts, missing authentication, unsafe tooling health, or any failed script stage. It must not switch to manual analysis.
+Select `unattended-all-writes` explicitly when initializing a run to let the scripts continue without questions and authorize the existing Jira and GitHub write stages after their current-run preview and authorization checks pass. The choice is persisted in that run's `context.yaml`; it does not carry over to another run. Unattended execution stops on ambiguous release data, failed required checks, invalid artifacts, missing authentication, unsafe tooling health, or any failed script stage. It must not switch to manual analysis.
 
 The run initializer accepts `--execution-mode unattended-all-writes`. Omit this option for interactive mode. A running workflow reads the persisted mode; do not infer it from the request or an earlier run.
 

@@ -8,7 +8,7 @@ No additional references needed.
 
 Regenerate the resolution guide and TODO/DONE preview for the **active conforma run** from the data already present in its run directory. This is a rendering workflow; it does not fetch data or repeat analysis.
 
-The execution mode is read from the active run's `context.yaml`. Do not infer unattended mode from the current request or another run. An active run explicitly marked `unattended_all_writes` may publish its validated guide without user authorization or confirmation; scripts still validate the active run and exact guide preview. An interactive run keeps its publication question.
+The execution mode is read from the active run's `context.yaml`. Do not infer unattended authorization from the current request or another run. An active run explicitly marked `unattended_all_writes` may publish its validated guide without asking. An interactive run keeps its publication question.
 
 ## Preconditions
 
@@ -38,7 +38,7 @@ The active run must have completed inputs and a `steps.resolution_guide` entry. 
    ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/submit_resolution_guide.py
    ```
 
-   This command is read-only by default. In interactive mode, relay its exact question and wait for a positive response. In unattended mode, publish when the active run and presenter both emit continuation; no user authorization is required. If authorized, run:
+   This command is read-only by default. In interactive mode, relay its exact question and wait for a positive response. In unattended mode, publish only when the active run and presenter both authorize continuation. If authorized, run:
 
    ```bash
    ~/.conforma/bin/conforma_run.sh skills/conforma-analyze/scripts/submit_resolution_guide.py --submit
