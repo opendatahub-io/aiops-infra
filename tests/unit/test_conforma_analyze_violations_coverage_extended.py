@@ -425,34 +425,8 @@ class TestRunEcCoverage:
 
 
 class TestPublishedEcCoverage:
-    def _policy_clone(self, tmp_path, monkeypatch, *policy_files, namespace="rhtap-releng-tenant"):
-        clone = tmp_path / "clone"
-        policy_dir = clone / "config" / "test.cluster" / "product" / "EnterpriseContractPolicy"
-        policy_dir.mkdir(parents=True, exist_ok=True)
-        for policy_file in policy_files:
-            (policy_dir / policy_file).write_text(
-                "apiVersion: appstudio.redhat.com/v1alpha1\n"
-                "kind: EnterpriseContractPolicy\n"
-                "metadata:\n"
-                f"  name: {Path(policy_file).stem}\n"
-                f"  namespace: {namespace}\n",
-                encoding="utf-8",
-            )
-        monkeypatch.setenv("KONFLUX_CLUSTER_DOMAIN", "test.cluster")
-        return clone
-
-    @pytest.mark.parametrize(
-        ("environment", "policy_file", "namespace"),
-        [
-            ("prod", "fbc-rhoai-prod.yaml", "production-policy-namespace"),
-            ("stage", "fbc-rhoai-stage.yaml", "staging-policy-namespace"),
-        ],
-    )
-    def test_uses_manifest_namespace_for_prod_and_stage(
-        self, tmp_path, monkeypatch, environment, policy_file, namespace
-    ):
+    def test_runs_once_per_published_policy(self, tmp_path, monkeypatch):
         csv = _write_csv(tmp_path)
-        clone = self._policy_clone(tmp_path, monkeypatch, policy_file, namespace=namespace)
         calls = []
         monkeypatch.setattr(mod.conforma_ec_validate, "ensure_ec_binary", lambda: Path("/usr/bin/ec"))
         monkeypatch.setattr(
@@ -483,55 +457,25 @@ class TestPublishedEcCoverage:
             lambda *_a, **_k: {"odh-a-v3-4": set()},
         )
 
-        result = mod._run_published_ec_coverage(str(csv), [policy_file], str(clone), environment)
+        result = mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], "rhtap-releng-tenant")
 
-        expected_reference = f"{namespace}/{Path(policy_file).stem}"
-        assert calls == [expected_reference]
-        assert result["policy_references"] == {policy_file: expected_reference}
+        assert calls == ["rhtap-releng-tenant/fbc-rhoai-stage"]
+        assert result["policy_references"] == {"fbc-rhoai-stage.yaml": "rhtap-releng-tenant/fbc-rhoai-stage"}
         assert result["validation"]["validated"] is True
 
-    def test_requires_policy_clone(self, tmp_path):
+    def test_requires_policy_tenant(self, tmp_path, monkeypatch):
         csv = _write_csv(tmp_path)
-        with pytest.raises(conforma_ec_validate.EcValidateError, match="refreshed policy clone"):
-            mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], "", "stage")
+        monkeypatch.setattr(mod.conforma_ec_validate, "ensure_ec_binary", lambda: Path("/usr/bin/ec"))
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="policy tenant"):
+            mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], "")
 
     def test_rejects_unexpected_policy_file_name(self):
         with pytest.raises(conforma_ec_validate.EcValidateError, match="unexpected policy file"):
-            mod._published_policy_reference(Path("policy.json"))
+            mod._published_policy_reference("tenant", "policy.json")
 
-    def test_rejects_missing_policy_manifest(self, tmp_path):
-        with pytest.raises(conforma_ec_validate.EcValidateError, match="Cannot read policy manifest"):
-            mod._published_policy_reference(tmp_path / "missing.yaml")
-
-    def test_rejects_invalid_policy_manifest(self, tmp_path):
-        policy = tmp_path / "policy.yaml"
-        policy.write_text("metadata: [invalid", encoding="utf-8")
-        with pytest.raises(conforma_ec_validate.EcValidateError, match="Cannot parse policy manifest"):
-            mod._published_policy_reference(policy)
-
-    def test_rejects_missing_policy_namespace(self, tmp_path):
-        policy = tmp_path / "policy.yaml"
-        policy.write_text("metadata:\n  name: policy\n", encoding="utf-8")
-        with pytest.raises(conforma_ec_validate.EcValidateError, match="metadata.namespace"):
-            mod._published_policy_reference(policy)
-
-    def test_rejects_missing_policy_name(self, tmp_path):
-        policy = tmp_path / "policy.yaml"
-        policy.write_text("metadata:\n  namespace: policy-tenant\n", encoding="utf-8")
-        with pytest.raises(conforma_ec_validate.EcValidateError, match="metadata.name"):
-            mod._published_policy_reference(policy)
-
-    def test_rejects_non_mapping_policy_metadata(self, tmp_path):
-        policy = tmp_path / "policy.yaml"
-        policy.write_text("metadata: []\n", encoding="utf-8")
-        with pytest.raises(conforma_ec_validate.EcValidateError, match="metadata must be a mapping"):
-            mod._published_policy_reference(policy)
-
-    def test_fails_when_confirmed_policy_file_is_missing(self, tmp_path, monkeypatch):
-        csv = _write_csv(tmp_path)
-        clone = self._policy_clone(tmp_path, monkeypatch)
-        with pytest.raises(conforma_ec_validate.EcValidateError, match="Cannot locate confirmed policy files"):
-            mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], str(clone), "stage")
+    def test_rejects_missing_policy_tenant_when_building_reference(self):
+        with pytest.raises(conforma_ec_validate.EcValidateError, match="policy tenant"):
+            mod._published_policy_reference("", "policy.yaml")
 
     def test_skips_published_policy_without_assigned_components(self, tmp_path, monkeypatch):
         csv = _write_csv(tmp_path)
@@ -545,17 +489,14 @@ class TestPublishedEcCoverage:
         monkeypatch.setattr(
             mod, "_load_component_policy_mapping", lambda: [{"pattern": "odh-*", "policy_prefix": "fbc-"}]
         )
-        clone = self._policy_clone(tmp_path, monkeypatch, "fbc-rhoai-stage.yaml", "unused-rhoai-stage.yaml")
-        result = mod._run_published_ec_coverage(
-            str(csv), ["fbc-rhoai-stage.yaml", "unused-rhoai-stage.yaml"], str(clone), "stage"
-        )
+        result = mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml", "unused-rhoai-stage.yaml"], "tenant")
         assert calls == [True]
         assert "unused-rhoai-stage.yaml" not in result["policy_references"]
 
     def test_requires_published_policy_files(self, tmp_path, monkeypatch):
         csv = _write_csv(tmp_path)
         with pytest.raises(conforma_ec_validate.EcValidateError, match="policy files"):
-            mod._run_published_ec_coverage(str(csv), [], "clone", "stage")
+            mod._run_published_ec_coverage(str(csv), [], "tenant")
 
     def test_fails_when_component_is_unmapped(self, tmp_path, monkeypatch):
         csv = _write_csv(tmp_path)
@@ -566,9 +507,8 @@ class TestPublishedEcCoverage:
             lambda *_a, **_k: (tmp_path / "spec.json", [{"name": "unknown", "containerImage": "img@sha256:a"}]),
         )
         monkeypatch.setattr(mod, "_load_component_policy_mapping", lambda: [])
-        clone = self._policy_clone(tmp_path, monkeypatch, "fbc-rhoai-stage.yaml")
         with pytest.raises(conforma_ec_validate.EcValidateError, match="did not assign every"):
-            mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], str(clone), "stage")
+            mod._run_published_ec_coverage(str(csv), ["fbc-rhoai-stage.yaml"], "tenant")
 
 
 # ──────────────────────────────────────────────────────────────────────────────

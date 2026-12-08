@@ -197,7 +197,7 @@ Implement, with each unit tested:
 
 **Review checkpoint R1** (after C7): run
 ```bash
-claude -p --output-format json 'You are reviewing an in-repo implementation plan and its diff for the conforma-analyze Jira coverage feature. Focus ONLY on (a) Jira write correctness, (b) deterministic error surfacing (no silent empty results), (c) the TargetVersion (customfield_10855) handling, and (d) test adequacy. Read .agents/plans/conforma-analyze-jira-coverage-plan.md, scripts/conforma_jira_ticket_ops.py, scripts/jira_ops.py, and their tests. Return a concise verdict: BLOCKING / NON-BLOCKING / PASS, then a numbered list of any blocking defects. Do not propose refactors beyond blocking defects.' > /tmp/review_r1.json
+claude -p --output-format json 'You are reviewing an in-repo implementation plan and its diff for the conforma-analyze Jira coverage feature. Focus ONLY on (a) Jira write correctness, (b) deterministic error surfacing (no silent empty results), (c) the TargetVersion (customfield_10855) handling, and (d) test adequacy. Read .agents/in_progress/conforma-analyze-jira-coverage-plan.md, scripts/conforma_jira_ticket_ops.py, scripts/jira_ops.py, and their tests. Return a concise verdict: BLOCKING / NON-BLOCKING / PASS, then a numbered list of any blocking defects. Do not propose refactors beyond blocking defects.' > /tmp/review_r1.json
 ```
 Paste the `.result` field into the Handover section. Continue only if verdict is PASS or NON-BLOCKING.
 

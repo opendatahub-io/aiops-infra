@@ -1,7 +1,7 @@
 # Outstanding work — conforma-analyze Jira coverage
 
 Jira: [RHAIENG-6190 — improve conforma-analyze skill](https://redhat.atlassian.net/browse/RHAIENG-6190)
-Plan: [`.agents/plans/conforma-analyze-jira-coverage-plan.md`](../../../.agents/plans/conforma-analyze-jira-coverage-plan.md)
+Plan: [`.agents/in_progress/conforma-analyze-jira-coverage-plan.md`](../../../.agents/in_progress/conforma-analyze-jira-coverage-plan.md)
 Completed work is archived in [done/README.md](../done/README.md). This index
 contains only active and outstanding work.
 
@@ -51,4 +51,4 @@ Notes:
 
 - **Push branch** `skill/conforma` — the coverage work (`fe2aeaa` and earlier) is local only; nothing has been pushed.
 - **Jira work-update comment** — no work-update comment has been posted to [RHAIENG-6190 — improve conforma-analyze skill](https://redhat.atlassian.net/browse/RHAIENG-6190) yet; run `/link-work-to-jira` after each commit.
-- **Plan handover** — `.agents/plans/conforma-analyze-jira-coverage-plan.md` §17 records C14 as DONE; R1 and R2 remain pending review checkpoints.
+- **Plan handover** — `.agents/in_progress/conforma-analyze-jira-coverage-plan.md` §17 records C14 as DONE; R1 and R2 remain pending review checkpoints.
