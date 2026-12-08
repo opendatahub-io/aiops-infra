@@ -573,7 +573,6 @@ def main() -> int:
         print("\n".join(_relative(path) for path in targets))
         return 0
     temporary_root = REPO_ROOT / "tmp"
-    temporary_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=temporary_root) as directory:
         data_file = Path(directory) / ".coverage"
         if run_coverage(data_file):

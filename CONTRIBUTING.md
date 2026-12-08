@@ -22,6 +22,34 @@ test suite (`python3 -m pytest`) before every commit. The hook is versioned in
 the repository, but Git does not activate repository hooks automatically after
 clone; run the `git config` command above once in each clone.
 
+## Plans and TODO Documents
+
+Keep one Markdown plan document for each bounded feature or bug-fix scope. The
+plan lifecycle is `.agents/todo/` before implementation, `.agents/in_progress/`
+while implementation is active, and `.agents/done/` after the implementation is
+integrated and verified. Keep the same filename as the plan moves between these
+directories.
+
+Create the brief on the default branch with the intent, owning branch,
+specification reference when assigned, and an instruction to continue on the
+named branch. Expand the same document on the owning branch or worktree with
+the design, phase and step checklist, focused tests and exact commands,
+definitions of done, and handover evidence. Do not create a separate brief or
+duplicate plan. See [AGENTS.md](AGENTS.md#plans) for the repository's complete
+plan and execution requirements.
+
+Use a separate worktree for each feature or bug fix in a sibling
+`<repo>.worktrees/<branch-name>/` directory. Keep each passing implementation
+change and its updated plan checklist and handover in the same commit. Do not
+commit an intentionally failing test-first state or a plan-only change during
+implementation. After integration is verified, record the required plan move
+to `.agents/done/` in a lifecycle-only commit.
+
+The current `.githooks/pre-commit` hook runs the full default test suite and
+repository safeguards before every commit. Plans must reflect the current
+hook behavior and must not instruct contributors to bypass it. Run the final
+repository checks before integrating the work.
+
 ## Where to Put Code
 
 ### Decision tree
@@ -255,7 +283,8 @@ After `git config core.hooksPath .githooks`, every commit runs:
 The hook is intentionally a plain executable Git hook and has no dependency on
 the external `pre-commit` tool.
 
-To bypass hooks in emergencies: `git commit --no-verify` (use sparingly).
+Do not bypass the repository hook with `git commit --no-verify`. If a hook
+fails, fix the underlying issue or report the blocker before committing.
 
 ### No Internal References Rule
 

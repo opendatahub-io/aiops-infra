@@ -10,6 +10,11 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for design principles, skill inventory, 
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for how to write scripts, add tests, structure skills, and submit changes.
 
+## Progress Reporting
+
+- Report progress with checklists. Each item must state what is complete, what comes next, or what is blocked.
+- Use plain language and brief, complete sentences. Separate verified results from failures, risks, and unresolved questions.
+
 ## Key Conventions
 
 - Shared primitives live in `scripts/*_ops.py` (dual-mode: CLI + importable)
@@ -59,7 +64,15 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) for how to write scripts, add tests, str
 
 ## Plans
 
-Durable feature/work plans (implementation plans, design records for in-flight work) SHOULD be saved in `.agents/plans/` in this repository — a plain, tool-agnostic location any AI harness can read and write, so plans stay portable across tools (unlike harness-local plan storage such as `~/.claude/plans/`). This is a soft rule: ephemeral single-session scratch plans may still live in the harness's own plan area, but any plan worth reusing or reviewing belongs in `.agents/plans/` and is version-controlled with the work it describes.
+- Keep exactly one Markdown plan document for each bounded feature or bug-fix scope. Do not create a separate brief, duplicate plan, or second active task list for the same scope.
+- Create the plan in `.agents/todo/` on the default branch with only a brief section: intent, owning branch, specification reference when assigned, and an instruction to continue on the named branch.
+- Expand that same document on its owning branch or worktree. Include the requirements, design, phase and step checklist, tests and exact commands, definitions of done, and handover evidence in the same file.
+- When implementation starts, move the plan to `.agents/in_progress/`. Keep its filename unchanged through the lifecycle. After the implementation is integrated and verified, move it to `.agents/done/`.
+- Keep the plan with the implementation changes and update its checklist and handover as work proceeds. A plan must state its owning branch, integration target, and worktree. Use a separate worktree for each feature or bug fix in a sibling `<repo>.worktrees/<branch-name>/` directory; do not create feature worktrees inside the repository.
+- Commit the plan's updated checklist and handover with each green implementation change unit. Do not make plan-only commits during implementation. Test-first steps may record an intentionally failing intermediate state, but do not commit it; include the tests, implementation, and dependent fixture updates together in a passing commit. After integration is verified, make the required lifecycle-only commit moving the plan to `.agents/done/`.
+- List focused tests for each step. The current `.githooks/pre-commit` runs the full default test suite and repository safeguards before every commit; plans must reflect that behavior and must not instruct contributors to bypass it. Record that the requested focused-per-commit and full-at-merge cadence is not supported by the current hook. Run the final repository checks before integrating the work.
+- Before merging, show the completed changes and verification results and obtain explicit user authorization unless the user already authorized that integration.
+- Repository guidance and plan files are tool-agnostic. Do not use a harness-specific plan directory for durable project work.
 
 ### TODO documents (hard rule)
 
@@ -95,7 +108,7 @@ When a deterministic script or skill workflow fails (import errors, missing depe
    - File a GitHub issue for the skill maintainer with full error context.
    - Proceed with AI-assisted manual exploration, with the explicit warning that results may be incomplete, inconsistent, or different from the established workflow output.
 
-For a `conforma-analyze` run that explicitly persists `unattended_all_writes`, do not ask a question after failure. Relay deterministic remediation, report the exact script error and interrupted step, then stop without manual exploration or downstream workflow steps.
+For a `conforma-analyze` run that explicitly persists `unattended_all_writes`, do not ask a question after failure. Relay the script remediation, report the exact error and interrupted step, then stop without manual exploration or downstream workflow steps.
 
 The deterministic scripted path is always the default. Manual exploration is a last resort that requires explicit user consent.
 
@@ -103,7 +116,7 @@ The deterministic scripted path is always the default. Manual exploration is a l
 
 - `scripts/` — shared automation scripts (onboarding + `*_ops.py` primitives)
 - `skills/` — conforma and other skills (`.cursor/skills` is a symlink here)
-- `.agents/plans/` — durable feature/work plans (see Plans above)
+- `.agents/todo/`, `.agents/in_progress/`, `.agents/done/` — durable feature/work plans through their lifecycle (see Plans above)
 - `.claude/skills/` — onboarding pipeline skills
 - `tests/` — unit and integration tests
 - `schemas/` — JSON schemas for validation
@@ -128,13 +141,14 @@ Follow them in ALL generated content — code, comments, commit messages, docume
 - Always use "script-output-presentation.md](../../references/script-output-presentation.md" (never "script-output-presentation.md](../references/script-output-presentation.md")
 - Always use "~/.conforma/bin/conforma_run.sh" (never "python3")
 - Always use "11" (never "10")
+- Always use "--submit" (never "--dry-run")
 
 ### Behavior and Workflow
 
 - **Maximum determinism**: All logic MUST live in scripts. The AI presents script output verbatim. Leave nothing to LLM interpretation.
 - **Conforma routing**: Every ordinary Conforma report, status, violation, scan, or "what is failing" request MUST enter through the `conforma` skill and route to `conforma-analyze`. Do not invoke `conforma-report-fetch` or its scripts directly for these requests. Direct report fetching is reserved for an explicit user request for raw Tekton/PipelineRun data and remains experimental and unfinished; do not use it until this instruction is changed.
 - **Never ask for tokens/secrets in chat**: Always instruct the user to write credentials to the project's env file directly.
-- **Confirmation before external actions**: In interactive mode, show output to the user first and ask for explicit confirmation before publishing or submitting. For a `conforma-analyze` run whose active context records `execution_mode: unattended_all_writes`, do not ask the user for authorization or confirmation before existing Jira label and ticket writes or GitHub guide publication. Let scripts proceed when their active-run, current-preview, and artifact checks pass. This mode does not authorize Git pushes or new write types.
+- **External actions**: In interactive mode, show output first and ask for explicit confirmation before publishing, submitting, or pushing. For a `conforma-analyze` run whose active context records `execution_mode: unattended_all_writes`, do not ask the user for authorization before the existing Jira label and ticket writes or GitHub guide publication; proceed only when the script validates active-run authorization and the exact current preview or artifact. This mode covers those existing actions and does not authorize Git pushes or new write types.
 - **Missing auth is a hard stop**: If authentication fails or is missing (GitHub, GitLab, Jira, Slack), stop completely. Never skip a data source or produce incomplete reports.
 - **Don't add unrequested files**: Never create files (Makefiles, configs, etc.) the user didn't ask for.
 - **Always write tests**: Every new testable script or function must have a corresponding test.
@@ -145,7 +159,7 @@ Follow them in ALL generated content — code, comments, commit messages, docume
 - **Never silently skip data sources**: If Slack, Jira, or any source is unreachable, report it explicitly — do not silently omit it.
 - **Don't launch heavyweight subagents** when a direct file read suffices. Route queries efficiently.
 - **Auto-discover values from context**: Infer KONFLUX_APPLICATION, cluster domains, etc. from the user's query rather than asking the user to provide them manually.
-- **Confirmation-before-action**: In interactive mode, show analysis results and wait for explicit confirmation before next-step actions. For a `conforma-analyze` run whose active context records `execution_mode: unattended_all_writes`, follow deterministic script actions without requesting user authorization. Do not infer this mode for another workflow or run.
+- **Confirmation-before-action**: In interactive mode, show analysis results and wait for explicit confirmation before next-step actions. For a `conforma-analyze` run whose active context records `execution_mode: unattended_all_writes`, follow deterministic script actions without asking for user authorization. Do not infer this mode for another workflow or run.
 
 ### Structure and Formatting
 

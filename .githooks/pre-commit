@@ -4,10 +4,6 @@ set -euo pipefail
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HOOK_DIR/.." && pwd)"
 
-# Git exports these values for the hook itself. Do not pass them to tests or
-# safeguards, which may run Git commands against temporary repositories.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR
-
 cd "$REPO_ROOT"
 
 echo "Running the complete default test suite before commit..."
