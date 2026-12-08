@@ -9,6 +9,14 @@ FULL_WORKFLOW = REPO_ROOT / "skills" / "conforma-analyze" / "workflows" / "full-
 REGENERATE_WORKFLOW = REPO_ROOT / "skills" / "conforma-analyze" / "workflows" / "regenerate-guide.md"
 OUTPUT_RULES = REPO_ROOT / "skills" / "references" / "script-output-presentation.md"
 AGENT_RULES = REPO_ROOT / "AGENTS.md"
+JIRA_CREATION_DRY_RUN_COMMAND = (
+    "scripts/run_long_task.py launch jira-creation-preview "
+    "scripts/conforma_jira_ticket_ops.py -- create-jiras-for-conforma-violations"
+)
+JIRA_CREATION_COMMAND = (
+    "scripts/run_long_task.py launch jira-creation-apply "
+    "scripts/conforma_jira_ticket_ops.py -- create-jiras-for-conforma-violations --apply"
+)
 
 
 def test_skill_defines_explicit_run_scoped_mode_and_default():
@@ -110,6 +118,37 @@ def test_shared_instructions_have_no_platform_specific_interaction_contract():
     assert "Claude Code" not in text
     assert "Bash description" not in text
     assert "permission dialog" not in text
+
+
+def test_workflow_declares_confirmed_jira_checklist_update_scope():
+    text = FULL_WORKFLOW.read_text(encoding="utf-8")
+
+    assert "component-checklist and Jira-component updates for matched open ordinary Conforma violation tickets" in text
+    assert "Tickets created by `conforma-exception` are excluded" in text
+    assert "preserve unrelated Jira components, add only missing mapped components" in text
+    assert "both description and component fields read back for verification" in text
+
+
+def test_workflow_dry_run_does_not_claim_to_write_jira_sync_json():
+    text = FULL_WORKFLOW.read_text(encoding="utf-8")
+    dry_run_position = text.index(JIRA_CREATION_DRY_RUN_COMMAND)
+    default_position = text.index(
+        JIRA_CREATION_COMMAND,
+        dry_run_position + len(JIRA_CREATION_DRY_RUN_COMMAND),
+    )
+
+    dry_run_contract = text[dry_run_position:default_position]
+    assert "persisted in `context.yaml`" in dry_run_contract
+    assert "`jira_sync.json` is not written" in dry_run_contract
+    assert "`jira_sync.json` is authoritative only after the confirmed write run" in text
+
+
+def test_workflow_uses_canonical_wrapper_for_jira_preview_and_creation():
+    text = FULL_WORKFLOW.read_text(encoding="utf-8")
+
+    assert JIRA_CREATION_DRY_RUN_COMMAND in text
+    assert JIRA_CREATION_COMMAND in text
+    assert "Do not use a direct `python3` invocation" in text
 
 
 def test_shared_output_rules_require_verbatim_final_result():

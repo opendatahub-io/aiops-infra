@@ -153,6 +153,24 @@ class TestGetIssue:
 
         assert result == {"key": "ABC-1", "error": "ADF read failed"}
 
+    def test_malformed_raw_adf_description_response_is_reported(self):
+        client = _mock_client()
+        issue = MagicMock()
+        issue.key = "ABC-1"
+        issue.fields.summary = "ADF description"
+        issue.fields.status.name = "Open"
+        issue.fields.issuetype.name = "Task"
+        issue.fields.assignee = None
+        client.issue.return_value = issue
+        response = MagicMock()
+        response.json.return_value = {"fields": {"summary": "wrong field"}}
+        client._session.request.return_value = response
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.get_issue("ABC-1", fields=["description_adf"])
+
+        assert result == {"key": "ABC-1", "error": "Jira v3 issue response did not include the description field"}
+
     def test_custom_field_serializer_handles_empty_list_and_scalar(self):
         assert jira_ops._serialize_custom_field(None) is None
         assert jira_ops._serialize_custom_field([SimpleNamespace(value="A"), None]) == [{"value": "A"}, None]
@@ -384,6 +402,18 @@ class TestAddComment:
 
 
 class TestCreateIssue:
+    def test_adf_create_rejects_response_without_issue_key(self):
+        client = _mock_client()
+        response = MagicMock()
+        response.json.return_value = {"id": "10001"}
+        client._session.request.return_value = response
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.create_issue("XYZ", "ADF task", {"type": "doc", "version": 1, "content": []})
+
+        assert result["key"] is None
+        assert "did not contain an issue key" in result["error"]
+
     def test_success(self):
         client = _mock_client()
         created = MagicMock(key="XYZ-10")
@@ -537,6 +567,24 @@ class TestCreateIssue:
 
 
 class TestUpdateIssue:
+    def test_request_issue_v3_can_send_update_operations_without_fields(self):
+        client = _mock_client()
+        response = MagicMock()
+        client._session.request.return_value = response
+
+        jira_ops._request_issue_v3(
+            client,
+            "PUT",
+            "ABC-2",
+            updates={"components": [{"add": {"name": "AI-Guardrails"}}]},
+        )
+
+        client._session.request.assert_called_once_with(
+            "PUT",
+            "https://redhat.atlassian.net/rest/api/3/issue/ABC-2",
+            json={"update": {"components": [{"add": {"name": "AI-Guardrails"}}]}},
+        )
+
     def test_success(self):
         client = _mock_client()
         issue = MagicMock()
@@ -598,6 +646,11 @@ class TestUpdateIssue:
         result = jira_ops.update_issue("ABC-2")
         assert result == {"key": "ABC-2", "updated": [], "error": "No fields to update"}
 
+    def test_empty_component_additions_are_a_noop_error(self):
+        result = jira_ops.update_issue("ABC-2", component_additions=[])
+
+        assert result == {"key": "ABC-2", "updated": [], "error": "No fields to update"}
+
     def test_components_and_priority(self):
         client = _mock_client()
         issue = MagicMock()
@@ -613,6 +666,54 @@ class TestUpdateIssue:
                 "priority": {"name": "Blocker"},
             }
         )
+
+    def test_adds_components_without_replacing_existing_components(self):
+        client = _mock_client()
+        issue = MagicMock()
+        client.issue.return_value = issue
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.update_issue("ABC-2", component_additions=["AI-Guardrails", "AI Serving"])
+
+        assert result == {"key": "ABC-2", "updated": ["components"]}
+        issue.update.assert_called_once_with(
+            fields={},
+            update={
+                "components": [
+                    {"add": {"name": "AI-Guardrails"}},
+                    {"add": {"name": "AI Serving"}},
+                ]
+            },
+        )
+
+    def test_adds_components_with_an_adf_description_in_one_v3_request(self):
+        client = _mock_client()
+        response = MagicMock()
+        client._session.request.return_value = response
+        description = {"type": "doc", "version": 1, "content": []}
+
+        with patch.object(jira_ops, "get_client", return_value=client):
+            result = jira_ops.update_issue("ABC-2", description=description, component_additions=["AI-Guardrails"])
+
+        assert result == {"key": "ABC-2", "updated": ["description", "components"]}
+        client._session.request.assert_called_once_with(
+            "PUT",
+            "https://redhat.atlassian.net/rest/api/3/issue/ABC-2",
+            json={
+                "fields": {"description": description},
+                "update": {"components": [{"add": {"name": "AI-Guardrails"}}]},
+            },
+        )
+
+    @pytest.mark.parametrize("additions", [[""], ["AI-Guardrails", None], [1]])
+    def test_rejects_malformed_component_additions(self, additions):
+        result = jira_ops.update_issue("ABC-2", component_additions=additions)
+
+        assert result == {
+            "key": "ABC-2",
+            "updated": [],
+            "error": "Component additions must be non-empty strings",
+        }
 
     def test_extra_fields(self):
         client = _mock_client()
@@ -766,6 +867,12 @@ class TestIssueHistory:
         with patch.object(jira_ops, "get_client", side_effect=ValueError("missing credentials")):
             with pytest.raises(jira_ops.JiraSearchError, match="missing credentials"):
                 jira_ops.search_issues("project = A")
+
+    def test_enhanced_search_wraps_jira_client_construction_error(self):
+        with patch.object(jira_ops, "get_client", side_effect=JIRAError("forbidden", status_code=403)):
+            with pytest.raises(jira_ops.JiraSearchError) as raised:
+                jira_ops.search_issues("project = A")
+        assert raised.value.status == 403
 
     def test_enhanced_search_uses_response_status_fallback(self):
         client = _mock_client()

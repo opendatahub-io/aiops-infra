@@ -227,6 +227,141 @@ class TestReconcileDescription:
             mod.reconcile_description(description, ["component"], "2026-10-15T10:11:12Z")
 
 
+class TestChecklistContracts:
+    def test_validator_rejects_unsupported_placement(self):
+        result = mod.validate_managed_checklist(
+            mod.create_description("Header", ["component"]), ["component"], placement="bad"
+        )
+
+        assert result == {"ok": False, "error": "Unsupported checklist placement: bad"}
+
+    def test_validator_requires_header_lines_for_header_placement(self):
+        result = mod.validate_managed_checklist(
+            mod.create_description("Header", ["component"]), ["component"], placement="after_header"
+        )
+
+        assert result == {"ok": False, "error": "Expected header lines are required for after_header validation"}
+
+    def test_migrates_legacy_done_header_and_preserves_row_attributes(self):
+        description = mod.create_description("Header", ["component"])
+        table = _table(description)
+        table["attrs"] = {"layout": "wide"}
+        row = table["content"][1]
+        row["content"][0]["attrs"] = {"colspan": 1}
+        row["content"][2]["content"] = [mod._paragraph("Owner note")]
+        table["content"][0]["content"][1] = {
+            **table["content"][0]["content"][1],
+            "content": [mod._paragraph("Done")],
+        }
+
+        result = mod.reconcile_description(description, ["component"], "2026-10-15T10:11:12Z")
+
+        assert result["changed"] is True
+        migrated = _table(result["description"])
+        assert tuple("".join(mod._text_values(cell)) for cell in migrated["content"][0]["content"]) == (
+            "Component",
+            "violation resolved",
+            "Notes",
+        )
+        assert migrated["attrs"] == {"layout": "wide"}
+        assert migrated["content"][1]["content"][0]["attrs"] == {"colspan": 1}
+        assert "Owner note" in "".join(mod._text_values(migrated["content"][1]["content"][2]))
+
+    def test_appends_body_after_checklist_without_moving_existing_content(self):
+        description = mod.create_description("Header", ["component"])
+        description["content"].append(mod._paragraph("Existing trailing note"))
+
+        result = mod.append_description_text(description, "Violation details:\nFooter")
+
+        assert ["".join(mod._text_values(node)) for node in result["content"][-3:]] == [
+            "Existing trailing note",
+            "Violation details:",
+            "Footer",
+        ]
+        assert result["content"][2]["type"] == "table"
+
+    def test_append_empty_body_is_a_copy_without_new_nodes(self):
+        description = mod.create_description("Header", ["component"])
+
+        result = mod.append_description_text(description, "")
+
+        assert result == description
+        assert result is not description
+
+    def test_validates_current_header_and_immediate_header_placement(self):
+        header_lines = ["Title", "", "Release: rhoai-3.6"]
+        description = mod.create_description("\n".join(header_lines), ["component"])
+        result = mod.validate_managed_checklist(
+            description,
+            ["component"],
+            expected_header_lines=header_lines,
+            placement="after_header",
+        )
+
+        assert result["ok"] is True
+        assert result["table_index"] == 4
+
+    @pytest.mark.parametrize(
+        "mutator,error",
+        [
+            (lambda description: description["content"].insert(0, mod._paragraph("Inserted")), "not immediately"),
+            (
+                lambda description: description["content"][-1]["content"][0]["content"][1].update(
+                    {"content": [mod._paragraph("Done")]}
+                ),
+                "legacy Done",
+            ),
+        ],
+    )
+    def test_validator_rejects_placement_or_legacy_header(self, mutator, error):
+        header_lines = ["Title"]
+        description = mod.create_description("Title", ["component"])
+        mutator(description)
+
+        result = mod.validate_managed_checklist(
+            description,
+            ["component"],
+            expected_header_lines=header_lines,
+            placement="after_header",
+        )
+
+        assert result["ok"] is False
+        assert error in result["error"]
+
+    @pytest.mark.parametrize(
+        "description,expected,error",
+        [
+            ("Header", ["component"], "missing"),
+            (mod.create_description("Header", ["component"]), ["other"], "missing active"),
+        ],
+    )
+    def test_validator_rejects_missing_checklist_or_active_row(self, description, expected, error):
+        result = mod.validate_managed_checklist(description, expected)
+
+        assert result["ok"] is False
+        assert error in result["error"]
+
+    def test_validator_rejects_duplicate_and_unexpected_active_rows(self):
+        duplicate = mod.create_description("Header", ["component"])
+        duplicate["content"][-1]["content"].append(deepcopy(duplicate["content"][-1]["content"][1]))
+        duplicate_result = mod.validate_managed_checklist(duplicate, ["component"])
+
+        extra = mod.create_description("Header", ["component", "extra"])
+        extra_result = mod.validate_managed_checklist(extra, ["component"])
+
+        assert "duplicate component" in duplicate_result["error"]
+        assert "unexpected active component" in extra_result["error"]
+
+    def test_validator_rejects_unexpected_historical_row_when_history_is_disallowed(self):
+        description = mod.create_description("Header", ["component", "historical"])
+        description = mod.reconcile_description(description, [], "2026-10-15T10:11:12Z")["description"]
+        description = mod.reconcile_description(description, ["component"], "2026-10-15T10:11:12Z")["description"]
+
+        result = mod.validate_managed_checklist(description, ["component"])
+
+        assert "unexpected component rows" in result["error"]
+
+
 class TestPrivateHelpers:
     def test_text_and_mark_helpers(self):
         paragraph = mod._paragraph("one\ntwo")

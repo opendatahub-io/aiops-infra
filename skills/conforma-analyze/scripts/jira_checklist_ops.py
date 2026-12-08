@@ -8,7 +8,8 @@ import re
 from uuid import NAMESPACE_URL, uuid5
 
 CHECKLIST_HEADING = "Conforma component checklist"
-COLUMN_HEADERS = ("Component", "Done", "Notes")
+COLUMN_HEADERS = ("Component", "violation resolved", "Notes")
+LEGACY_COLUMN_HEADERS = ("Component", "Done", "Notes")
 _TIMESTAMP_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 
@@ -190,7 +191,7 @@ def _heading_matches(node: object) -> bool:
 
 
 def _header_labels(table: dict) -> tuple[str, ...]:
-    """Read and validate the checklist table's exact header labels."""
+    """Read and validate current or legacy checklist header labels."""
     rows = table.get("content")
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict) or rows[0].get("type") != "tableRow":
         raise JiraChecklistError("Managed checklist is malformed: table has no header row")
@@ -198,8 +199,10 @@ def _header_labels(table: dict) -> tuple[str, ...]:
     if not isinstance(cells, list) or len(cells) != 3:
         raise JiraChecklistError("Managed checklist is malformed: header must have three columns")
     labels = tuple("".join(_text_values(cell)) for cell in cells)
-    if labels != COLUMN_HEADERS:
-        raise JiraChecklistError("Managed checklist is malformed: expected Component, Done, and Notes columns")
+    if labels not in {COLUMN_HEADERS, LEGACY_COLUMN_HEADERS}:
+        raise JiraChecklistError(
+            "Managed checklist is malformed: expected Component, violation resolved, and Notes columns"
+        )
     return labels
 
 
@@ -288,6 +291,14 @@ def create_description(description: object, components: list[str]) -> dict:
     return _append_initial_section(document, normalized)
 
 
+def append_description_text(document: dict, text: str) -> dict:
+    """Append plain-text description paragraphs after the managed checklist."""
+    result = _description_document(document)
+    if text:
+        result["content"].extend(_text_document(text)["content"])
+    return result
+
+
 def _locate_managed_table(document: dict) -> tuple[int | None, dict | None]:
     """Locate exactly one managed section and reject ambiguous checklist-like tables."""
     headings = [index for index, node in enumerate(document["content"]) if _heading_matches(node)]
@@ -300,7 +311,7 @@ def _locate_managed_table(document: dict) -> tuple[int | None, dict | None]:
                 rows = node.get("content") or []
                 first = rows[0] if rows and isinstance(rows[0], dict) else {}
                 labels = tuple("".join(_text_values(cell)) for cell in first.get("content", []))
-                if labels == COLUMN_HEADERS:
+                if labels in {COLUMN_HEADERS, LEGACY_COLUMN_HEADERS}:
                     checklist_tables.append(node)
         if checklist_tables:
             raise JiraChecklistError("Jira description contains an unmarked checklist-like table")
@@ -313,6 +324,60 @@ def _locate_managed_table(document: dict) -> tuple[int | None, dict | None]:
         raise JiraChecklistError("Managed checklist heading is not followed by a table")
     _header_labels(table)
     return index, table
+
+
+def validate_managed_checklist(
+    description: object,
+    expected_components: list[str],
+    *,
+    expected_header_lines: list[str] | None = None,
+    placement: str = "any",
+    allow_historical_rows: bool = False,
+) -> dict:
+    """Validate a managed checklist without mutating the supplied description."""
+    try:
+        if placement not in {"any", "after_header"}:
+            raise JiraChecklistError(f"Unsupported checklist placement: {placement}")
+        normalized = _normalize_components(expected_components)
+        document = _description_document(description)
+        section_index, table = _locate_managed_table(document)
+        if table is None or section_index is None:
+            raise JiraChecklistError("Managed checklist is missing")
+        labels = _header_labels(table)
+        if labels != COLUMN_HEADERS:
+            raise JiraChecklistError("Managed checklist still uses the legacy Done column header")
+        if placement == "after_header":
+            if not expected_header_lines:
+                raise JiraChecklistError("Expected header lines are required for after_header validation")
+            expected_heading_index = len(_text_document("\n".join(expected_header_lines))["content"])
+            if section_index != expected_heading_index:
+                raise JiraChecklistError("Managed checklist is not immediately after the ticket header")
+        rows = table["content"][1:]
+        row_components = [_row_component(row) for row in rows]
+        if len(row_components) != len(set(row_components)):
+            raise JiraChecklistError("Managed checklist contains duplicate component rows")
+        active_rows = {
+            name for row, name in zip(rows, row_components, strict=True) if not _has_strikethrough(row["content"][0])
+        }
+        expected = set(normalized)
+        if not expected.issubset(active_rows):
+            missing = sorted(expected - active_rows)
+            raise JiraChecklistError(f"Managed checklist is missing active component rows: {', '.join(missing)}")
+        if not allow_historical_rows and active_rows != expected:
+            unexpected = sorted(active_rows - expected)
+            raise JiraChecklistError(f"Managed checklist has unexpected active component rows: {', '.join(unexpected)}")
+        if not allow_historical_rows and set(row_components) != expected:
+            unexpected = sorted(set(row_components) - expected)
+            raise JiraChecklistError(f"Managed checklist has unexpected component rows: {', '.join(unexpected)}")
+        return {
+            "ok": True,
+            "heading_index": section_index,
+            "table_index": section_index + 1,
+            "header": list(labels),
+            "row_components": row_components,
+        }
+    except JiraChecklistError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def reconcile_description(description: object, active_components: list[str], timestamp: str) -> dict:
@@ -337,6 +402,13 @@ def reconcile_description(description: object, active_components: list[str], tim
             "marked_done": [],
             "reappeared": [],
         }
+
+    if _header_labels(table) == LEGACY_COLUMN_HEADERS:
+        migrated = deepcopy(table)
+        header_cells = migrated["content"][0]["content"]
+        header_cells[1] = {**header_cells[1], "content": [_paragraph(COLUMN_HEADERS[1])]}
+        document["content"][section_index + 1] = migrated
+        table = migrated
 
     rows = table["content"][1:]
     existing_names = [_row_component(row) for row in rows]

@@ -83,6 +83,7 @@ def _request_issue_v3(
     issue_key: str | None = None,
     fields: dict | None = None,
     params: dict | None = None,
+    updates: dict | None = None,
 ):
     """Send an authenticated Jira Cloud REST v3 issue request."""
     server = client._options.get("server", DEFAULT_JIRA_URL).rstrip("/")
@@ -92,6 +93,10 @@ def _request_issue_v3(
     request_options = {}
     if fields is not None:
         request_options["json"] = {"fields": fields}
+        if updates is not None:
+            request_options["json"]["update"] = updates
+    elif updates is not None:
+        request_options["json"] = {"update": updates}
     if params is not None:
         request_options["params"] = params
     response = client._session.request(method, f"{server}{path}", **request_options)
@@ -370,6 +375,7 @@ def update_issue(
     description: str | dict | None = None,
     labels: list[str] | None = None,
     components: list[str] | None = None,
+    component_additions: list[str] | None = None,
     priority: str | None = None,
     extra_fields: dict | None = None,
 ) -> dict:
@@ -377,10 +383,13 @@ def update_issue(
 
     Only fields whose value is not None are updated. ``components`` replaces the
     full component list (callers that want a union must pass the union explicitly).
-    ``extra_fields`` merges arbitrary fields (e.g. customfields) into the update payload.
+    ``component_additions`` uses Jira's additive component operation and preserves
+    unrelated existing components. ``extra_fields`` merges arbitrary fields (e.g.
+    customfields) into the update payload.
     """
     fields: dict = {}
     updated: list[str] = []
+    updates: dict = {}
 
     if summary is not None:
         fields["summary"] = summary
@@ -394,6 +403,12 @@ def update_issue(
     if components is not None:
         fields["components"] = [{"name": c} for c in components]
         updated.append("components")
+    if component_additions is not None:
+        if any(not isinstance(component, str) or not component.strip() for component in component_additions):
+            return {"key": issue_key, "updated": [], "error": "Component additions must be non-empty strings"}
+        if component_additions:
+            updates["components"] = [{"add": {"name": component}} for component in component_additions]
+            updated.append("components")
     if priority is not None:
         fields["priority"] = {"name": priority}
         updated.append("priority")
@@ -401,16 +416,19 @@ def update_issue(
         fields.update(extra_fields)
         updated.extend(sorted(extra_fields))
 
-    if not fields:
+    if not fields and not updates:
         return {"key": issue_key, "updated": [], "error": "No fields to update"}
 
     try:
         client = get_client()
         if isinstance(fields.get("description"), dict):
-            _request_issue_v3(client, "PUT", issue_key, fields=fields)
+            _request_issue_v3(client, "PUT", issue_key, fields=fields, updates=updates or None)
             return {"key": issue_key, "updated": updated}
         issue = client.issue(issue_key)
-        issue.update(fields=fields)
+        if updates:
+            issue.update(fields=fields, update=updates)
+        else:
+            issue.update(fields=fields)
         return {"key": issue_key, "updated": updated}
     except JIRAError as exc:
         return {"key": issue_key, "updated": [], "error": str(exc)}

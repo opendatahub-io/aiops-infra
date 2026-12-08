@@ -1,6 +1,6 @@
 # Add a component checklist to Conforma violation Jira descriptions
 
-Status: **IN PROGRESS — PILOT PERSISTED; RECONCILIATION IMPLEMENTATION UNDERWAY**
+Status: **IMPLEMENTATION COMPLETE — FULL VALIDATION PENDING**
 
 Jira: [RHAI-5062 — conforma AI Skill](https://redhat.atlassian.net/browse/RHAI-5062)
 
@@ -9,8 +9,9 @@ Jira: [RHAI-5062 — conforma AI Skill](https://redhat.atlassian.net/browse/RHAI
 One Conforma violation Jira ticket can represent the same violation across
 multiple Konflux components. The current description lists those components as
 plain text, which makes per-component progress hard to track. The ticket needs
-a manageable checklist table with exactly `Component`, `Done`, and `Notes`
-columns while retaining its existing violation details and owner-entered notes.
+a manageable checklist table with exactly `Component`, `violation resolved`, and
+`Notes` columns while retaining its existing violation details and owner-entered
+notes. The second column's native task items remain labeled `Done`.
 
 This work applies only to violation tickets managed by the ordinary
 `conforma-analyze` workflow. Tickets created by `conforma-exception` are a
@@ -43,12 +44,12 @@ sequenceDiagram
     participant Sync as Checklist reconciliation
     Run->>Group: Group affected Konflux components by violation
     Group->>Jira: Create ordinary violation ticket with description
-    Note over Jira: Preserve violation details; include Component / Done / Notes
+    Note over Jira: Preserve violation details; include Component / violation resolved / Notes
     Run->>Jira: On later ordinary run, fetch the matching ticket description
     Jira->>Sync: Existing checklist and owner notes
     Sync->>Sync: Add, retain, mark inactive, or reactivate component rows
-    Sync->>Jira: Update only the managed checklist section
-    Jira-->>Sync: Read back and verify persisted checklist
+    Sync->>Jira: Update checklist and add missing Jira Components
+    Jira-->>Sync: Read back and verify description and Components
 ```
 
 ## Checklist state contract
@@ -66,8 +67,14 @@ sequenceDiagram
   unchecked, and append `Reappeared in violation on YYYY-MM-DDTHH:mm:ssZ`.
   Keep all prior notes and transition history. Repeated runs while it remains
   active must not add duplicate history entries.
-- Preserve Done and Notes for unchanged active components. Never discard
+- Preserve task state and Notes for unchanged active components. Never discard
   owner-entered notes when updating the component set.
+- Keep Jira's structured Components field synchronized additively with the
+  mapped Jira component names. Preserve unrelated existing components and add
+  only missing names.
+- Accept the historical `Done` column on read and migrate it deterministically
+  to `violation resolved` before writing. New and verified descriptions use the
+  current header.
 - If a violation group has no active components, retain the historical rows
   and mark each formerly active row inactive; do not create a new empty ticket.
 - If an existing description or managed checklist is malformed or ambiguous,
@@ -87,7 +94,9 @@ sequenceDiagram
 - [x] Implement ADF description creation and checklist reconciliation in the
   ordinary workflow; add only after explicit confirmation.
 - [x] Reconcile disappeared and reappearing components, preserve notes and
-  Done state, and verify description-only updates.
+  task state, and verify description and Jira-component updates.
+- [x] Migrate the historical `Done` header and place the checklist immediately
+  after the ticket header in newly created descriptions.
 - [ ] Complete strict per-script coverage and full regression validation.
 
 ## Phases
@@ -96,7 +105,7 @@ sequenceDiagram
 
 **Status: COMPLETE — Jira description updated and read back successfully.**
 
-Trial an ADF table with columns `Component`, `Done`, and `Notes`; put an
+Trial an ADF table with columns `Component`, `violation resolved`, and `Notes`; put an
 unchecked ADF task item labeled `Done` in each Done cell. The complete existing
 RHAI-6498 description was preserved and the checklist appended for its ten
 current Konflux components. Jira REST v3 read-back confirms the original
@@ -148,15 +157,16 @@ components.
   Done states, and Notes; return structured errors on failed verification.
 
 The implementation appends a uniquely headed managed section containing a
-native ADF task list in each `Done` cell. The sync preview compares all current
+native ADF task list in each `violation resolved` cell. The sync preview compares all current
 components against existing rows, keeps unchanged Done/Notes values, adds
 date-stamped rows, crosses out and completes inactive rows, and reopens them
 with a UTC datetime note when they reappear. Open ordinary tickets whose
 checklist is no longer represented in the current report are also reconciled
 to an empty active set. Exception-labeled tickets are excluded. A combined
-dry-run confirmation covers ticket creation and checklist changes. Before a
-write, the current description must match the preview snapshot; after a
-description-only update, Jira is read back and the checklist is validated.
+dry-run confirmation covers ticket creation, checklist changes, and missing Jira
+component additions. Before a write, the current description and Jira component
+set must match the preview snapshot or its desired state; after a write, Jira is
+read back and both fields are validated.
 
 **Definition of done:** Ordinary create and subsequent sync paths use the same
 ADF builder and verified checklist behavior; exception-workflow code is

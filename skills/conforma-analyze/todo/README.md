@@ -31,7 +31,7 @@ contains only active and outstanding work.
 | [jira-ticket-provenance-links.md](jira-ticket-provenance-links.md) | Add commit-pinned source CSV and resolution-guide links to Conforma Jira descriptions | NOT STARTED | Fetch metadata, Jira creation, and resolution-guide submission |
 | [conforma-violation-jiras-context-confirmation.md](conforma-violation-jiras-context-confirmation.md) | Add a release-specific Jira JQL link for Conforma-violation tickets to context confirmation | NOT STARTED | Existing context confirmation renderer and release Target Version resolution |
 | [conforma-jira-creation-project-status-team.md](conforma-jira-creation-project-status-team.md) | Create new Conforma Jira tickets in `RHAI`, status `Refinement`, team `Rakesh's Team+`, while retaining `RHOAIENG` for discovery and coverage | NOT STARTED | Existing confirmed Jira creation workflow; live RHAI team-field metadata |
-| [conforma-violation-jira-component-checklist.md](conforma-violation-jira-component-checklist.md) | Add a `Done` and `Notes` component checklist to ordinary `conforma-analyze` violation Jira descriptions, excluding `conforma-exception` tickets | IN PROGRESS — PILOT PERSISTED; IMPLEMENTATION VALIDATION | Ordinary Conforma Jira description creation and future reconciliation paths |
+| [conforma-violation-jira-component-checklist.md](conforma-violation-jira-component-checklist.md) | Add a `violation resolved` and `Notes` component checklist and synchronize Jira components for ordinary `conforma-analyze` violation descriptions, excluding `conforma-exception` tickets | IN PROGRESS — IMPLEMENTATION VALIDATION | Ordinary Conforma Jira description creation, migration, and reconciliation paths |
 
 ## Execution order
 

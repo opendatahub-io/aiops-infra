@@ -800,6 +800,44 @@ def resolve_target_version(release: str) -> str | None:
     return conforma_jira_ops.resolve_target_version(release, project=CREATE_PROJECT)
 
 
+def build_ticket_description_sections(
+    rule: str,
+    release: str,
+    environment: str,
+    konflux_components: list[str],
+    jira_component: str | None,
+    team: str | None,
+    violation_details: str,
+    source_csv_url: str,
+    prior_issues: list[dict],
+    semantic_details: list[str] | None = None,
+) -> tuple[str, str]:
+    """Build deterministic header and body sections for a Jira description."""
+    header_lines = [
+        f"Conforma violation: {format_violation_title(rule, semantic_details or [])}",
+        "",
+        f"Release: {release}",
+        f"Environment: {environment}",
+        f"Konflux components: {', '.join(konflux_components)}",
+    ]
+    if jira_component:
+        header_lines.append(f"Jira component: {jira_component}")
+    if team:
+        header_lines.append(f"Owning team/org: {team}")
+    body_lines = ["Violation details:", violation_details]
+    raw_semantic_details = format_semantic_source_details(semantic_details or [])
+    if raw_semantic_details:
+        body_lines.extend(["", f"Semantic details (source values): {raw_semantic_details}"])
+    if source_csv_url:
+        body_lines.extend(["", f"Source report: {source_csv_url}"])
+    if prior_issues:
+        body_lines.extend(["", "Relates to prior issue:"])
+        for p in prior_issues:
+            body_lines.append(f"  - {p.get('key')} ({p.get('status')})")
+    body_lines.extend(["", creation_footer()])
+    return "\n".join(header_lines), "\n".join(body_lines)
+
+
 def build_ticket_description(
     rule: str,
     release: str,
@@ -813,33 +851,19 @@ def build_ticket_description(
     semantic_details: list[str] | None = None,
 ) -> str:
     """Deterministic ticket description (plain text)."""
-    lines = [
-        f"Conforma violation: {format_violation_title(rule, semantic_details or [])}",
-        "",
-        f"Release: {release}",
-        f"Environment: {environment}",
-        f"Konflux components: {', '.join(konflux_components)}",
-    ]
-    if jira_component:
-        lines.append(f"Jira component: {jira_component}")
-    if team:
-        lines.append(f"Owning team/org: {team}")
-    lines.append("")
-    lines.append("Violation details:")
-    lines.append(violation_details)
-    raw_semantic_details = format_semantic_source_details(semantic_details or [])
-    if raw_semantic_details:
-        lines.extend(["", f"Semantic details (source values): {raw_semantic_details}"])
-    if source_csv_url:
-        lines.append("")
-        lines.append(f"Source report: {source_csv_url}")
-    if prior_issues:
-        lines.append("")
-        lines.append("Relates to prior issue:")
-        for p in prior_issues:
-            lines.append(f"  - {p.get('key')} ({p.get('status')})")
-    lines.extend(["", creation_footer()])
-    return "\n".join(lines)
+    header, body = build_ticket_description_sections(
+        rule,
+        release,
+        environment,
+        konflux_components,
+        jira_component,
+        team,
+        violation_details,
+        source_csv_url,
+        prior_issues,
+        semantic_details,
+    )
+    return f"{header}\n\n{body}"
 
 
 def build_create_fields(
@@ -1314,7 +1338,7 @@ def create_violation_ticket(
         summary=fields["summary"],
         description=fields["description"],
         issue_type=CREATE_ISSUE_TYPE,
-        components=jira_components or None,
+        components=[component["name"] for component in fields.get("components", [])] or None,
         labels=labels,
         priority=CREATE_PRIORITY,
         extra_fields=extra_fields,
@@ -1346,7 +1370,10 @@ def create_violation_ticket(
         }
     transition_result = jira_ops.transition_issue(key, "Refinement")
     # set-then-verify
-    verified = jira_ops.get_issue(key, fields=["labels", "priority", "components", "security", TEAM_FIELD])
+    verified = jira_ops.get_issue(
+        key,
+        fields=["labels", "priority", "components", "security", TEAM_FIELD, "description_adf"],
+    )
     verification_error = (
         verified.get("error") if isinstance(verified, dict) else "Jira verification result was malformed"
     )
@@ -1373,6 +1400,36 @@ def create_violation_ticket(
     )
     observed_team = verified.get(TEAM_FIELD)
     observed_team_id = observed_team.get("id") if isinstance(observed_team, dict) else observed_team
+    expected_description = fields.get("description")
+    description_verification = {"ok": False, "error": "Expected ADF description was not available"}
+    if isinstance(expected_description, dict):
+        heading_index = next(
+            (
+                index
+                for index, node in enumerate(expected_description.get("content", []))
+                if jira_checklist_ops._heading_matches(node)
+            ),
+            None,
+        )
+        header_lines = (
+            ["".join(jira_checklist_ops._text_values(node)) for node in expected_description["content"][:heading_index]]
+            if heading_index is not None
+            else None
+        )
+        description_verification = jira_checklist_ops.validate_managed_checklist(
+            verified.get("description_adf"),
+            list(konflux_components),
+            expected_header_lines=header_lines,
+            placement="after_header",
+            allow_historical_rows=False,
+        )
+        if description_verification.get("ok") and _json_digest(verified.get("description_adf")) != _json_digest(
+            expected_description
+        ):
+            description_verification = {
+                "ok": False,
+                "error": "Persisted Jira description differs from the creation payload",
+            }
     verify: dict = {
         "key": key,
         "url": result.get("url"),
@@ -1382,6 +1439,8 @@ def create_violation_ticket(
         "assignee_ok": verified.get("assignee") is None,
         "components": verified.get("components") or [],
         "components_ok": components_are_valid and expected_component_names <= set(observed_components),
+        "description_ok": description_verification.get("ok") is True,
+        "description_verification": description_verification,
         "team_ok": observed_team_id == TEAM_ID,
         "observed_team": observed_team,
         "status_ok": verified.get("status") == "Refinement",
@@ -1401,11 +1460,12 @@ def create_violation_ticket(
         or not verify["team_ok"]
         or not verify["status_ok"]
         or not verify["components_ok"]
+        or not verify["description_ok"]
     ):
         return {
             "created": verify,
             "verification_error": (
-                "Jira create verification did not confirm labels, priority, security level, unassigned state, Team, and Refinement status"
+                "Jira create verification did not confirm labels, priority, security level, unassigned state, Team, Refinement status, components, and description"
             ),
             "fields": fields,
         }
@@ -2125,7 +2185,7 @@ def _prepare_creation_group(
     """Attach deterministic create fields and URLs to one proposed group."""
     jc = _jira_component_for_group(group)
     semantic_details = group.get("semantic_details", violation.get("semantic_details", []))
-    description_text = build_ticket_description(
+    description_header, description_body = build_ticket_description_sections(
         rule=prepared["rule"],
         release=release,
         environment=environment,
@@ -2141,7 +2201,9 @@ def _prepare_creation_group(
         prior_issues=group.get("prior_issues") or [],
         semantic_details=semantic_details,
     )
-    description = jira_checklist_ops.create_description(description_text, group["konflux_components"])
+    description_text = f"{description_header}\n\n{description_body}"
+    description = jira_checklist_ops.create_description(description_header, group["konflux_components"])
+    description = jira_checklist_ops.append_description_text(description, description_body)
     summary_metadata = build_ticket_summary_metadata(prepared["rule"], group["konflux_components"], semantic_details)
     group["summary"] = summary_metadata["summary"]
     group["description"] = description_text
@@ -2170,6 +2232,7 @@ def _prepare_creation_group(
         "semantic_details_normalized": normalize_semantic_details(semantic_details),
         "description": description_text,
         "description_adf": description,
+        "description_header_lines": description_header.split("\n"),
         "description_text": description_text,
         "jira_components": list(group["jira_components"]),
         "related_issues": list(group.get("related_issues") or []),
@@ -2361,19 +2424,40 @@ def _apply_title_repair_preview(run_dir: Path, context: dict, preview: dict) -> 
     return result
 
 
-def _prepare_checklist_update(ticket: dict, active_components: list[str], timestamp: str) -> dict:
-    """Read and prepare one description-only update for a matched open violation ticket."""
+def _canonical_jira_components(components: object) -> list[str]:
+    """Return sorted unique Jira component names or raise on malformed data."""
+    if not isinstance(components, list) or any(not isinstance(component, str) for component in components):
+        raise JiraCreationPreviewError("Jira component field must be a list of strings")
+    names = [component.strip() for component in components]
+    if any(not name for name in names):
+        raise JiraCreationPreviewError("Jira component field contains an empty name")
+    return sorted(set(names))
+
+
+def _prepare_checklist_update(
+    ticket: dict,
+    active_components: list[str],
+    timestamp: str,
+    desired_jira_components: list[str] | None = None,
+) -> dict:
+    """Read and prepare one description and Jira-component update."""
     key = ticket.get("key")
     if not isinstance(key, str) or not key.strip():
         raise JiraCreationPreviewError("Existing Conforma Jira ticket has no key for checklist reconciliation")
-    current = jira_ops.get_issue(key, fields=["description_adf"])
+    current = jira_ops.get_issue(key, fields=["description_adf", "components"])
     if not isinstance(current, dict):
         raise JiraCreationPreviewError(f"Jira checklist read-back for {key} returned a malformed response")
     if current.get("error"):
         raise JiraCreationPreviewError(f"Unable to read Jira description for {key}: {current['error']}")
     if "description_adf" not in current:
         raise JiraCreationPreviewError(f"Jira description for {key} is missing from the REST v3 response")
+    if "components" not in current:
+        raise JiraCreationPreviewError(f"Jira component field for {key} is missing from the response")
     original = current["description_adf"]
+    original_components = _canonical_jira_components(current["components"])
+    desired_components = conforma_jira_ops.normalize_conforma_components(CREATE_PROJECT, desired_jira_components or [])
+    desired_components = _canonical_jira_components(desired_components)
+    target_components = sorted(set(original_components) | set(desired_components))
     try:
         reconciliation = jira_checklist_ops.reconcile_description(original, active_components, timestamp)
     except jira_checklist_ops.JiraChecklistError as exc:
@@ -2391,6 +2475,10 @@ def _prepare_checklist_update(ticket: dict, active_components: list[str], timest
         "marked_done": reconciliation["marked_done"],
         "reappeared": reconciliation["reappeared"],
         "changed": reconciliation["changed"],
+        "original_jira_components": original_components,
+        "desired_jira_components": desired_components,
+        "target_jira_components": target_components,
+        "components_to_add": sorted(set(desired_components) - set(original_components)),
         "timestamp": timestamp,
     }
 
@@ -2471,9 +2559,16 @@ def _build_preview() -> dict:
                 if existing_key:
                     candidate = checklist_candidates.setdefault(
                         existing_key,
-                        {"ticket": group["existing"], "active_components": set(), "group_ids": []},
+                        {
+                            "ticket": group["existing"],
+                            "active_components": set(),
+                            "jira_components": set(),
+                            "group_ids": [],
+                        },
                     )
                     candidate["active_components"].update(group["konflux_components"])
+                    if group.get("jira_component") and group["jira_component"] != "Unmapped":
+                        candidate["jira_components"].add(group["jira_component"])
                     candidate["group_ids"].append(group["group_id"])
                     group["status"] = "checklist_update_pending"
                 else:
@@ -2516,7 +2611,12 @@ def _build_preview() -> dict:
             and _is_stale_checklist_ticket(ticket, release, environment)
             and not _ticket_has_active_violation(ticket, violations)
         ):
-            checklist_candidates[key] = {"ticket": ticket, "active_components": set(), "group_ids": []}
+            checklist_candidates[key] = {
+                "ticket": ticket,
+                "active_components": set(),
+                "jira_components": set(),
+                "group_ids": [],
+            }
 
     proposed_checklist_updates: list[dict] = []
     for key in sorted(checklist_candidates):
@@ -2525,9 +2625,10 @@ def _build_preview() -> dict:
             candidate["ticket"],
             sorted(candidate["active_components"]),
             checklist_timestamp,
+            sorted(candidate["jira_components"]),
         )
         update["group_ids"] = sorted(set(candidate["group_ids"]))
-        if update["changed"]:
+        if update["changed"] or update["components_to_add"]:
             proposed_checklist_updates.append(update)
             for group in (group for violation in violations_out for group in violation.get("groups", [])):
                 if group.get("group_id") in update["group_ids"]:
@@ -2536,13 +2637,13 @@ def _build_preview() -> dict:
             skipped.append(
                 {
                     "ticket": candidate["ticket"],
-                    "reason": "checklist_unchanged",
+                    "reason": "checklist_and_components_unchanged",
                     "group_ids": update["group_ids"],
                 }
             )
             for group in (group for violation in violations_out for group in violation.get("groups", [])):
                 if group.get("group_id") in update["group_ids"]:
-                    group["status"] = "checklist_unchanged"
+                    group["status"] = "checklist_and_components_unchanged"
 
     metadata = _preview_metadata(
         run_dir,
@@ -2591,9 +2692,11 @@ def _build_preview() -> dict:
                 if item["added"]:
                     listing_parts.append("  - Add: " + ", ".join(item["added"]))
                 if item["marked_done"]:
-                    listing_parts.append("  - Mark Done: " + ", ".join(item["marked_done"]))
+                    listing_parts.append("  - Mark violation resolved: " + ", ".join(item["marked_done"]))
                 if item["reappeared"]:
                     listing_parts.append("  - Reopen checklist items: " + ", ".join(item["reappeared"]))
+                if item["components_to_add"]:
+                    listing_parts.append("  - Add Jira components: " + ", ".join(item["components_to_add"]))
         listing = "\n".join(listing_parts)
         sync_output["user_question"] = {
             "question_text": f"Apply the proposed Jira ticket changes?\n{listing}",
@@ -2643,40 +2746,85 @@ def _is_authentication_failure(error: str) -> bool:
 
 
 def _apply_one_checklist_update(update: dict) -> dict:
-    """Apply a stale-safe Jira description update and verify its persisted checklist."""
+    """Apply stale-safe description/component updates and verify both fields."""
     key = update["key"]
-    current = jira_ops.get_issue(key, fields=["description_adf"])
-    if not isinstance(current, dict) or current.get("error") or "description_adf" not in current:
+    current = jira_ops.get_issue(key, fields=["description_adf", "components"])
+    if (
+        not isinstance(current, dict)
+        or current.get("error")
+        or "description_adf" not in current
+        or "components" not in current
+    ):
         error = (
             current.get("error", "Jira description response was malformed")
             if isinstance(current, dict)
             else "Jira description response was malformed"
         )
-        raise RuntimeError(f"Unable to verify current description for {key}: {error}")
-    if _json_digest(current["description_adf"]) != update["original_description_sha256"]:
+        raise RuntimeError(f"Unable to verify current Jira state for {key}: {error}")
+    current_description_digest = _json_digest(current["description_adf"])
+    original_description_digest = update["original_description_sha256"]
+    desired_description_digest = update["description_sha256"]
+    if current_description_digest not in {original_description_digest, desired_description_digest}:
         raise RuntimeError(f"Jira description for {key} changed after preview; rerun the checklist dry-run")
-    write_result = jira_ops.update_issue(key, description=update["description"])
+    current_components = _canonical_jira_components(current["components"])
+    original_components = _canonical_jira_components(update["original_jira_components"])
+    target_components = _canonical_jira_components(update["target_jira_components"])
+    if current_components != original_components and current_components != target_components:
+        raise RuntimeError(f"Jira components for {key} changed after preview; rerun the checklist dry-run")
+    description_to_write = (
+        update["description"]
+        if current_description_digest == original_description_digest
+        and desired_description_digest != original_description_digest
+        else None
+    )
+    components_to_add = sorted(set(target_components) - set(current_components))
+    if description_to_write is None and not components_to_add:
+        write_result = {"key": key, "updated": []}
+    else:
+        write_result = jira_ops.update_issue(
+            key,
+            description=description_to_write,
+            component_additions=components_to_add or None,
+        )
     if not isinstance(write_result, dict) or write_result.get("error"):
         error = (
-            write_result.get("error", "Jira description update returned a malformed response")
+            write_result.get("error", "Jira description or component update returned a malformed response")
             if isinstance(write_result, dict)
-            else "Jira description update returned a malformed response"
+            else "Jira description or component update returned a malformed response"
         )
         raise RuntimeError(error)
-    verified = jira_ops.get_issue(key, fields=["description_adf"])
-    if not isinstance(verified, dict) or verified.get("error") or "description_adf" not in verified:
+    verified = jira_ops.get_issue(key, fields=["description_adf", "components"])
+    if (
+        not isinstance(verified, dict)
+        or verified.get("error")
+        or "description_adf" not in verified
+        or "components" not in verified
+    ):
         error = (
             verified.get("error", "Jira verification response was malformed")
             if isinstance(verified, dict)
             else "Jira verification response was malformed"
         )
-        raise RuntimeError(f"Unable to verify Jira description for {key}: {error}")
-    verification = jira_checklist_ops.reconcile_description(
-        verified["description_adf"], update["active_components"], update["timestamp"]
+        raise RuntimeError(f"Unable to verify Jira description and components for {key}: {error}")
+    verification = jira_checklist_ops.validate_managed_checklist(
+        verified["description_adf"],
+        update["active_components"],
+        placement="any",
+        allow_historical_rows=True,
     )
-    if verification["changed"]:
-        raise RuntimeError(f"Jira checklist verification failed for {key}: persisted checklist differs from preview")
+    if not verification["ok"]:
+        raise RuntimeError(f"Jira checklist verification failed for {key}: {verification['error']}")
+    if _json_digest(verified["description_adf"]) != update["description_sha256"]:
+        raise RuntimeError(
+            f"Jira description verification failed for {key}: persisted description differs from preview"
+        )
+    observed_components = _canonical_jira_components(verified["components"])
+    if observed_components != target_components:
+        raise RuntimeError(f"Jira component verification failed for {key}: persisted components differ from preview")
     result = {key_name: value for key_name, value in update.items() if key_name != "original_description"}
+    result["components_added"] = components_to_add
+    result["components_ok"] = True
+    result["observed_components"] = observed_components
     result["status"] = "updated"
     return result
 
@@ -2740,13 +2888,18 @@ def _apply_preview(run_dir: Path, context: dict, preview: dict) -> dict:
             output["checklist_update_failures"].append(progress["result"])
         output["checklist_progress"].append(progress)
 
-    completed_checklist_keys = {item.get("key") for item in output["checklist_progress"]}
+    completed_checklist_keys = {
+        item.get("key") for item in output["checklist_progress"] if item.get("status") == "updated"
+    }
     for update in output.get("proposed_checklist_updates") or []:
         key = update["key"]
         if key in completed_checklist_keys:
             continue
         try:
             result = _apply_one_checklist_update(update)
+            output["checklist_update_failures"] = [
+                failure for failure in output["checklist_update_failures"] if failure.get("key") != key
+            ]
             output["updated_checklists"].append(result)
             progress = {"key": key, "status": "updated", "result": result}
         except Exception as exc:  # noqa: BLE001 - report each failed update and stop on authentication errors
