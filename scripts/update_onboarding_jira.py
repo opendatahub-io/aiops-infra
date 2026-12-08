@@ -229,12 +229,15 @@ def main():
                 f"{jira_server}/rest/api/2/project/{project_key}/versions",
                 email=email, token=token,
             )
-            valid_names = {v["name"] for v in project_versions}
+            version_ids = {v["name"]: v["id"] for v in project_versions}
+            valid_names = set(version_ids)
             if target_version_name in valid_names:
                 current_tv = issue["fields"].get("customfield_10855") or []
                 current_tv_names = {v["name"] for v in current_tv}
                 if target_version_name not in current_tv_names:
-                    payload = json.dumps({"update": {"customfield_10855": [{"add": {"name": target_version_name}}]}}).encode()
+                    payload = json.dumps(
+                        {"update": {"customfield_10855": [{"add": {"id": version_ids[target_version_name]}}]}}
+                    ).encode()
                     jira_request(api_base, method="PUT", data=payload, email=email, token=token)
                     print(f"  Target Version added: {target_version_name}")
                 else:

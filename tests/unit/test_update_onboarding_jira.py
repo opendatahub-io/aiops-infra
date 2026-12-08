@@ -22,12 +22,13 @@ class FakeJira:
 
     def __init__(self, version_names: list[str], current_target_versions: list[str] | None = None):
         self.version_names = version_names
+        self.version_ids = {name: str(1000 + i) for i, name in enumerate(version_names)}
         self.current_target_versions = current_target_versions or []
         self.writes: list[dict] = []
 
     def __call__(self, url, *, email, token, method="GET", data=None):
         if method == "GET" and url.endswith("/versions"):
-            return 200, [{"name": name} for name in self.version_names]
+            return 200, [{"id": self.version_ids[name], "name": name} for name in self.version_names]
         if method == "GET":
             return 200, {
                 "fields": {
@@ -42,8 +43,16 @@ class FakeJira:
         return 200, {}
 
     def target_version_adds(self) -> list[str]:
+        id_to_name = {v: k for k, v in self.version_ids.items()}
         return [
-            item["add"]["name"]
+            id_to_name.get(item["add"].get("id"), item["add"].get("name"))
+            for payload in self.writes
+            for item in payload.get("update", {}).get("customfield_10855", [])
+        ]
+
+    def target_version_payloads(self) -> list[dict]:
+        return [
+            item
             for payload in self.writes
             for item in payload.get("update", {}).get("customfield_10855", [])
         ]
@@ -102,6 +111,14 @@ class TargetVersionNameTest(unittest.TestCase):
 
 
 class MainTargetVersionTest(unittest.TestCase):
+    def test_writes_target_version_by_id(self):
+        fake = FakeJira(["3.7 EA1 RHOAI RELEASE", "3.7 GA RHOAI RELEASE"])
+        run_main(base_args(**{"--target-version": "3.7"}), fake)
+        self.assertEqual(
+            fake.target_version_payloads(),
+            [{"add": {"id": fake.version_ids["3.7 GA RHOAI RELEASE"]}}],
+        )
+
     def test_rhoai_derives_version_from_repo_branch(self):
         fake = FakeJira(["3.7 EA1 RHOAI RELEASE", "3.7 GA RHOAI RELEASE"])
         run_main(base_args(), fake)
