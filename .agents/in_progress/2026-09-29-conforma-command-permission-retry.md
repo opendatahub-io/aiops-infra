@@ -8,7 +8,7 @@
 
 **Tech Stack:** Bash wrapper, Python audit/contract helpers, Markdown skill workflows, pytest, repository workflow-determinism checks.
 
-**Spec:** Decisions confirmed interactively on 2026-09-29: extend the existing wrapper; cover all command surfaces under `skills/conforma*`; include setup commands; use structured markers before text fallback; preserve output and exit codes; retry long-task launch/wait independently; inventory child external commands; keep the plan in `.agents/plans/`; and perform an independent fresh-context review before implementation.
+**Spec:** Decisions confirmed interactively on 2026-09-29: extend the existing wrapper; cover all command surfaces under `skills/conforma*`; include setup commands; use structured markers before text fallback; preserve output and exit codes; retry long-task launch/wait independently; inventory child external commands; keep the plan in `.agents/in_progress/` while implementation is active; and perform an independent fresh-context review before implementation.
 
 ## Context and Problem
 

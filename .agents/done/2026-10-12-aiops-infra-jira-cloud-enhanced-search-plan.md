@@ -168,13 +168,13 @@ Missing requested fields produce the listed `field_errors` entry and omit that n
 - Review: `scripts/jira_ops.py`.
 - Review: `tests/unit/test_jira_ops.py`.
 - Review: all callers found by `rg 'search_issues\\(|search_issues_paginated\\(' scripts skills tests`.
-- Review: existing uncommitted changes and `.agents/plans/done/2026-10-12-jira-discovery-pagination-plan.md`.
+- Review: existing uncommitted changes and `.agents/done/2026-10-12-jira-discovery-pagination-plan.md`.
 
 **Steps:**
 
 - [ ] Create or select a fresh implementation worktree without discarding the current worktree’s uncommitted changes.
 - [ ] Create the implementation worktree from the current repository commit, then reapply only the in-scope Jira pagination diff after inspection; keep the original worktree untouched and exclude `.local/` and unrelated changes.
-- [ ] Copy this untracked plan and `.agents/plans/done/2026-10-12-jira-discovery-pagination-plan.md` into the fresh worktree for implementation review; keep the completed record unmodified.
+- [ ] Copy this plan and `.agents/done/2026-10-12-jira-discovery-pagination-plan.md` into the fresh worktree for implementation review; keep the completed record unmodified.
 - [ ] If an existing external repository clone is needed for inspection, run `git fetch` first and abort on any fetch failure; never use stale clone data. Use the deterministic component-catalog workflow for its runtime clone.
 - [ ] Run the existing Jira owner tests and record the baseline result.
 - [ ] Confirm every direct caller that depends on complete results and every caller that depends on pagination metadata.
@@ -411,7 +411,7 @@ Missing requested fields produce the listed `field_errors` entry and omit that n
 - [ ] Record changed files, final interface behavior, dependency version, and test commands.
 - [ ] Record fresh-review findings and resolutions.
 - [ ] Record the Conforma rerun result and active run path.
-- [ ] Keep the plan in `.agents/plans/` so it remains portable with the repository; include it in the same implementation commit when implementation begins.
+- [ ] Keep the plan in its lifecycle folder so it remains portable with the repository; include it in the same implementation commit when implementation begins.
 - [ ] Leave completion as awaiting user confirmation until the user explicitly confirms delivery.
 
 **Definition of Done:** A fresh agent can continue or audit the work from this plan alone, and the user receives a compact summary of completed work, verification, and remaining attention items. All modified scripts remain above 99% line, branch, and callable coverage.
@@ -433,7 +433,7 @@ Missing requested fields produce the listed `field_errors` entry and omit that n
 ### Planning Handover — 2026-10-12
 
 - Design decisions confirmed by the user: enhanced Jira Cloud search; no Jira Data Center support; no deprecated fallback; complete direct and paginated searches; collected-count totals; Jira dependency floor `>=3.10.5`; numeric `startAt` removed; strict malformed and contradictory pagination failures.
-- Existing completed plan: `.agents/plans/done/2026-10-12-jira-discovery-pagination-plan.md` covers earlier numeric-pagination hardening. Its implementation changes must be reconciled, not blindly layered onto this token-based plan.
+- Existing completed plan: `.agents/done/2026-10-12-jira-discovery-pagination-plan.md` covers earlier numeric-pagination hardening. Its implementation changes must be reconciled, not blindly layered onto this token-based plan.
 - Existing worktree changes: `scripts/jira_ops.py`, `tests/unit/test_jira_ops.py`, and the existing pagination plan are already modified or untracked. Preserve them until scope and reconciliation are reviewed in Phase 1.1.
 - Conforma scope confirmed from repository usage: `component_catalog_ops.py` is used by `conforma-analyze` and `conforma-exception`, so its direct Jira search is included in Phase 2.6.
 - External contract evidence: Atlassian documents `/rest/api/3/search` as removed and `/rest/api/3/search/jql` as the replacement; the `jira` client added `enhanced_search_issues` in version 3.10.0.
@@ -448,5 +448,5 @@ Missing requested fields produce the listed `field_errors` entry and omit that n
 - Dependency: the declared floor is `3.10.5`, the currently locked and tested enhanced-search client release, avoiding known field-list concerns in 3.10.0.
 - Test policy: each changed executable branch and error handler must be covered, with line, branch, and callable coverage above 99%.
 - Pagination contract: raw payload shape, field mappings, terminal-state contradictions, token validation, duplicate identities, result schemas, and page audit keys are explicit in the phases above.
-- Repository policy: the plan is stored in `.agents/plans/`, does not add a new hook, does not use `--no-verify`, and leaves final completion pending user confirmation.
+- Repository policy: the plan is stored in `.agents/done/`, does not add a new hook, does not use `--no-verify`, and leaves final completion pending user confirmation.
 - Review gap closed: a fresh-context reviewer is an explicit implementation phase, and this plan is written so that reviewer can assess the final diff without relying on conversation history.

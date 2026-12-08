@@ -2,7 +2,7 @@
 
 Status: **IMPLEMENTED — FULL REPOSITORY VALIDATION BLOCKED BY UNRELATED TEST**
 
-Plan: [`.agents/plans/2026-10-06-conforma-jira-governance-plan.md`](../../../.agents/plans/2026-10-06-conforma-jira-governance-plan.md)
+Plan: [`.agents/in_progress/2026-10-06-conforma-jira-governance-plan.md`](../../../.agents/in_progress/2026-10-06-conforma-jira-governance-plan.md)
 
 ## Approved requirements
 

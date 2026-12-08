@@ -364,7 +364,7 @@ label, it must not transition a closed RHAI ticket.
 - Placeholder scan: no implementation step depends on an unspecified file, function, command, or expected result.
 - Type consistency: the plan uses the existing `reconcile_ticket()` result shape, `jira_ops.transition_issue(issue_key, transition_name)`, and `expected_status` verification parameter.
 - Review focus: each of the five listed failure modes has a concrete owner-test action.
-- Repository conflict resolved: the attachment's suggestion to store plans in a home-profile directory is superseded by this repository's AGENTS.md requirement for durable plans in `.agents/plans/`; the skill-specific outstanding item remains in `skills/conforma-analyze/todo/`. The repository's `ARCHITECTURE.md` and `CONTRIBUTING.md` requirements are included in Phase 1.1.
+- Repository conflict resolved: the attachment's suggestion to store plans in a home-profile directory is superseded by this repository's AGENTS.md requirement for durable plans in lifecycle folders; the skill-specific outstanding item remains in `skills/conforma-analyze/todo/`. The repository's `ARCHITECTURE.md` and `CONTRIBUTING.md` requirements are included in Phase 1.1.
 
 ## Handover
 

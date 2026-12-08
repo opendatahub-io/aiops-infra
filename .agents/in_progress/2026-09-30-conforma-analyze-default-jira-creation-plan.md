@@ -510,7 +510,7 @@ groups continue.
 
 **Files:**
 
-- Modify: `.agents/plans/2026-09-30-conforma-analyze-default-jira-creation-plan.md`
+- Modify: `.agents/in_progress/2026-09-30-conforma-analyze-default-jira-creation-plan.md`
 - Modify: `skills/conforma-analyze/todo/C12-default-jira-creation.md`
 - Create: `skills/conforma-analyze/done/C12-default-jira-creation.md` only after the user confirms completion
 

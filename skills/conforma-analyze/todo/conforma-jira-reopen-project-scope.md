@@ -2,7 +2,7 @@
 
 Status: **IMPLEMENTED — AWAITING USER CONFIRMATION**
 
-Plan: [Conforma Jira Reopen Project Scope Implementation Plan](../../../.agents/plans/2026-10-13-conforma-jira-reopen-project-scope-plan.md)
+Plan: [Conforma Jira Reopen Project Scope Implementation Plan](../../../.agents/done/2026-10-13-conforma-jira-reopen-project-scope-plan.md)
 
 Jira: [RHAIENG-6190 — improve conforma-analyze skill](https://redhat.atlassian.net/browse/RHAIENG-6190)
 

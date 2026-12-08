@@ -22,7 +22,7 @@ The instructions also depend on Claude Code concepts such as Bash descriptions a
 
 The write boundary is enforced mainly by the instructions. `skills/conforma-analyze/scripts/submit_resolution_guide.py` defaults `dry_run` to false, and `scripts/conforma_jira_ticket_ops.py create-jiras-for-conforma-violations` applies changes when `--dry-run` is absent. A caller can therefore reach a write path without the documented question unless the active run state is also checked by the scripts.
 
-There is already a pending Jira confirmation-gates plan at `.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md`. The implementation must reconcile its terminal decision states with this design. An automatic decision must be recorded as authorization by the explicit unattended policy, not misrepresented as a person's confirmation.
+There is already a pending Jira confirmation-gates plan at `.agents/done/2026-09-30-conforma-analyze-confirmation-gates-plan.md`. The implementation must reconcile its terminal decision states with this design. An automatic decision must be recorded as authorization by the explicit unattended policy, not misrepresented as a person's confirmation.
 
 The source inspected for this design is on `skill/conforma` at commit `d65a1c6`. The fetched `origin/main` branch does not contain the Conforma analysis skill. The original `skill/conforma` checkout has unrelated staged, unstaged, and untracked changes; those changes were preserved and must be reviewed before implementation. The implementation target and integration branch must be verified again when the implementation plan is prepared.
 

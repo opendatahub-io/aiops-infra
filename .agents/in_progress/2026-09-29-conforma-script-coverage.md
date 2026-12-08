@@ -75,7 +75,7 @@ flowchart TD
 - Consolidate tests only when equivalent behavior is demonstrable. Preserve distinct inputs, error paths, and assertions; record every consolidation in the handover.
 - Fix the existing path-reference failure before relying on full-suite results.
 - Update `CONTRIBUTING.md` with the 99% per-file requirement. Update relevant `README.md`, `SKILL.md`, or `AGENTS.md` files only when their purpose requires the new rule. Do not add Playwright tests because this is a Python script and unit-test gate.
-- Keep the plan in `.agents/plans/` and commit it with implementation changes. Do not create a plan-only commit or put the plan path in a commit message.
+- Keep the plan in `.agents/in_progress/` and commit its updates with implementation changes. Do not create a plan-only commit or put the plan path in a commit message.
 - The workflow-hardening plan is a separate feature plan. Its Python changes use this plan's dynamic gate; this plan does not duplicate its workflow-specific design or marker tests.
 
 ## Exact Discovery and Ownership Contracts
@@ -88,7 +88,7 @@ manifest:
    only `__init__.py`.
 2. Scan only live `SKILL.md`, `README.md`, `workflows/**/*.md`, and
    `references/**/*.md` below `skills/conforma*/`. Exclude `todo/`, `done/`,
-   `.agents/plans/`, and historical documents.
+   `.agents/todo/`, `.agents/in_progress/`, `.agents/done/`, and historical documents.
 3. Resolve literal repository-local `python3`, `python`, `python -m`, and
    script-path commands in those documents. Parse discovered Python files and
    resolve literal local imports, relative imports, module names, and literal
@@ -209,7 +209,7 @@ module name `_setup_env`.
 
 **Steps:**
 
-- [ ] Scan only live `SKILL.md`, `README.md`, `workflows/**/*.md`, and `references/**/*.md`; exclude `todo/`, `done/`, `.agents/plans/`, and historical documents.
+- [ ] Scan only live `SKILL.md`, `README.md`, `workflows/**/*.md`, and `references/**/*.md`; exclude `todo/`, `done/`, `.agents/todo/`, `.agents/in_progress/`, `.agents/done/`, and historical documents.
 - [ ] Resolve literal `python3`, `python`, `python -m`, and script-path commands in Markdown. Resolve literal local imports, relative imports, module names, and subprocess/exec script paths in Python.
 - [ ] Traverse the graph to a fixed point. Reject unresolved local literals, dynamic local dispatch, repository-escaping symlinks, and parse failures with source path, line, and expression.
 - [ ] Normalize every target to a repository-relative POSIX path and sort it before reporting.

@@ -129,7 +129,7 @@ pytest.
 **Files:**
 
 - Test: all affected unit tests and coverage configuration as required by the repository
-- Modify: `.agents/plans/2026-09-24-conforma-nightly-latest-comparison-plan.md`
+- Modify: `.agents/in_progress/2026-09-24-conforma-nightly-latest-comparison-plan.md`
 
 - [x] Run the focused fetch, generator, ledger, renderer, and presentation tests together.
 - [x] Run `pytest tests/unit/` and record the exact result.

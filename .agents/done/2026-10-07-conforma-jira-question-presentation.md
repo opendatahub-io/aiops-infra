@@ -28,7 +28,7 @@ The diagram is proposed in this document; implementation must preserve the order
 
 **Tech Stack:** Python, YAML context files, pytest, Markdown workflow contracts.
 
-**Spec:** Approved in-chat bounded design and decisions (2026-10-07): preserve the existing Jira producer, auto-continue when there are no proposed tickets, and store this plan in `.agents/plans/`.
+**Spec:** Approved in-chat bounded design and decisions (2026-10-07): preserve the existing Jira producer, auto-continue when there are no proposed tickets, and store this plan in the repository lifecycle folder.
 
 ## Current baseline and implementation contract
 
@@ -215,7 +215,7 @@ Accept only hunks belonging to this plan. If a hunk cannot be separated safely, 
 
 **Phase 1 Definition of Done:** The presenter has a tested `jira-creation` mode; it relays the persisted question exactly, handles zero proposals deterministically, fails closed for invalid previews, and the modified presenter script passes line, branch, and callable coverage above 99%.
 
-**Phase 1 handover:** Record the final preview shape, marker names, test commands/results, coverage result, and any deviations from this plan in the plan or a linked `.agents/plans/*-handover.md` file before Phase 2.
+**Phase 1 handover:** Record the final preview shape, marker names, test commands/results, coverage result, and any deviations from this plan in this document or a linked `.agents/done/*-handover.md` file before Phase 2.
 
 ---
 
@@ -354,7 +354,7 @@ Accept only hunks belonging to this plan. If a hunk cannot be separated safely, 
 - [ ] Give the reviewer the requirements: existing Jira producer unchanged unless necessary, presenter output authoritative, no-action branch, fail-closed errors, strict dry-run/presenter/write order, and 99%+ coverage.
 - [ ] Resolve every Critical and Important finding before declaring the implementation complete.
 - [ ] Update the final checklist statuses and record changed files, test results, coverage results, reviewer findings, resolved risks, and any follow-up TODO documents.
-- [ ] Keep this plan in `.agents/plans/`; do not move it into the skill's implementation files. If any follow-up TODO remains, create one separate Markdown document in the relevant skill's `todo/` directory.
+- [ ] Keep this plan in `.agents/done/`; do not move it into the skill's implementation files. If any follow-up TODO remains, create one separate Markdown document in the relevant skill's `todo/` directory.
 
 **Phase 3 Definition of Done:** The complete affected test suite and repository Conforma coverage gates pass; every modified script exceeds 99% line, branch, and callable coverage; an independent reviewer has assessed the final diff; all Critical and Important findings are resolved; and the handover records are complete.
 

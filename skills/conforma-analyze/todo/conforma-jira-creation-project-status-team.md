@@ -4,11 +4,11 @@ Status: **IN PROGRESS — PHASES 1 AND 2 IMPLEMENTATION**
 
 Jira: [RHAIENG-7627 — Show released versions by default in ORG Pulse](https://redhat.atlassian.net/browse/RHAIENG-7627)
 
-Plan: [`.agents/plans/2026-10-08-conforma-analyze-rhai-jira-creation-plan.md`](../../../.agents/plans/2026-10-08-conforma-analyze-rhai-jira-creation-plan.md)
+Plan: [`.agents/in_progress/2026-10-08-conforma-analyze-rhai-jira-creation-plan.md`](../../../.agents/in_progress/2026-10-08-conforma-analyze-rhai-jira-creation-plan.md)
 
 ## Confirmed Decisions
 
-- Keep the authoritative plan in `.agents/plans/`.
+- Keep the authoritative plan in `.agents/in_progress/` while implementation is active.
 - If creation succeeds but status or team verification fails, preserve the created Jira key as uncertain for reconciliation and never create a duplicate.
 - Always set the Jira Team field to `Rakesh's Team+`; component catalog ownership remains descriptive context only.
 - Preserve the discovered Konflux-component-to-Jira-component mapping in the Jira Components field; the fixed Team value must not replace it.

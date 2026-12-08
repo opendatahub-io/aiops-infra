@@ -12,7 +12,7 @@
 
 ## Decisions and Amendment Scope
 
-- The plan remains in `.agents/plans/` because the user explicitly selected a repository-local, tool-agnostic plan. Skill-specific outstanding work remains indexed under `skills/conforma-analyze/todo/`; completed work is archived under `skills/conforma-analyze/done/` only after the repository completion rule is satisfied.
+- This plan is in `.agents/in_progress/` under the repository's current plan lifecycle. Skill-specific outstanding work remains indexed under `skills/conforma-analyze/todo/`; completed work is archived under `skills/conforma-analyze/done/` only after the repository completion rule is satisfied.
 - The user requested that all existing worktree changes be committed together. The implementation commit therefore also contains the Enterprise Contract coverage work described by [conforma-analyze-enterprise-contract-coverage.md](conforma-analyze-enterprise-contract-coverage.md), the context-confirmation work recorded in [context-confirmation-completeness-gate.md](../../skills/conforma-analyze/todo/context-confirmation-completeness-gate.md), and their tests/TODO records. Those files are intentionally not accidental additions.
 - Enterprise Contract validation is enabled by default in the public `check_violations_coverage()` API. A caller that intentionally needs metadata-only coverage must pass `run_ec_validation=False`; the command-line workflow always uses the authoritative Enterprise Contract path.
 - Required stage failures are terminal. Slack unavailability, tooling `no_runs`, and the explicitly documented Jira-labelling planning failure are the only non-terminal exceptions.
@@ -170,7 +170,7 @@ branch, and callable requirements before this plan can be closed.
 - Modify: `tests/unit/test_conforma_analyze_violations_coverage_extended.py`
 - Modify: `skills/conforma-analyze/todo/open-merge-request-enterprise-contract-coverage.md`
 - Modify: `skills/conforma-analyze/workflows/full-analysis.md`
-- Modify: `.agents/plans/2026-09-29-conforma-workflow-small-model-hardening.md`
+- Modify: `.agents/in_progress/2026-09-29-conforma-workflow-small-model-hardening.md`
 
 **Definition of Done:** Enterprise Contract default behavior is explicit and tested, policy examples contain no hardcoded environment-specific host or cluster values, required failure handling is terminal except for documented optional cases, and the plan accurately records the combined user-requested commit scope.
 
@@ -331,7 +331,7 @@ The question block is omitted for `not_found` and `error`. The status marker is 
 
 - Create or modify: `tests/unit/test_conforma_analyze_present_conforma_output.py`
 - Create: `tests/unit/test_conforma_output_references.py`
-- Modify: `.agents/plans/2026-09-29-conforma-workflow-small-model-hardening.md`
+- Modify: `.agents/in_progress/2026-09-29-conforma-workflow-small-model-hardening.md`
 
 **Interfaces:**
 
@@ -339,7 +339,7 @@ The question block is omitted for `not_found` and `error`. The status marker is 
 - Produces: before/after evidence that the rename is complete and a durable handover for every phase.
 
 - [x] Before changing references, run the deterministic repository search and record its seven baseline matches in the phase handover.
-- [x] Add a reference-integrity test that scans exactly `scripts`, `skills`, `tests`, `docs`, and `.claude`, excludes `.git`, generated caches, `.agents/plans`, and itself, constructs the forbidden name without embedding it as one literal token, and fails when the removed filename or old command path appears.
+- [x] Add a reference-integrity test that scans exactly `scripts`, `skills`, `tests`, `docs`, and `.claude`, excludes `.git`, generated caches, `.agents/todo`, `.agents/in_progress`, `.agents/done`, and itself, constructs the forbidden name without embedding it as one literal token, and fails when the removed filename or old command path appears.
 - [x] Run the reference search before reference edits and rerun it after edits; the final scan is clean.
 - [x] Add tests for successful context persistence, error persistence, stale operational-context preservation, complete context rows, deferred values, self-service exception files, the reference-only Conforma documentation row, exact status/display/question markers, every implemented status route, malformed context failure, downstream guide compatibility through the existing guide tests, and the old-command absence.
 - [x] Run the focused resolver/context suite (`188 passed`), presenter/reference suite (`30 passed`), workflow/wrapper suite (`18 passed`), and combined focused suite (`236 passed`).
@@ -443,7 +443,7 @@ After each phase, update this plan’s checklist and add a concise handover note
 - **Full unit suite:** `2871 passed, 5 skipped, 1 failed`; the failure is the pre-existing `test_path_references.py` check for three unrelated broken links in `skills/conforma-remedy/todo/README.md`, `skills/conforma/TODO.md`, and `skills/conforma/todo/README.md`.
 - **Coverage:** New and modified workflow tests report `100%` line and branch coverage.
 - **Lint:** New tests pass Ruff. Broader Ruff still reports pre-existing findings in other modified files.
-- **Commit:** The all-worktree commit is being amended now; the amended commit message includes `.agents/plans/2026-09-29-conforma-workflow-small-model-hardening.md`.
+- **Commit:** The all-worktree commit is being amended now; the amended commit message includes `.agents/in_progress/2026-09-29-conforma-workflow-small-model-hardening.md`.
 - **Review:** Fresh-context reviewer found no Critical issues and identified Important findings; all listed amendments were applied and retested.
 - **Post-review focused tests:** `142 passed` for Enterprise Contract coverage tests; workflow/wrapper tests remain `18 passed`.
 - **Full-suite status after amendments:** `2872 passed, 5 skipped, 1 failed`; the single failure is the pre-existing broken path-reference check for three unrelated links in `skills/conforma-remedy/todo/README.md`, `skills/conforma/TODO.md`, and `skills/conforma/todo/README.md`.

@@ -2,7 +2,7 @@
 
 Status: **PLAN READY — AWAITING IMPLEMENTATION**
 
-Plan: [`.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md`](../../../.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md)
+Plan: [`.agents/done/2026-09-30-conforma-analyze-confirmation-gates-plan.md`](../../../.agents/done/2026-09-30-conforma-analyze-confirmation-gates-plan.md)
 
 ## Goal
 

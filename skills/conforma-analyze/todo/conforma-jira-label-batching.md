@@ -2,7 +2,7 @@
 
 Status: **PLAN READY — AWAITING IMPLEMENTATION**
 
-Plan: [2026-09-30-conforma-jira-label-batching-plan.md](../../../.agents/plans/2026-09-30-conforma-jira-label-batching-plan.md)
+Plan: [2026-09-30-conforma-jira-label-batching-plan.md](../../../.agents/todo/2026-09-30-conforma-jira-label-batching-plan.md)
 
 Review status: **REVIEWED 2026-09-30 — IMPLEMENTATION NOT STARTED**
 
@@ -43,7 +43,7 @@ set-then-verified.
 
 ## Confirmed decisions
 
-- Keep the durable plan in `.agents/plans/`.
+- Keep the durable plan in `.agents/todo/` until implementation starts.
 - Review only for now; Jira batching implementation is not started.
 - Retry each retryable Jira search, enrichment, update, and verification
   operation up to three total attempts, then fail.

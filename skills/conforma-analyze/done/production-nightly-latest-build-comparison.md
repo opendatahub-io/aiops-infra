@@ -2,7 +2,7 @@
 
 Status: **DONE**
 
-Implementation plan: [2026-09-24-conforma-nightly-latest-comparison-plan.md](../../../.agents/plans/2026-09-24-conforma-nightly-latest-comparison-plan.md)
+Implementation plan: [2026-09-24-conforma-nightly-latest-comparison-plan.md](../../../.agents/in_progress/2026-09-24-conforma-nightly-latest-comparison-plan.md)
 
 ## Goal
 

@@ -2,7 +2,7 @@
 
 Status: **DONE**
 
-Plan: [`.agents/plans/2026-09-30-conforma-analyze-default-jira-creation-plan.md`](../../../.agents/plans/2026-09-30-conforma-analyze-default-jira-creation-plan.md)
+Plan: [`.agents/in_progress/2026-09-30-conforma-analyze-default-jira-creation-plan.md`](../../../.agents/in_progress/2026-09-30-conforma-analyze-default-jira-creation-plan.md)
 
 Depends on: C14 — robust broad discovery and matching of existing Jira tickets
 

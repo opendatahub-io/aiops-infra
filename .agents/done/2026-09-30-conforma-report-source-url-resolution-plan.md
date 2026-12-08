@@ -84,7 +84,7 @@ flowchart TD
 - Test `tests/unit/test_resolve_release_context.py`: supported-location row, placeholder row, and no stale first-path link.
 - Test `tests/unit/test_conforma_analyze_guide_renderers.py`: fetched source path and SHA are reflected in the final link.
 - Test `tests/unit/test_conforma_analyze_generate_resolution_guide.py`: malformed and incomplete fetch metadata fail with the specified deterministic errors.
-- Keep `.agents/plans/2026-09-30-conforma-report-source-url-resolution-plan.md` as the durable plan and implementation handover.
+- Keep `.agents/done/2026-09-30-conforma-report-source-url-resolution-plan.md` as the durable plan and implementation handover.
 
 ## Phase 1 — Establish the Source URL Contract
 
@@ -225,7 +225,7 @@ The complete default test suite passes, strict coverage exceeds 99% for every mo
 ### Current Planning State
 
 - Scope confirmed by the user: source-URL workflow only.
-- Plan location confirmed by the user: `.agents/plans/`.
+- Plan location confirmed by the user: `.agents/done/` after integration and verification.
 - Existing implementation edits are present in the worktree but are not committed by this planning document.
 - Unrelated Jira and repository maintenance edits are preserved and excluded from this plan.
 

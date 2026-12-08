@@ -2,7 +2,7 @@
 
 Status: **IMPLEMENTED — AWAITING USER CONFIRMATION**
 
-Plan: [2026-10-13 Conforma footer and Jira label/reopen plan](../../../.agents/plans/2026-10-13-conforma-footer-and-jira-label-reopen-plan.md)
+Plan: [2026-10-13 Conforma footer and Jira label/reopen plan](../../../.agents/done/2026-10-13-conforma-footer-and-jira-label-reopen-plan.md)
 
 ## Requirement
 

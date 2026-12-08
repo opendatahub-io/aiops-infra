@@ -32,6 +32,6 @@ because the workflow already had recent report data to prefetch and analyze.
 - `skills/conforma-tooling-health/scripts/check_tooling_health.py`
 - `tests/unit/test_conforma_tooling_health_check_tooling_health.py`
 - `skills/conforma/todo/README.md`
-- `.agents/plans/2026-10-06-conforma-reporter-freshness-gate.md`
+- `.agents/done/2026-10-06-conforma-reporter-freshness-gate.md`
 
 No external systems were mutated.

@@ -1172,8 +1172,8 @@ The durable pre-existing worktree baseline captured before implementation is:
 
   | File | SHA-256 | Bytes |
   |---|---|---:|
-  | `.agents/plans/2026-09-30-conforma-jira-label-batching-plan.md` | `3d3bac6514772ab3fa0bcd7da1d3d98763297c70face7d3f0d046292aacbce49` | 24679 |
-  | `.agents/plans/2026-09-30-conforma-report-source-url-resolution-plan.md` | `7c9af504b5294a0ba4c3cb37cd5902a8f2fecfef81318ab7762d09fb7932931b` | 24034 |
+  | `.agents/todo/2026-09-30-conforma-jira-label-batching-plan.md` | `3d3bac6514772ab3fa0bcd7da1d3d98763297c70face7d3f0d046292aacbce49` | 24679 |
+  | `.agents/done/2026-09-30-conforma-report-source-url-resolution-plan.md` | `7c9af504b5294a0ba4c3cb37cd5902a8f2fecfef81318ab7762d09fb7932931b` | 24034 |
   | `.local/state/gh/device-id` | `afe268fa124d1cb1c357c1d5ca092bc44a4589d66650315711a4d972a211f764` | 36 |
   | `scripts/conforma_report_source_ops.py` | `432075135b7521697192c25acf04951ad980c5a54014e33568da13f59cc3afec` | 2287 |
   | `skills/conforma-analyze/todo/conforma-jira-label-batching.md` | `922f7a4d62ddc3879afe968d094948bf4fb05f0ee05dfe8ad94703413a6439ad` | 7687 |
@@ -1196,8 +1196,8 @@ The durable pre-existing worktree baseline captured before implementation is:
   `tests/unit/test_conforma_analyze_generate_resolution_guide.py`,
   `tests/unit/test_conforma_report_fetch_fetch_csv_reports.py`, and
   `tests/unit/test_resolve_release_context.py`.
-- Untracked: `.agents/plans/2026-09-30-conforma-jira-label-batching-plan.md`,
-  `.agents/plans/2026-09-30-conforma-report-source-url-resolution-plan.md`,
+- Untracked: `.agents/todo/2026-09-30-conforma-jira-label-batching-plan.md`,
+  `.agents/done/2026-09-30-conforma-report-source-url-resolution-plan.md`,
   `.local/state/gh/device-id`,
   `scripts/conforma_report_source_ops.py`,
   `skills/conforma-analyze/todo/conforma-jira-label-batching.md`,

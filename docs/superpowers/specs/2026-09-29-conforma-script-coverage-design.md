@@ -27,7 +27,7 @@ command documents
    excludes `__init__.py`, and excludes no other Python file.
 2. Scan only live `SKILL.md`, `workflows/**/*.md`, `references/**/*.md`, and
    skill `README.md` files below `skills/conforma*/`. Do not scan `todo/`,
-   `done/`, `.agents/plans/`, or historical documents. Resolve literal
+   `done/`, `.agents/todo/`, `.agents/in_progress/`, `.agents/done/`, or historical documents. Resolve literal
    repository-local `python3`, `python`, `python -m`, and script-path command
    references.
 3. Parse discovered Python files with the abstract syntax tree. Resolve

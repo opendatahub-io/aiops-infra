@@ -249,7 +249,7 @@ def test_search_issues_paginated_continues_when_total_is_capped(monkeypatch):
 - [ ] Record changed files and the final behavior in concise bullets.
 - [ ] Record all test and coverage commands with their outcomes.
 - [ ] Record reviewer feedback, fixes, and remaining risks.
-- [ ] Keep this plan in `.agents/plans/`; do not move it to a skill `done/` directory because this is shared Jira infrastructure work rather than a skill-specific TODO.
+- [ ] Keep this plan in `.agents/done/`; do not move it to a skill `done/` directory because this is shared Jira infrastructure work rather than a skill-specific TODO.
 - [ ] Do not mark the work as user-confirmed complete until the user explicitly confirms the result; green tests alone are insufficient under the attached guidelines.
 
 **Definition of Done:** The plan is a complete continuation document that lets a fresh agent resume from the last completed phase without relying on hidden conversation context.
@@ -279,4 +279,4 @@ def test_search_issues_paginated_continues_when_total_is_capped(monkeypatch):
 - Placeholder scan: No `TBD`, unspecified edge-case instruction, or “write tests for the above” placeholder remains.
 - Interface consistency: The existing `search_issues_paginated()` signature, `JiraSearchError` constructor, result keys, and test module path are used consistently throughout the plan.
 - Scope check: The change remains confined to one shared Jira primitive and its existing owner tests; no new subsystem or plan document is required.
-- Attached-guideline reconciliation: The repository’s `.agents/plans/` convention is used; the existing pre-commit hook and 99% coverage enforcement are verified rather than recreated; no unrelated documentation or hook changes are planned.
+- Attached-guideline reconciliation: The repository’s `.agents/todo/`, `.agents/in_progress/`, and `.agents/done/` lifecycle is used; the existing pre-commit hook and 99% coverage enforcement are verified rather than recreated; no unrelated documentation or hook changes are planned.

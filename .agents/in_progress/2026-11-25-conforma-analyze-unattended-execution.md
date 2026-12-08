@@ -59,7 +59,7 @@
 - **Source baseline:** `skill/conforma` at `d65a1c6bd9bda8dc68d6ca0b1c62b4f7070f1378`, after the required fetch. The feature worktree was created from this commit.
 - **Source branch tracking state:** The fetched `origin/skill/conforma` is at `3e5fd13`; local `skill/conforma` is 56 commits ahead. Do not push these commits or use the remote tracking branch as the source baseline.
 - **Integration target:** `skill/conforma`, because the fetched `origin/main` at `75ac1b3` does not contain the Conforma analysis skill or its workflow scripts. The target was verified before integration and fast-forwarded to the implementation commit.
-- **Existing related work:** `.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md` and `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md` describe fail-closed Jira confirmation state. This plan extends that state model with `unattended_policy_authorized`; implement the shared state model once, update the existing record to point here when implementation begins, and keep this as the sole active implementation plan for the combined authorization work.
+- **Existing related work:** `.agents/done/2026-09-30-conforma-analyze-confirmation-gates-plan.md` and `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md` describe fail-closed Jira confirmation state. This plan extends that state model with `unattended_policy_authorized`; implement the shared state model once, update the existing record to point here when implementation begins, and keep this as the sole active implementation plan for the combined authorization work.
 - **User worktree:** `/home/wznoinsk/dev/opendatahub-io/aiops-infra` is on `skill/conforma` at the same source commit and contains unrelated staged, unstaged, and untracked changes. The implementation worktree does not contain those edits. Inspect them before implementing overlapping paths and retain them for later integration.
 - **Specification state:** The approved design document is present but uncommitted in the owning worktree. Include it with the first green implementation unit; do not create a plan-only implementation commit.
 - **Plan start:** The user approved the plan and requested in-session implementation on 2026-11-25. This same plan is in `.agents/in_progress/`, and the existing skill TODO links here without a filename change.
@@ -119,7 +119,7 @@
 **Files:**
 
 - Read: `AGENTS.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md` in the owning worktree.
-- Read: `.agents/plans/2026-09-30-conforma-analyze-confirmation-gates-plan.md` and `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md`.
+- Read: `.agents/done/2026-09-30-conforma-analyze-confirmation-gates-plan.md` and `skills/conforma-analyze/todo/conforma-analyze-confirmation-gates.md`.
 - Read: all staged, unstaged, and untracked changes in `/home/wznoinsk/dev/opendatahub-io/aiops-infra` that touch files in the file map.
 - Modify: none.
 

@@ -281,7 +281,7 @@ task text is less specific, this addendum is authoritative.
 - Record git status and the complete diff before touching overlapping files.
 - Preserve existing user changes in AGENTS.md, CONTRIBUTING.md, the hook,
   coverage gate, tests, TODO index, and runtime state.
-- Keep this plan in .agents/plans/ and keep the feature TODO in
+- Keep this plan in `.agents/todo/` and keep the feature TODO in
   skills/conforma-analyze/todo/. Do not move either file to a harness-specific
   home directory.
 - This review request does not authorize Jira batching implementation or a
@@ -470,7 +470,7 @@ confirms completion.
 
 User decisions confirmed 2026-09-30:
 
-- Keep the plan under .agents/plans/.
+- Keep the plan under `.agents/todo/` until implementation starts.
 - Review only for now; implementation is not authorized by this review.
 - Retry each retryable Jira operation up to three attempts, then fail.
 - Use one confirmation for all Jira label operations.
