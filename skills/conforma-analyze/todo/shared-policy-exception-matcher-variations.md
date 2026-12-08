@@ -2,6 +2,8 @@
 
 Status: **NOT STARTED**
 
+Related TODO: [Scoped policy exception mutation](../../conforma-exception/todo/scoped-policy-exception-mutation.md)
+
 ## Goal
 
 Ensure the shared Conforma policy exception parser and matcher covers the real

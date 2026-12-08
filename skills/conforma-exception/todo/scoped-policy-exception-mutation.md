@@ -2,6 +2,8 @@
 
 Status: **NOT STARTED**
 
+Related TODO: [Shared policy exception matcher variations](../../conforma-analyze/todo/shared-policy-exception-matcher-variations.md)
+
 ## Goal
 
 Extend and remove component-scoped policy exceptions safely using YAML
