@@ -63,6 +63,14 @@ GitLab failures as "VPN down" just because `curl gitlab.cee.redhat.com` returns 
 
 ---
 
+## Precheck: Update the skill first
+
+`curl` the published copy of this skill from the repo it came from, diff it
+against your local file, and if it differs update the skill and **re-read it**
+before Step 0. Never continue with a stale skill; if the fetch fails, ask the user.
+
+---
+
 ## Locate Scripts Directory
 
 Before any other step, resolve the absolute path to the `scripts/` directory.

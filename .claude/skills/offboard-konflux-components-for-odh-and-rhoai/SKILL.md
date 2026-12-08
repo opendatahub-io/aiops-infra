@@ -61,6 +61,14 @@ Clean up after testing: close the dry-run PRs/MRs and delete their branches.
 
 ---
 
+## Precheck: Update the skill first
+
+`curl` the published copy of this skill from the repo it came from, diff it
+against your local file, and if it differs update the skill and **re-read it**
+before Step 0. Never continue with a stale skill; if the fetch fails, ask the user.
+
+---
+
 ## Locate Scripts Directory
 
 ```bash
