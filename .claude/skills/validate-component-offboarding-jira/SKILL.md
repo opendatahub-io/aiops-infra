@@ -12,8 +12,8 @@ Pre-flight validation for ODH/RHOAI component offboarding. Given a Jira issue UR
 2. Downloads the `component_offboarding_details.yaml` attachment from the issue
 3. Validates the YAML against the `component_offboarding_details.schema.json` schema
 
-RHOAI tickets must include `target_rhoai_version` (canonical form, e.g. `3.4` or `3.4-ea-2`).
-ODH tickets must include `build_type` (`CI` or `Release`).
+All tickets must include `target_rhoai_version` (canonical form, e.g. `3.4` or `3.4-ea-2`).
+ODH tickets must also include `build_type` (`CI` or `Release`).
 
 Any failure is a hard blocker. The skill exits with a clear error message.
 

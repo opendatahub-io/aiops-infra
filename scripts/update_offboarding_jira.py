@@ -30,6 +30,8 @@ Options:
   --clone-from SOURCE_ID        Clone SOURCE_ID to create a new issue (only valid when jira_url is "new")
   --target-project PROJECT_KEY  Project for the new clone (default: RHAI)
   --set-title TITLE             Set the issue summary/title
+  --target-version VERSION      Set the Jira Target Version field from a canonical
+                                RHOAI version (x.y or x.y-ea-n)
   --link-related JIRA_ID        Add a "relates to" link between this issue and JIRA_ID
   --set-reporter-to-current     Set the reporter to the currently authenticated user
   --add-label LABEL             Add a label (may be repeated; existing labels are preserved)
@@ -74,6 +76,7 @@ from pathlib import Path
 
 from jira import JIRA
 from jira.exceptions import JIRAError
+from jira_target_version import jira_target_version_name
 
 DEFAULT_JIRA_SERVER = "https://redhat.atlassian.net"
 DEFAULT_CREATE_PROJECT = "RHAI"
@@ -173,6 +176,71 @@ def set_description(jira: JIRA, issue, description: str) -> None:
     except JIRAError as e:
         print(f"ERROR: Failed to set description: {getattr(e, 'text', e)}", file=sys.stderr)
         sys.exit(1)
+
+
+def target_version_names(issue) -> set[str]:
+    """Return the names already set in the issue's Target Version field."""
+    values = getattr(issue.fields, "customfield_10855", None) or []
+    names = set()
+    for value in values:
+        name = value.get("name") if isinstance(value, dict) else getattr(value, "name", None)
+        if name:
+            names.add(name)
+    return names
+
+
+def set_target_version(jira: JIRA, issue, canonical_version: str) -> None:
+    """Set the Jira Target Version field from a canonical RHOAI version (x.y or x.y-ea-n).
+
+    Non-fatal: prints a warning and returns when the version cannot be mapped or
+    does not exist in the project, so the remaining updates still apply.
+    """
+    try:
+        target_name = jira_target_version_name(canonical_version)
+    except ValueError as e:
+        print(f"WARN: {e}. Set Target Version manually in Jira.", file=sys.stderr)
+        return
+
+    if target_name in target_version_names(issue):
+        print(f"  Target Version already set: {target_name}", file=sys.stderr)
+        return
+
+    project_key = issue.key.split("-")[0]
+    try:
+        versions = jira.project_versions(project_key)
+    except Exception as e:  # noqa: BLE001 - metadata is non-critical
+        print(
+            f"WARN: Could not list versions for {project_key} ({e}). "
+            "Set Target Version manually in Jira.",
+            file=sys.stderr,
+        )
+        return
+
+    version_ids = {version.name: str(version.id) for version in versions}
+    if target_name not in version_ids:
+        minor = target_name.split(" ", 1)[0]
+        candidates = sorted(
+            name
+            for name in version_ids
+            if name.startswith(f"{minor} ") and "RHOAI" in name
+        )
+        hint = f" Available RHOAI versions: {', '.join(candidates)}." if candidates else ""
+        print(
+            f"WARN: Target Version '{target_name}' not found in project "
+            f"{project_key}.{hint} Set it manually in Jira.",
+            file=sys.stderr,
+        )
+        return
+
+    try:
+        issue.update(update={"customfield_10855": [{"add": {"id": version_ids[target_name]}}]})
+        print(f"  Target Version added: {target_name}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - metadata is non-critical
+        print(
+            f"WARN: Could not set Target Version '{target_name}' ({e}). "
+            "Set it manually in Jira.",
+            file=sys.stderr,
+        )
 
 
 def link_related(jira: JIRA, issue, related_id: str) -> None:
@@ -364,6 +432,11 @@ def main() -> None:
         help="Set the issue summary/title",
     )
     parser.add_argument(
+        "--target-version",
+        metavar="VERSION",
+        help="Set the Jira Target Version field from a canonical RHOAI version (x.y or x.y-ea-n)",
+    )
+    parser.add_argument(
         "--set-description",
         metavar="TEXT",
         help="Set the issue description (plain text)",
@@ -415,14 +488,15 @@ def main() -> None:
         parser.error('--clone-from can only be used when jira_url is "new"')
 
     action_flags = [
-        args.set_title, args.set_description, args.link_related,
+        args.set_title, args.set_description, args.target_version, args.link_related,
         args.set_reporter_to_current, args.add_label, args.remove_label,
         args.comment, args.status, args.attach,
     ]
     if not clone_mode and not any(action_flags):
         parser.error(
-            "At least one of --set-title, --link-related, --set-reporter-to-current, "
-            "--add-label, --remove-label, --comment, --status, or --attach must be provided."
+            "At least one of --set-title, --target-version, --link-related, "
+            "--set-reporter-to-current, --add-label, --remove-label, --comment, "
+            "--status, or --attach must be provided."
         )
 
     jira = get_jira_client()
@@ -446,6 +520,8 @@ def main() -> None:
         set_title(jira, issue, args.set_title)
     if args.set_description:
         set_description(jira, issue, args.set_description)
+    if args.target_version:
+        set_target_version(jira, issue, args.target_version)
     if args.attach:
         attach_file(jira, issue, Path(args.attach))
     if args.add_label:
