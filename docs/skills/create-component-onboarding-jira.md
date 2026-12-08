@@ -36,7 +36,7 @@ A YAML file that drives every downstream onboarding skill. Key fields:
 | Label added | `yaml-attached`, `component-onboarding`, `disable-automated-onboarding` (new tickets and existing tickets updated by this skill) |
 | Comment | Summary of component, repo, branch, operator flag |
 | Description table | Populated with component name, repo, branch, Dockerfile, architectures |
-| Target Version | ODH: set from target RHOAI version (e.g. `3.6 EA2 RHOAI RELEASE`); RHOAI: set from derived `repo_branch` |
+| Target Version | Both: mapped from the canonical target RHOAI version to `x.y GA RHOAI RELEASE` or `x.y EA<n> RHOAI RELEASE` (RHOAI falls back to deriving it from `repo_branch` when no canonical version is passed) |
 
 When updating an existing Jira URL, its project is unchanged. For newly cloned tickets,
 `JIRA_CREATE_PROJECT_KEY` or the CLI `--target-project` option can override the default
