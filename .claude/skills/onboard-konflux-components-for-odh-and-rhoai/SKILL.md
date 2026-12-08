@@ -10,22 +10,9 @@ user-invocable: true
 
 # Onboard Konflux Components for ODH and RHOAI
 
-Orchestrates the complete component onboarding pipeline (idempotent re-run model):
-
-1. `validate-component-onboarding-jira` — fetch + validate Jira YAML
-2. `create-quay-repo` — GitLab MR to app-interface
-2b. `record-team-slack-handle` (`slack_handle`) — GitHub PR to rhods-devops-infra, publishing the component's team Slack handle to `team-slack-handles.yaml` **(both ODH and RHOAI; no dependencies, runs alongside quay — see RHOAIENG-85559)**
-3. `create-rhoai-delivery-repo` — GitLab MR to pyxis-repo-configs **(RHOAI only; prerequisite of krd)**
-4. `onboard-component-to-konflux-release-data` — GitLab MR to konflux-release-data **(after quay merges; also after delivery-repo for RHOAI)**
-5. `add-component-to-odh-konflux-central` **(ODH)** / `add-component-to-rhoai-konflux-central` + `create-pull-pipelines-in-rhoai-konflux-central` **(RHOAI; after krd merges)**
-6. `run-odh-konflux-onboarder-workflow` — triggered once krd+okc are both merged **(ODH only)**
-7. `integrate-component-with-bundle` — GitHub PR **(ODH: after onboarder_workflow; RHOAI: after okc and pull_pipelines merge — verifies both P02 push and P01 PR builds)**
-7b. `krd-release-plan` (`krd_rpa`) — GitLab MR to ReleasePlanAdmission **(RHOAI only; after okc merges, alongside bundle)**
-8. `integrate-component-with-odh-operator` — GitHub PR **(after bundle merges; if is_operator=true)**
-9. `update-rhoai-product-listing` — GitLab MR, triggered after delivery-repo merges **(RHOAI only)**
-10. `setup-auto-merge` — GitHub PR to rhods-devops-infra **(RHOAI only)**
-11. `enable-renovate-on-rhoai-component-repo` + deferred `sync-rhoai-renovate-configs` **(RHOAI only)**
-12. `register-component-repo-map` — GitHub PR to `konflux-central` **(final RHOAI action; waits for all applicable onboarding steps and verifies the mapping on main after merge)**
+Orchestrates the idempotent onboarding pipeline. See the execution steps below
+and `docs/skills/onboard-konflux-components-for-odh-and-rhoai.md` for the
+ODH/RHOAI step inventory and dependencies.
 
 **Re-run model:** invoke this skill any number of times for the same Jira URL.
 Each run checks Jira labels and PR/MR API status to determine what's already done,
@@ -40,7 +27,9 @@ No background nohup processes are used.
 
 ## Prerequisites
 
-**Jira:** `JIRA_USER_EMAIL`, `JIRA_API_TOKEN`
+**Jira:** `JIRA_USER_EMAIL`, `JIRA_API_TOKEN` for an account in
+`config/onboarding-jira-identities.yaml`. Only bot receipts are reusable;
+human-run checks are repeated on the next invocation.
 **GitLab (VPN required):** `GITLAB_USER`, `GITLAB_TOKEN` (api + write_repository scope)
 **GitHub:** `GITHUB_USER`, `GITHUB_TOKEN` (repo + actions:write scope)
 **OpenShift:** `EXT_OC_TOKEN` (external cluster — stone-prd-rh01, ODH builds), `INT_OC_TOKEN` (internal cluster — stone-prod-p02, RHOAI push builds), `P01_OC_TOKEN` (P01 cluster — stone-prod-p01, RHOAI pull-request builds) — each required only if no matching kubeconfig context is found for that cluster
@@ -129,21 +118,27 @@ Use it directly in all `jq` and `bash` calls — never reconstruct it by appendi
 
 ---
 
-## Step 3: Sub-skill — validate-component-onboarding-jira
+## Step 3: Server-side validation
 
-**Skip if** `steps.validate.status == "done"` in `pipeline_state.json`.
-
-> **There is NO `run_step_validate.sh` wrapper for this step.** Do NOT attempt to call one.
-> This step uses the full `validate-component-onboarding-jira` child skill with LLM reasoning.
-
-Invoke the validate skill directly:
+Run the preflight on **every invocation**, including resumed runs. It may reuse
+an authorized server-validation marker only when current inputs and the validator
+match a trusted receipt. Never trust `steps.validate.status`, `yaml-attached`, or
+local `validation-successful`. Local validation remains available for feedback.
 
 ```bash
-# Read the validate-component-onboarding-jira skill and follow its implementation.
-# The skill is at: ~/.claude/skills/validate-component-onboarding-jira/SKILL.md
-# Pass SCRIPTS_DIR so it resolves script paths correctly.
-export SCRIPTS_DIR="$SCRIPTS_DIR"
-# Then follow every step in the validate skill for: $JIRA_URL
+bash "$SCRIPTS_DIR/pipeline_state.sh" set \
+  --state "$PIPELINE_STATE" --step validate --field status --value "pending"
+```
+
+Invoke the central preflight from the current checkout:
+
+```bash
+if ! uv run --script "$SCRIPTS_DIR/server_onboarding_validation.py" \
+  --jira-url "$JIRA_URL" --workdir "$WORKDIR" \
+  --schema "${AIOPS_INFRA_DIR:-/tmp/aiops-infra}/schemas/component_onboarding_details.schema.json"; then
+  echo "ERROR: Server-side validation failed; onboarding writes are blocked." >&2
+  exit 1
+fi
 ```
 
 On success:
@@ -155,7 +150,9 @@ On success:
     --state "$PIPELINE_STATE" --step validate --field status --value "done"
   ```
 
-On failure: **hard blocker**. Display the child skill's error and stop.
+On any nonzero exit: **hard blocker**. Print the error and stop immediately; do
+not execute any onboarding steps or restore `validate` from Jira labels. A RHEL
+mismatch blocks until an allowlisted account removes its marker for the same inputs.
 
 ---
 
@@ -202,6 +199,13 @@ Ensure the Jira has a "clones" link to the product-specific onboarding template
 (covers tickets created outside the `create-component-onboarding-jira` skill):
 
 ```bash
+if ! uv run --script "$SCRIPTS_DIR/server_onboarding_validation.py" \
+  --jira-url "$JIRA_URL" --workdir "$WORKDIR" \
+  --schema "${AIOPS_INFRA_DIR:-/tmp/aiops-infra}/schemas/component_onboarding_details.schema.json" \
+  --verify-current; then
+  echo "ERROR: Validated inputs changed; onboarding writes are blocked." >&2
+  exit 1
+fi
 if [[ "$PRODUCT_CONTEXT" == "ODH" ]]; then
   TEMPLATE_ID="RHAI-58088"
 else
@@ -281,6 +285,18 @@ fi
 ---
 
 ## Step 7: Compute Unblocked Steps
+
+Before computing or executing any onboarding steps, recheck the current inputs:
+
+```bash
+if ! uv run --script "$SCRIPTS_DIR/server_onboarding_validation.py" \
+  --jira-url "$JIRA_URL" --workdir "$WORKDIR" \
+  --schema "${AIOPS_INFRA_DIR:-/tmp/aiops-infra}/schemas/component_onboarding_details.schema.json" \
+  --verify-current; then
+  echo "ERROR: Validated inputs changed; onboarding writes are blocked." >&2
+  exit 1
+fi
+```
 
 A step is **executable** this run if:
 1. Its `status` is `"pending"` (not `pr_raised`, `mr_raised`, `merged`, `done`, `skipped`, `closed`)

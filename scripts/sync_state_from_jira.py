@@ -62,9 +62,6 @@ LABEL_MAP: dict[str, tuple[str, str]] = {
     "tekton-pr-raised":             ("onboarder_workflow",  "pr_raised"),
     "onboarder-workflow-triggered": ("onboarder_workflow",  "pr_raised"),
     "tekton-pr-merged":             ("onboarder_workflow",  "done"),
-    # validate
-    "yaml-attached":             ("validate",         "done"),
-    "validation-successful":     ("validate",         "done"),
     "component-repo-map-verified": ("component_repo_map", "done"),
 }
 
