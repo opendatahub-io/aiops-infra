@@ -24,12 +24,18 @@ attachment, component commit and validator revision. The local success label
 never authorizes server execution. The server checks schema, branch consistency,
 Dockerfile digest/PQC and RHEL stage policy. A detected RHEL version mismatch
 sets `onboarding-rhel-version-mismatch` and blocks onboarding; an allowlisted
-user may approve that exact input revision by removing it. Other validation
+user may approve any RHEL-version mismatch, including builder and final runtime
+stages, for that exact input revision by removing it. Other validation
 errors cannot be approved by removing the mismatch label. If someone outside
 the allowlist removes it, the next check restores it and keeps onboarding
 blocked; failure to restore it also blocks the run. A changed input or
 validator requires fresh checks. The RHEL target defaults to 9; authorized
 target-version override labels are separate work.
+
+The Jira credentials must belong to an account in
+`config/onboarding-jira-identities.yaml`. An allowlisted human may run the
+preflight, but only configured bot accounts produce reusable receipts. A later
+run repeats Dockerfile validation if its only receipt was written by a human.
 
 ## Steps orchestrated
 

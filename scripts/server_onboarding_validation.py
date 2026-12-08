@@ -122,7 +122,7 @@ def check_dockerfile(inputs: dict, head: str | None = None) -> tuple[list[str], 
     except ValueError as exc:
         raise ValidationError(f"Cannot read Dockerfile: {exc}") from exc
     # The current policy defaults to RHEL 9. Label-based target overrides are
-    # implemented separately; do not accept an unverified YAML value as policy.
+    # separate; all stage-version mismatches require an authorized acknowledgement.
     errors = docker_policy.validate(content, Path(inputs["dockerfile_path"]).name,
                                     expected_major=9, target=os.environ.get("BUILD_TARGET") or None)
     mismatch_re = re.compile(r"^(?:Final runtime stage|Stage) \d+ \(.*\) uses RHEL/UBI \d+, but RHEL_VERSION is 9\.$")
@@ -290,13 +290,15 @@ def _matching_receipt(records: list[dict], fingerprint: dict, event: dict | None
 def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "server_validation_receipt.json").unlink(missing_ok=True)
+    authorized_caller = False
     try:
         allowed = authorization.allowed_accounts(IDENTITIES_FILE)
-        current_account = _identity(jira, allowed)
+        _identity(jira, allowed)
+        authorized_caller = True
         bot_config = yaml.safe_load(IDENTITIES_FILE.read_text(encoding="utf-8"))
         bot_accounts = frozenset(entry["account_id"] for entry in bot_config["bots"])
-        if current_account not in bot_accounts:
-            raise ValidationError("The central validation Jira account must be a configured automation bot")
+        # An allowlisted human may run the preflight, but only bot-authored
+        # receipts can authorize a later run to skip the Dockerfile checks.
         details = fetch_jira_details.fetch_issue_as_dict(jira, issue_key)
         (workdir / "component_onboarding_details.json").write_text(json.dumps(details, indent=2), encoding="utf-8")
         attachment = download_jira_attachment.find_attachment(jira, issue_key, ATTACHMENT_NAME)
@@ -386,14 +388,16 @@ def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
             set_label(jira, issue_key, True, "validation-failed")
         raise
     except (Exception, SystemExit) as exc:
-        with contextlib.suppress(Exception):
-            set_label(jira, issue_key, False)
-            set_label(jira, issue_key, False, "validation-successful")
-            set_label(jira, issue_key, True, "validation-failed")
+        if authorized_caller:
+            with contextlib.suppress(Exception):
+                set_label(jira, issue_key, False)
+                set_label(jira, issue_key, False, "validation-successful")
+                set_label(jira, issue_key, True, "validation-failed")
         detail = str(exc) if not isinstance(exc, SystemExit) else "A Jira fetch/download step failed; see job logs"
-        with contextlib.suppress(Exception):
-            jira.add_comment(issue_key, "Server-side onboarding validation failed. Onboarding is blocked.\n\n"
-                             + detail[:3000] + "\n\nCorrect the inputs and rerun onboarding.")
+        if authorized_caller:
+            with contextlib.suppress(Exception):
+                jira.add_comment(issue_key, "Server-side onboarding validation failed. Onboarding is blocked.\n\n"
+                                 + detail[:3000] + "\n\nCorrect the inputs and rerun onboarding.")
         raise ValidationError(detail) from exc
 
 

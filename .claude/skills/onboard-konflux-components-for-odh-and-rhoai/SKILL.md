@@ -27,7 +27,9 @@ No background nohup processes are used.
 
 ## Prerequisites
 
-**Jira:** `JIRA_USER_EMAIL`, `JIRA_API_TOKEN`
+**Jira:** `JIRA_USER_EMAIL`, `JIRA_API_TOKEN` for an account in
+`config/onboarding-jira-identities.yaml`. Only bot receipts are reusable;
+human-run checks are repeated on the next invocation.
 **GitLab (VPN required):** `GITLAB_USER`, `GITLAB_TOKEN` (api + write_repository scope)
 **GitHub:** `GITHUB_USER`, `GITHUB_TOKEN` (repo + actions:write scope)
 **OpenShift:** `EXT_OC_TOKEN` (external cluster — stone-prd-rh01, ODH builds), `INT_OC_TOKEN` (internal cluster — stone-prod-p02, RHOAI push builds), `P01_OC_TOKEN` (P01 cluster — stone-prod-p01, RHOAI pull-request builds) — each required only if no matching kubeconfig context is found for that cluster

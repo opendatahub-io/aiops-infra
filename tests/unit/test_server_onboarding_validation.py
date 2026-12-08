@@ -101,6 +101,36 @@ def test_authorized_current_validation_is_reused(environment):
     assert "validation-successful" in jira.labels
 
 
+def test_allowlisted_human_revalidates_and_bot_does_not_trust_human_receipt(environment, monkeypatch):
+    workdir, inputs = environment
+    _rhoai(inputs)
+    calls = []
+    monkeypatch.setattr(validation, "repository_snapshot", lambda _: "a" * 40)
+    monkeypatch.setattr(validation, "check_dockerfile", lambda *_: (calls.append("checked") or ([], [])))
+    jira = FakeJira()
+    jira.actor = "712020:393c254f-3c3c-4a2e-b904-02737931b1fb"
+    schema = ROOT / "schemas/component_onboarding_details.schema.json"
+    validation.run(jira, "RHAI-123", workdir, schema)
+    validation.run(jira, "RHAI-123", workdir, schema)
+    assert len(calls) == 2
+    jira.actor = "712020:233445fd-72e2-4191-82a9-eb41b5e5eae7"
+    validation.run(jira, "RHAI-123", workdir, schema)
+    assert len(calls) == 3
+    validation.run(jira, "RHAI-123", workdir, schema)
+    assert len(calls) == 3
+
+
+def test_unknown_jira_account_is_rejected(environment):
+    workdir, _ = environment
+    jira = FakeJira()
+    jira.actor = "not-allowed"
+    with pytest.raises(validation.ValidationError, match="not in the onboarding identity allowlist"):
+        validation.run(jira, "RHAI-123", workdir, ROOT / "schemas/component_onboarding_details.schema.json")
+    assert validation.SERVER_LABEL not in jira.labels
+    assert jira.events == []
+    assert jira.comments == []
+
+
 def test_invalid_attachment_blocks_without_success_marker(environment):
     workdir, inputs = environment
     inputs["inputs"].pop("repo_url")
@@ -312,6 +342,22 @@ def test_policy_validator_is_invoked_and_classifies_mismatch(monkeypatch):
               "context_path": ".", "dockerfile_path": "Dockerfile.konflux"}
     mismatches, other = validation.check_dockerfile(inputs, "a" * 40)
     assert any("Final runtime stage 0" in error for error in mismatches)
+    assert other == []
+
+
+@pytest.mark.parametrize("builder,runtime", [(8, 9), (8, 8), (9, 8)])
+def test_all_stage_version_mismatches_are_approvable(monkeypatch, builder, runtime):
+    digest = "0123456789abcdef" * 4
+    content = (f"FROM registry.redhat.io/ubi{builder}/ubi:{builder}.0@sha256:{digest} AS builder\n"
+               f"FROM registry.redhat.io/ubi{runtime}/ubi:{runtime}.0@sha256:{digest} AS runtime\n"
+               "RUN update-crypto-policies --set DEFAULT:PQ --no-reload\n")
+    monkeypatch.setattr(validation.docker_policy, "fetch", lambda _: content)
+    monkeypatch.setattr(validation.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    inputs = {"product_context": "RHOAI", "repo_url": "https://github.com/org/repo", "repo_branch": "rhoai-3.7",
+              "context_path": ".", "dockerfile_path": "Dockerfile.konflux"}
+    mismatches, other = validation.check_dockerfile(inputs, "a" * 40)
+    assert any("Stage 0" in error for error in mismatches) == (builder != 9)
+    assert any("Final runtime stage 1" in error for error in mismatches) == (runtime != 9)
     assert other == []
 
 
