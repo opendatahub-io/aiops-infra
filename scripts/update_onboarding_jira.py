@@ -6,6 +6,7 @@
 """Apply all onboarding-specific Jira metadata updates:
   - Strip template tokens from title, insert component name
   - Replace description table first data row with actual values
+  - Set the Target Version field to the matching RHOAI release version
   - Add component-onboarding, devops-onboarding, and disable-automated-onboarding labels
 
 Works for both ODH and RHOAI, and for both existing and newly-created Jira tickets.
@@ -22,8 +23,8 @@ import urllib.request
 from resolve_rhel_version import resolve_base_rhel_version
 
 
-def odh_jira_target_version(canonical_version: str) -> str:
-    """Map canonical RHOAI version (x.y or x.y-ea-n) to the ODH Jira Target Version name."""
+def jira_target_version_name(canonical_version: str) -> str:
+    """Map a canonical RHOAI version (x.y or x.y-ea-n) to the Jira Target Version name."""
     match = re.fullmatch(r"(\d+)\.(\d+)-ea-(\d+)", canonical_version)
     if match:
         return f"{match.group(1)}.{match.group(2)} EA{match.group(3)} RHOAI RELEASE"
@@ -31,9 +32,23 @@ def odh_jira_target_version(canonical_version: str) -> str:
     if match:
         return f"{match.group(1)}.{match.group(2)} GA RHOAI RELEASE"
     raise ValueError(
-        f"Cannot map '{canonical_version}' to ODH Jira Target Version "
+        f"Cannot map '{canonical_version}' to a Jira Target Version "
         "(expected canonical form x.y or x.y-ea-n)"
     )
+
+
+def canonical_version_from_repo_branch(repo_branch: str) -> str:
+    """Derive the canonical RHOAI version from a release branch name.
+
+    rhoai-3.7 -> 3.7
+    rhoai-3.7-ea.1 -> 3.7-ea-1
+    """
+    match = re.fullmatch(r"rhoai-(\d+\.\d+)(?:-ea\.(\d+))?", repo_branch)
+    if not match:
+        return ""
+    if match.group(2):
+        return f"{match.group(1)}-ea-{match.group(2)}"
+    return match.group(1)
 
 
 def jira_request(url, *, email, token, method="GET", data=None):
@@ -57,10 +72,16 @@ def main():
     p.add_argument("--short-description", default="")
     p.add_argument("--architectures", default="")
     p.add_argument(
+        "--target-version",
+        default="",
+        help="Canonical RHOAI version (x.y or x.y-ea-n) used to set the Jira Target Version "
+        "field (e.g. 3.6 -> '3.6 GA RHOAI RELEASE', 3.6-ea-2 -> '3.6 EA2 RHOAI RELEASE'). "
+        "Required for ODH; for RHOAI it falls back to --repo-branch when omitted.",
+    )
+    p.add_argument(
         "--target-rhoai-version",
         default="",
-        help="Canonical RHOAI version (x.y or x.y-ea-n). Required for ODH Target Version; "
-        "optional metadata for RHOAI.",
+        help="Deprecated alias for --target-version.",
     )
     p.add_argument("--base-rhel-version",
                    help="Resolved RHOAI base OS (legacy callers use the schema default)")
@@ -179,24 +200,33 @@ def main():
 
     # --- Set Target Version ---
     target_version_name = ""
-    if args.product_context == "ODH":
-        if not args.target_rhoai_version:
-            warnings.append(
-                "WARN: --target-rhoai-version not provided for ODH ticket. "
-                "Set Target Version manually in Jira."
-            )
-        else:
-            try:
-                target_version_name = odh_jira_target_version(args.target_rhoai_version)
-            except ValueError as exc:
-                warnings.append(f"WARN: {exc}. Set Target Version manually in Jira.")
-    elif args.product_context == "RHOAI":
-        target_version_name = args.repo_branch
+    canonical_version = args.target_version or args.target_rhoai_version
+    if not canonical_version and args.product_context == "RHOAI":
+        canonical_version = canonical_version_from_repo_branch(args.repo_branch)
+
+    if canonical_version:
+        try:
+            target_version_name = jira_target_version_name(canonical_version)
+        except ValueError as exc:
+            warnings.append(f"WARN: {exc}. Set Target Version manually in Jira.")
+    elif args.product_context == "ODH":
+        warnings.append(
+            "WARN: --target-version not provided for ODH ticket. "
+            "Set Target Version manually in Jira."
+        )
+    else:
+        warnings.append(
+            "WARN: Could not determine the target RHOAI version from --target-version "
+            f"or repo branch '{args.repo_branch}' "
+            "(expected canonical x.y or x.y-ea-n, or branch rhoai-x.y[-ea.n]). "
+            "Set Target Version manually in Jira."
+        )
 
     if target_version_name:
+        project_key = jira_id.split("-")[0]
         try:
             _, project_versions = jira_request(
-                f"{jira_server}/rest/api/2/project/{jira_id.split('-')[0]}/versions",
+                f"{jira_server}/rest/api/2/project/{project_key}/versions",
                 email=email, token=token,
             )
             valid_names = {v["name"] for v in project_versions}
@@ -210,9 +240,20 @@ def main():
                 else:
                     print(f"  Target Version already set: {target_version_name}")
             else:
+                minor_match = re.match(r"(\d+\.\d+)", target_version_name)
+                candidates = []
+                if minor_match:
+                    candidates = sorted(
+                        name for name in valid_names
+                        if name.startswith(f"{minor_match.group(1)} ") and "RHOAI" in name
+                    )
+                hint = (
+                    f" Available RHOAI versions: {', '.join(candidates)}."
+                    if candidates else ""
+                )
                 warnings.append(
-                    f"WARN: Target Version '{target_version_name}' not found in project. "
-                    f"Set it manually in Jira."
+                    f"WARN: Target Version '{target_version_name}' not found in project "
+                    f"{project_key}.{hint} Set it manually in Jira."
                 )
         except Exception as exc:
             warnings.append(f"WARN: Could not set Target Version '{target_version_name}' ({exc}). Set manually in Jira.")

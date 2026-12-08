@@ -733,7 +733,7 @@ Continue to Step 7c.
 
 Applies to both ODH and RHOAI, and to both Path A (existing Jira) and Path B (newly
 created Jira). Delegates all Jira metadata work to `update_onboarding_jira.py`, which
-handles: title cleanup, description table replacement, and label addition.
+handles: title cleanup, description table replacement, Target Version, and label addition.
 
 ```bash
 UPDATE_JIRA_ARGS=(
@@ -754,9 +754,10 @@ if [[ "$product_context" == "RHOAI" ]]; then
   )
 fi
 
-# ODH-only: pass target RHOAI version to populate Jira Target Version field
-if [[ "$product_context" == "ODH" ]]; then
-  UPDATE_JIRA_ARGS+=(--target-rhoai-version "$target_rhoai_version")
+# Pass the canonical target RHOAI version to populate the Jira Target Version field
+# (maps to "<x.y> GA RHOAI RELEASE" or "<x.y> EA<n> RHOAI RELEASE")
+if [[ -n "${target_rhoai_version:-}" ]]; then
+  UPDATE_JIRA_ARGS+=(--target-version "$target_rhoai_version")
 fi
 
 uv run --script scripts/update_onboarding_jira.py "$JIRA_URL" "${UPDATE_JIRA_ARGS[@]}"
