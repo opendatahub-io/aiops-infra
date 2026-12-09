@@ -27,7 +27,7 @@ def _details(**overrides) -> dict:
 
 class TestExpectedEntries:
     def test_primary_component_uses_source_and_delivery_repo_names(self):
-        repo, entries = mapping.expected_entries(_details())
+        repo, entries = mapping.expected_entries(_details(), "-rhel9")
         assert repo == "eval-hub"
         assert entries == {"odh-eval-hub": "rhoai/odh-eval-hub-rhel9"}
 
@@ -43,7 +43,7 @@ class TestExpectedEntries:
         assert mapping.canonical_component_name(versioned) == canonical
 
     def test_beta_uses_actual_beta_delivery_namespace(self):
-        _, entries = mapping.expected_entries(_details(release_category="Beta"))
+        _, entries = mapping.expected_entries(_details(release_category="Beta"), "-rhel9")
         assert entries["odh-eval-hub"] == "rhoai-beta/odh-eval-hub-rhel9"
 
     def test_additional_components_support_multi_component_sources(self):
@@ -53,7 +53,7 @@ class TestExpectedEntries:
                 {"component_name": "odh-eval-hub-inspectai", "image_repository": "rhoai/odh-eval-hub-inspectai-rhel9"},
             ]
         )
-        repo, entries = mapping.expected_entries(details)
+        repo, entries = mapping.expected_entries(details, "-rhel9")
         assert repo == "eval-hub"
         assert entries == {
             "odh-eval-hub": "rhoai/odh-eval-hub-rhel9",
@@ -100,3 +100,15 @@ class TestMapUpdates:
     def test_rejects_malformed_map(self):
         with pytest.raises(ValueError, match="expected an object"):
             mapping.update_map({"eval-hub": []}, "eval-hub", {"odh-eval-hub": "rhoai/x"})
+
+
+@pytest.mark.parametrize("suffix", ["-rhel9", "-rhel10"])
+def test_expected_entries_use_shared_image_repo_suffix(suffix):
+    _, entries = mapping.expected_entries(_details(), suffix)
+    assert entries == {"odh-eval-hub": f"rhoai/odh-eval-hub{suffix}"}
+
+
+@pytest.mark.parametrize("category", ["Beta", "DevPreview"])
+def test_preview_categories_use_beta_delivery_namespace(category):
+    _, entries = mapping.expected_entries(_details(release_category=category), "-rhel10")
+    assert entries == {"odh-eval-hub": "rhoai-beta/odh-eval-hub-rhel10"}

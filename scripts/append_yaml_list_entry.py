@@ -13,7 +13,7 @@ Usage:
 Example:
     python3 append_yaml_list_entry.py rhoai.yaml \
         --list-key repositories \
-        --value "registry.access.redhat.com/rhoai/my-component-rhel9"
+        --value "registry.access.redhat.com/rhoai/my-component${IMAGE_REPO_SUFFIX}"
 """
 import argparse
 import sys
