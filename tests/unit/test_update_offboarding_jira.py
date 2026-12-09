@@ -43,6 +43,7 @@ def issue(
     attachments: list[SimpleNamespace] | None = None,
     status: str = "Open",
     description: str | None = "Template description",
+    target_versions: list | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         key=key,
@@ -54,6 +55,7 @@ def issue(
             summary="Template summary",
             issuetype=SimpleNamespace(name="Task"),
             description=description,
+            customfield_10855=list(target_versions or []),
         ),
         update=Mock(name="issue.update"),
     )
@@ -70,6 +72,7 @@ def jira_double() -> SimpleNamespace:
         myself=Mock(name="jira.myself"),
         transitions=Mock(name="jira.transitions"),
         transition_issue=Mock(name="jira.transition_issue"),
+        project_versions=Mock(name="jira.project_versions"),
     )
 
 
@@ -312,6 +315,96 @@ class TestIssueMutations(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
             script.add_comment(jira, issue(), "comment")
         self.assertIn("Failed to post comment: comments denied", err.getvalue())
+
+
+TARGET_VERSIONS = [
+    SimpleNamespace(id="110548", name="3.7 GA RHOAI RELEASE"),
+    SimpleNamespace(id="113468", name="3.7 EA1 RHOAI RELEASE"),
+    SimpleNamespace(id="113469", name="3.8 EA1 RHOAI RELEASE"),
+]
+
+
+class TestTargetVersion(unittest.TestCase):
+
+    def test_maps_canonical_versions_to_jira_names(self):
+        cases = {
+            "3.7": "3.7 GA RHOAI RELEASE",
+            "3.7-ea-1": "3.7 EA1 RHOAI RELEASE",
+            "3.10-ea-12": "3.10 EA12 RHOAI RELEASE",
+        }
+        for canonical, expected in cases.items():
+            with self.subTest(canonical=canonical):
+                self.assertEqual(script.jira_target_version_name(canonical), expected)
+
+    def test_rejects_non_canonical_versions(self):
+        for value in ("rhoai-3.7", "3", "3.7-ea", "3.7.0"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                script.jira_target_version_name(value)
+
+    def test_adds_target_version_by_id(self):
+        jira = jira_double()
+        jira.project_versions.return_value = TARGET_VERSIONS
+        target = issue(key="RHAI-1")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            script.set_target_version(jira, target, "3.7-ea-1")
+        jira.project_versions.assert_called_once_with("RHAI")
+        target.update.assert_called_once_with(
+            update={"customfield_10855": [{"add": {"id": "113468"}}]}
+        )
+        self.assertIn("Target Version added: 3.7 EA1 RHOAI RELEASE", err.getvalue())
+
+    def test_skips_when_target_version_is_already_set(self):
+        jira = jira_double()
+        jira.project_versions.return_value = TARGET_VERSIONS
+        target = issue(target_versions=[{"id": "110548", "name": "3.7 GA RHOAI RELEASE"}])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            script.set_target_version(jira, target, "3.7")
+        target.update.assert_not_called()
+        self.assertIn("Target Version already set", err.getvalue())
+
+    def test_warns_and_lists_candidates_when_version_is_missing(self):
+        jira = jira_double()
+        jira.project_versions.return_value = TARGET_VERSIONS
+        target = issue(key="RHAI-1")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            script.set_target_version(jira, target, "3.8-ea-2")
+        target.update.assert_not_called()
+        message = err.getvalue()
+        self.assertIn("3.8 EA2 RHOAI RELEASE", message)
+        self.assertIn("3.8 EA1 RHOAI RELEASE", message)
+
+    def test_warns_on_non_canonical_version_without_lookup(self):
+        jira = jira_double()
+        target = issue()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            script.set_target_version(jira, target, "rhoai-3.7")
+        jira.project_versions.assert_not_called()
+        target.update.assert_not_called()
+        self.assertIn("Cannot map", err.getvalue())
+
+    def test_warns_when_version_listing_fails(self):
+        jira = jira_double()
+        jira.project_versions.side_effect = FakeJiraError("versions forbidden")
+        target = issue()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            script.set_target_version(jira, target, "3.7")
+        target.update.assert_not_called()
+        self.assertIn("Could not list versions", err.getvalue())
+
+    def test_cli_sets_target_version(self):
+        jira = jira_double()
+        jira.project_versions.return_value = TARGET_VERSIONS
+        target = issue()
+        jira.issue.return_value = target
+        with patch.object(script, "get_jira_client", return_value=jira), patch.object(
+            sys,
+            "argv",
+            ["update_offboarding_jira.py", "RHAI-1", "--target-version", "3.7"],
+        ), contextlib.redirect_stderr(io.StringIO()):
+            script.main()
+        target.update.assert_called_once_with(
+            update={"customfield_10855": [{"add": {"id": "110548"}}]}
+        )
 
 
 class TestAttachmentAndTransition(unittest.TestCase):

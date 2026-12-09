@@ -125,12 +125,12 @@ _If `product_context == ODH`:_
 
 → Store in `build_type`.
 
-_If `product_context == RHOAI`:_
-
 **Q2a — Target RHOAI version**
 > What is the target RHOAI version being offboarded?
 > Format: `x.y`, `x.y.0`, `x.y-eaN`, `x.y-ea-N`, `x.y-ea.N`, `x.y.0-eaN`, `x.y.0-ea-N`, or `x.y.0-ea.N`
 > Examples: `3.4`, `3.4.0`, `3.4-ea2`, `3.4-ea-2`, `3.4-ea.2`, `3.4.0-ea2`, `3.4.0-ea-2`, `3.4.0-ea.2`
+
+Asked for both ODH and RHOAI; it sets the Jira Target Version field.
 
 → Validate against regex: `^\d+\.\d+(?:\.0)?(?:-?ea[-.]?\d+)?$`
   Re-ask if the input does not match, showing the valid examples above.
@@ -170,7 +170,7 @@ Component offboarding details collected:
 
   product_context          : <value>
   build_type               : <value or N/A>   # only shown for ODH
-  target_rhoai_version     : <value or N/A>   # only shown for RHOAI
+  target_rhoai_version     : <value>           # shown for ODH and RHOAI
   component_name           : <value>
   repo_url                 : <value>
   is_operator              : <value>
@@ -192,14 +192,11 @@ YAML_ARGS=(
   --product-context "$product_context"
   --component-name "$component_name"
   --repo-url "$repo_url"
+  --target-rhoai-version "$target_rhoai_version"
 )
 
 if [[ "$product_context" == "ODH" ]]; then
   YAML_ARGS+=(--build-type "$build_type")
-fi
-
-if [[ "$product_context" == "RHOAI" ]]; then
-  YAML_ARGS+=(--target-rhoai-version "$target_rhoai_version")
 fi
 
 [[ "$is_operator" == "true" ]] && YAML_ARGS+=(--is-operator)
@@ -240,6 +237,7 @@ On failure: display errors, ask user to correct, or stop.
 ```bash
 uv run --script scripts/update_offboarding_jira.py "$JIRA_URL" \
   --attach "$YAML_PATH" \
+  --target-version "$target_rhoai_version" \
   --add-label "offboarding-yaml-attached" \
   --add-label "component-offboarding" \
   --link-related "$PARENT_FEATURE_ID" \
@@ -287,6 +285,7 @@ echo "New Jira created: $NEW_JIRA_URL"
 ```bash
 uv run --script scripts/update_offboarding_jira.py "$JIRA_URL" \
   --attach "$YAML_PATH" \
+  --target-version "$target_rhoai_version" \
   --add-label "offboarding-yaml-attached" \
   --add-label "component-offboarding" \
   --comment "component_offboarding_details.yaml has been generated and attached to this ticket.

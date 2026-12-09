@@ -10,7 +10,7 @@ against the JSON schema.
 |-------|--------|
 | Jira attachment | `component_offboarding_details.yaml` must be present |
 | JSON schema | YAML is validated against `schemas/component_offboarding_details.schema.json` |
-| RHOAI required fields | `target_rhoai_version` in canonical form (`3.4` or `3.4-ea-2`) |
+| Required fields | `target_rhoai_version` in canonical form (`3.4` or `3.4-ea-2`) |
 | ODH required fields | `build_type` (`CI` or `Release`) |
 
 Any failure is a hard blocker. The ticket is labelled `validation-failed` with a

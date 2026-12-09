@@ -18,7 +18,7 @@ A YAML file that drives every downstream offboarding skill. Key fields:
 | `product_context` | `ODH` or `RHOAI` |
 | `component_name` | `odh-my-component` |
 | `repo_url` | `https://github.com/org/repo` |
-| `target_rhoai_version` | `3.5` or `3.5-ea-1` *(RHOAI only)* |
+| `target_rhoai_version` | `3.5` or `3.5-ea-1` |
 | `build_type` | `CI` or `Release` *(ODH only)* |
 | `is_operator` | `true` / `false` |
 
@@ -32,6 +32,7 @@ RHOAI versions are accepted in several forms (`3.4`, `3.4.0`, `3.4-ea2`, `3.4-ea
 | New ticket (no URL given) | Clones [`RHAI-60331`](https://redhat.atlassian.net/browse/RHAI-60331) into `RHAI` by default; links to the parent feature; sets reporter to current user |
 | Attachment | Uploads `component_offboarding_details.yaml` to the ticket |
 | Labels added | `offboarding-yaml-attached`, `component-offboarding` |
+| Target Version | Set to `<x.y> GA RHOAI RELEASE` or `<x.y> EA<n> RHOAI RELEASE` from `target_rhoai_version` |
 | Comment | Summary of component, product, repo, operator flag |
 | Summary | `[Offboarding] Konflux Offboarding <component> (<product>)` |
 

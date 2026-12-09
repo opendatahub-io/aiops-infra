@@ -12,7 +12,8 @@
         "product_context",
         "component_name",
         "repo_url",
-        "is_operator"
+        "is_operator",
+        "target_rhoai_version"
       ],
       "additionalProperties": false,
       "properties": {
@@ -35,7 +36,7 @@
         },
         "target_rhoai_version": {
           "type": "string",
-          "description": "Target RHOAI release version in canonical form x.y or x.y-ea-n (required when product_context is RHOAI)",
+          "description": "Target RHOAI release version in canonical form x.y or x.y-ea-n",
           "pattern": "^\\d+\\.\\d+(-ea-\\d+)?$"
         },
         "build_type": {
@@ -56,15 +57,6 @@
           },
           "then": {
             "required": ["build_type"]
-          }
-        },
-        {
-          "if": {
-            "properties": { "product_context": { "const": "RHOAI" } },
-            "required": ["product_context"]
-          },
-          "then": {
-            "required": ["target_rhoai_version"]
           }
         }
       ]

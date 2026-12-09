@@ -73,7 +73,8 @@ or attach YAML to an existing ticket:
 The skill asks for:
 
 - **product** — `ODH` or `RHOAI`
-- **ODH:** build type (`CI` / `Release`) · **RHOAI:** target version (`3.4`, `3.4-ea-2`, …)
+- **ODH:** build type (`CI` / `Release`)
+- **target version** — the RHOAI release being offboarded (`3.4`, `3.4-ea-2`, …)
 - **component name** — must start with `odh-`
 - **GitHub repo URL**
 - **operator?** — yes/no
