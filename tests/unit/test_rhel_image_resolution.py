@@ -19,7 +19,7 @@ def run(script, *args):
     return subprocess.run([sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("major", ["9"])
+@pytest.mark.parametrize("major", ["9", "10"])
 def test_suffix_resolver_accepts_schema_enum_values(major):
     result = run("resolve_rhel_version.py", "--product-context", "RHOAI", "--base-rhel-version", f"rhel{major}")
     assert result.returncode == 0, result.stderr
@@ -27,11 +27,11 @@ def test_suffix_resolver_accepts_schema_enum_values(major):
     assert f"IMAGE_REPO_SUFFIX=-rhel{major}" in result.stdout
 
 
-@pytest.mark.parametrize("major", ["8", "10", "11", "123"])
+@pytest.mark.parametrize("major", ["8", "11", "123"])
 def test_suffix_resolver_rejects_values_outside_schema_enum(major):
     result = run("resolve_rhel_version.py", "--product-context", "RHOAI", "--base-rhel-version", f"rhel{major}")
     assert result.returncode != 0
-    assert "allowed values: rhel9" in result.stderr
+    assert "allowed values: rhel9, rhel10" in result.stderr
 
 
 def test_resolver_uses_temporary_rhel9_placeholder():

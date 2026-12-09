@@ -121,11 +121,17 @@ def check_dockerfile(inputs: dict, head: str | None = None) -> tuple[list[str], 
         content = docker_policy.fetch(source)
     except ValueError as exc:
         raise ValidationError(f"Cannot read Dockerfile: {exc}") from exc
-    # The current policy defaults to RHEL 9. Label-based target overrides are
-    # separate; all stage-version mismatches require an authorized acknowledgement.
+    # Validate the Dockerfile against the RHEL major the ticket declares. Schema
+    # validation already constrained the enum, so a mismatch here means the
+    # Dockerfile and the declared target disagree; those stay approvable only
+    # through an authorized mismatch-label removal.
+    declared_major = re.fullmatch(r"rhel([1-9][0-9]*)", inputs.get("base_rhel_version") or "rhel9")
+    if declared_major is None:
+        raise ValidationError("inputs.base_rhel_version is not a supported rhel<major> value")
+    expected_major = int(declared_major.group(1))
     errors = docker_policy.validate(content, Path(inputs["dockerfile_path"]).name,
-                                    expected_major=9, target=os.environ.get("BUILD_TARGET") or None)
-    mismatch_re = re.compile(r"^(?:Final runtime stage|Stage) \d+ \(.*\) uses RHEL/UBI \d+, but RHEL_VERSION is 9\.$")
+                                    expected_major=expected_major, target=os.environ.get("BUILD_TARGET") or None)
+    mismatch_re = re.compile(r"^(?:Final runtime stage|Stage) \d+ \(.*\) uses RHEL/UBI \d+, but RHEL_VERSION is \d+\.$")
     mismatch = [error for error in errors if mismatch_re.fullmatch(error)]
     other_errors = [error for error in errors if not mismatch_re.fullmatch(error)]
     command = [sys.executable, str(SCRIPT_DIR / "check_dockerfile_digests.py"),
@@ -308,8 +314,6 @@ def run(jira: JIRA, issue_key: str, workdir: Path, schema: Path) -> None:
         inputs = check_schema(target, schema)
         check_branch(inputs)
         head = repository_snapshot(inputs)
-        if inputs["product_context"] == "RHOAI" and inputs.get("base_rhel_version", "rhel9") != "rhel9":
-            raise ValidationError("RHEL target overrides require authorized policy resolution, which is not enabled")
         fingerprint = {"issue": issue_key, "attachment_id": str(attachment.id),
                        "attachment_sha256": attachment_hash, "component_head": head,
                        "validator_sha256": _validator_fingerprint(schema)}

@@ -367,8 +367,8 @@ def test_policy_validator_is_invoked_and_classifies_mismatch(monkeypatch):
     assert other == []
 
 
-@pytest.mark.parametrize("builder,runtime", [(8, 9), (8, 8), (9, 8)])
-def test_all_stage_version_mismatches_are_approvable(monkeypatch, builder, runtime):
+@pytest.mark.parametrize("builder,runtime,declared", [(8, 9, 9), (8, 8, 9), (9, 8, 9), (10, 10, 10), (9, 10, 10), (10, 9, 10)])
+def test_all_stage_version_mismatches_are_approvable(monkeypatch, builder, runtime, declared):
     digest = "0123456789abcdef" * 4
     content = (f"FROM registry.redhat.io/ubi{builder}/ubi:{builder}.0@sha256:{digest} AS builder\n"
                f"FROM registry.redhat.io/ubi{runtime}/ubi:{runtime}.0@sha256:{digest} AS runtime\n"
@@ -376,11 +376,37 @@ def test_all_stage_version_mismatches_are_approvable(monkeypatch, builder, runti
     monkeypatch.setattr(validation.docker_policy, "fetch", lambda _: content)
     monkeypatch.setattr(validation.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""))
     inputs = {"product_context": "RHOAI", "repo_url": "https://github.com/org/repo", "repo_branch": "rhoai-3.7",
-              "context_path": ".", "dockerfile_path": "Dockerfile.konflux"}
+              "context_path": ".", "dockerfile_path": "Dockerfile.konflux",
+              "base_rhel_version": f"rhel{declared}"}
     mismatches, other = validation.check_dockerfile(inputs, "a" * 40)
-    assert any("Stage 0" in error for error in mismatches) == (builder != 9)
-    assert any("Final runtime stage 1" in error for error in mismatches) == (runtime != 9)
+    assert any("Stage 0" in error for error in mismatches) == (builder != declared)
+    assert any("Final runtime stage 1" in error for error in mismatches) == (runtime != declared)
     assert other == []
+
+
+@pytest.mark.parametrize("declared,runtime,expected_clean", [("rhel10", 10, True), ("rhel10", 9, False)])
+def test_check_dockerfile_honours_declared_base_rhel_version(monkeypatch, declared, runtime, expected_clean):
+    digest = "0123456789abcdef" * 4
+    content = f"FROM registry.redhat.io/ubi{runtime}/ubi:{runtime}.0@sha256:{digest} AS runtime\n"
+    monkeypatch.setattr(validation.docker_policy, "fetch", lambda _: content)
+    monkeypatch.setattr(validation.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    inputs = {"product_context": "RHOAI", "repo_url": "https://github.com/org/repo", "repo_branch": "rhoai-3.7",
+              "context_path": ".", "dockerfile_path": "Dockerfile.konflux", "base_rhel_version": declared}
+    mismatches, other = validation.check_dockerfile(inputs, "a" * 40)
+    assert (mismatches == [] and other == []) == expected_clean
+    if not expected_clean:
+        assert other == []
+        assert any("RHEL_VERSION is 10" in error for error in mismatches)
+
+
+def test_check_dockerfile_defaults_missing_version_to_rhel9(monkeypatch):
+    digest = "0123456789abcdef" * 4
+    content = f"FROM registry.redhat.io/ubi9/ubi:9.0@sha256:{digest} AS runtime\n"
+    monkeypatch.setattr(validation.docker_policy, "fetch", lambda _: content)
+    monkeypatch.setattr(validation.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    inputs = {"product_context": "RHOAI", "repo_url": "https://github.com/org/repo", "repo_branch": "rhoai-3.7",
+              "context_path": ".", "dockerfile_path": "Dockerfile.konflux"}
+    assert validation.check_dockerfile(inputs, "a" * 40) == ([], [])
 
 
 def test_history_paginates_and_fails_on_missing_author():
