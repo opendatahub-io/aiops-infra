@@ -125,6 +125,14 @@ class TestComponentRepoMapState(unittest.TestCase):
         )
 
 
+class TestValidationLabels(unittest.TestCase):
+    def test_labels_never_restore_validation(self):
+        state = {"steps": {"validate": {"status": "pending"}}}
+        changes = sync.sync_labels(state, ["yaml-attached", "validation-successful", "server-validation-successful"])
+        self.assertEqual(state["steps"]["validate"]["status"], "pending")
+        self.assertEqual(changes, [])
+
+
 class TestMainRestoresSkip(unittest.TestCase):
     def test_fresh_state_with_label_becomes_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

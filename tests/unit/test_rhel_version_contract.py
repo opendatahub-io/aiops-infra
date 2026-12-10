@@ -32,7 +32,7 @@ def payload(product='RHOAI'):
     return {'inputs': fields}
 
 
-@pytest.mark.parametrize('os', [None, 'rhel9'])
+@pytest.mark.parametrize('os', [None, 'rhel9', 'rhel10'])
 def test_schema_accepts_legacy_and_supported_os(os):
     data = payload()
     if os is not None:
@@ -87,12 +87,12 @@ def test_odh_stays_unsuffixed_and_rejects_explicit_os():
 @pytest.mark.parametrize('script,args', [
     ('derive_quay_vars.sh', ['--product-context', 'RHOAI', '--component-name', 'odh-example']),
     ('parse_rhoai_version.sh', ['--version', '3.7'])])
-@pytest.mark.parametrize('os', ['', 'rhel-invalid', '10', 'rhel10', 'rhel10-extra', 'rhel10;echo injected', 'rhel11', 'rhel123'])
+@pytest.mark.parametrize('os', ['', 'rhel-invalid', '10', 'rhel10-extra', 'rhel10;echo injected', 'rhel11', 'rhel123'])
 def test_helpers_fail_on_invalid_os(script, args, os):
     assert shell(script, *args, '--base-rhel-version', os).returncode != 0
 
 
-@pytest.mark.parametrize('product,os', [('RHOAI', None), ('RHOAI', 'rhel9'), ('ODH', None)])
+@pytest.mark.parametrize('product,os', [('RHOAI', None), ('RHOAI', 'rhel9'), ('RHOAI', 'rhel10'), ('ODH', None)])
 def test_generator_round_trip(tmp_path, product, os):
     out = tmp_path / 'component_onboarding_details.yaml'
     args = []
@@ -114,7 +114,7 @@ def test_generator_round_trip(tmp_path, product, os):
         assert 'base_rhel_version' not in data['inputs']
 
 
-@pytest.mark.parametrize('os', [None, 'rhel9'])
+@pytest.mark.parametrize('os', [None, 'rhel9', 'rhel10'])
 def test_component_parser_persists_resolved_contract(tmp_path, os):
     data = payload()
     if os is not None:
@@ -243,7 +243,7 @@ def test_non_ga_version_identities_are_os_free(version, identity, branch):
     assert 'REPOSITORY_NAME=rhoai/odh-example-rhel9\n' in result.stdout
 
 
-@pytest.mark.parametrize('os', ['rhel8', 'rhel10', 'rhel11', 'rhel123', 'rhel-invalid', ''])
+@pytest.mark.parametrize('os', ['rhel8', 'rhel11', 'rhel123', 'rhel-invalid', ''])
 def test_generator_rejects_versions_outside_schema_enum(tmp_path, os):
     out = tmp_path / 'onboarding.yaml'
     args = []
@@ -254,7 +254,7 @@ def test_generator_rejects_versions_outside_schema_enum(tmp_path, os):
                              '--output', str(out), '--slack-team-handle', 'ai-core-platform',
                              *args, '--base-rhel-version', os], capture_output=True, text=True)
     assert result.returncode != 0
-    assert 'allowed values: rhel9' in result.stderr
+    assert 'allowed values: rhel9, rhel10' in result.stderr
     assert not out.exists()
 
 
@@ -269,5 +269,5 @@ def test_generator_os_input_cannot_add_yaml_fields(tmp_path):
                              '--output', str(out), '--slack-team-handle', 'ai-core-platform',
                              *args, '--base-rhel-version', value], capture_output=True, text=True)
     assert result.returncode != 0
-    assert 'allowed values: rhel9' in result.stderr
+    assert 'allowed values: rhel9, rhel10' in result.stderr
     assert not out.exists()

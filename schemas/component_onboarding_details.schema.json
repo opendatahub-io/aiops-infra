@@ -26,8 +26,8 @@
         },
         "base_rhel_version": {
           "type": "string",
-          "enum": ["rhel9"],
-          "description": "RHOAI base OS major. Currently the resolver defaults missing legacy values to rhel9; ODH must omit this field."
+          "enum": ["rhel9", "rhel10"],
+          "description": "RHOAI base OS major the component's final runtime stage must use. Onboarding automation appends the matching image repository suffix (-rhel9 or -rhel10). The resolver defaults missing legacy values to rhel9; ODH must omit this field."
         },
         "component_name": {
           "type": "string",

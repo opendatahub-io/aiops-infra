@@ -388,14 +388,16 @@ Print: `repo_branch auto-set to: <repo_branch>`
   > For RHOAI components, the Dockerfile name must contain the string `Dockerfile.konflux`
   > (e.g. `Dockerfile.konflux`, `docker/Dockerfile.konflux.cuda`)
 
-**Q7.5 — RHOAI base version (RHOAI only; skip for ODH)**
+**Q7.5 — RHOAI base RHEL version (RHOAI only; skip for ODH)**
 
-Ask the user:
-> What RHEL major does the Dockerfile's final runtime `FROM` use? Currently supported: `rhel9`.
-> Press Enter to use the current `rhel9` placeholder if you cannot determine it.
+Mandatory for RHOAI and never inferred from the component name: it sets the image
+repository suffix and drives the Dockerfile policy check.
 
-Use the resolver to validate the answer against the schema enum. If the user presses
-Enter, use the current `rhel9` placeholder:
+> Which RHEL major does the Dockerfile's final runtime `FROM` use?
+> Options: `rhel9`, `rhel10` (RHOAI 3.7+ supports mixed RHEL 9 / RHEL 10 components).
+> Press Enter only if you cannot determine it — the legacy `rhel9` placeholder is assumed.
+
+Validate against the schema enum, never a hardcoded list. On Enter, keep `rhel9`:
 
 ```bash
 BASE_RHEL_VERSION="${user_base_rhel_version:-rhel9}"
@@ -405,8 +407,10 @@ BASE_RHEL_VERSION=$(printf '%s\n' "$BASE_IMAGE_RESOLUTION" \
   | sed -n 's/^BASE_RHEL_VERSION=//p' | tail -1)
 ```
 
-- Store the resolver's value in `base_rhel_version`. If it rejects the user's input,
-  show the error and ask again using the values in the schema's `base_rhel_version.enum`.
+- Store the resolver's value in `base_rhel_version`. If it rejects the input, show the
+  error and ask again using the schema's `base_rhel_version.enum`.
+- On Enter, say `rhel9` was assumed and that server validation blocks the ticket when
+  the Dockerfile's final runtime stage is not RHEL 9.
 - Do not add `base_rhel_version` for ODH.
 
 **Q8 — Modular operator**

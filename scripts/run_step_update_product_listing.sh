@@ -60,7 +60,7 @@ eval "$OS_VARS"
 # DevPreview (Beta) components use the rhoai-beta product line in Pyxis.
 # Appending -beta to the image name is rejected by cicada validation.
 PRODUCT_LINE="rhoai"
-[[ "$RELEASE_CATEGORY" == "Beta" ]] && PRODUCT_LINE="rhoai-beta"
+[[ "$RELEASE_CATEGORY" == "Beta" || "$RELEASE_CATEGORY" == "DevPreview" ]] && PRODUCT_LINE="rhoai-beta"
 
 PRODUCT_LISTING_ENTRY="registry.access.redhat.com/${PRODUCT_LINE}/${COMPONENT_NAME}${IMAGE_REPO_SUFFIX}"
 
