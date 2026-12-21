@@ -100,3 +100,82 @@ class TestMapUpdates:
     def test_rejects_malformed_map(self):
         with pytest.raises(ValueError, match="expected an object"):
             mapping.update_map({"eval-hub": []}, "eval-hub", {"odh-eval-hub": "rhoai/x"})
+
+
+@pytest.fixture
+def tekton(monkeypatch, tmp_path):
+    """Exercise the same CLI used for both preflight and post-merge validation."""
+    from io import BytesIO
+
+    details = tmp_path / "details.yaml"
+    details.write_text(json.dumps(_details(repo_branch="rhoai-3.7", target_rhoai_version="3.7")))
+    path = tmp_path / "map.json"
+    path.write_text(json.dumps({"eval-hub": {"odh-eval-hub": "IMAGE_FROM_TEKTON"}}))
+    pipeline = {
+        "kind": "PipelineRun",
+        "metadata": {"labels": {"appstudio.openshift.io/component": "odh-eval-hub-v3-7"}},
+        "spec": {"params": [{"name": "output-image", "value": "quay.io/rhoai/odh-eval-hub-rhel9:{{target_branch}}"}]},
+    }
+    requests = []
+
+    def fetch(request, timeout):
+        requests.append(request.full_url)
+        return BytesIO(json.dumps(pipeline).encode())
+
+    monkeypatch.setattr(mapping, "urlopen", fetch)
+    monkeypatch.setattr(sys, "argv", ["map", "--details", str(details), "--map-file", str(path)])
+    return path, pipeline, requests
+
+
+@pytest.mark.parametrize("suffix", [":{{target_branch}}", "@sha256:" + "a" * 64, ""])
+def test_dynamic_image_verifies_and_preserves_marker(tekton, capsys, suffix):
+    path, pipeline, requests = tekton
+    pipeline["spec"]["params"][0]["value"] = "quay.io/rhoai/odh-eval-hub-rhel9" + suffix
+    original = path.read_bytes()
+    assert mapping.main() == 0
+    assert capsys.readouterr().out.strip() == "already-correct"
+    sys.argv.append("--verify")
+    assert mapping.main() == 0
+    assert capsys.readouterr().out.strip() == "verified"
+    assert path.read_bytes() == original
+    assert requests == [
+        "https://api.github.com/repos/red-hat-data-services/eval-hub/contents/"
+        ".tekton/odh-eval-hub-v3-7-push.yaml?ref=rhoai-3.7"
+    ] * 2
+
+
+@pytest.mark.parametrize("problem", ["missing", "duplicate", "label", "repository", "registry", "unavailable"])
+def test_dynamic_image_rejects_unverified_output(tekton, monkeypatch, problem):
+    path, pipeline, _ = tekton
+    original = path.read_bytes()
+    params = pipeline["spec"]["params"]
+    if problem == "missing":
+        params.clear()
+    elif problem == "duplicate":
+        params.append(params[0])
+    elif problem == "label":
+        pipeline["metadata"]["labels"]["appstudio.openshift.io/component"] = "odh-eval-hub-v3-6"
+    elif problem == "repository":
+        params[0]["value"] = "quay.io/rhoai/another-image:latest"
+    elif problem == "registry":
+        params[0]["value"] = "example.com/rhoai/odh-eval-hub-rhel9:latest"
+    else:
+        def unavailable(request, timeout):
+            raise OSError("unavailable")
+
+        monkeypatch.setattr(mapping, "urlopen", unavailable)
+    assert mapping.main() == 1
+    sys.argv.append("--verify")
+    assert mapping.main() == 1
+    assert path.read_bytes() == original
+
+
+def test_static_mapping_does_not_fetch_unrelated_dynamic_images(tekton):
+    path, _, requests = tekton
+    path.write_text(json.dumps({"eval-hub": {
+        "odh-eval-hub": "rhoai/odh-eval-hub-rhel9",
+        "odh-other": "IMAGE_FROM_TEKTON",
+    }}))
+    sys.argv.append("--verify")
+    assert mapping.main() == 0
+    assert not requests
