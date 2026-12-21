@@ -19,7 +19,7 @@ Orchestrates the complete component onboarding pipeline (idempotent re-run model
 4. `onboard-component-to-konflux-release-data` — GitLab MR to konflux-release-data **(after quay merges; also after delivery-repo for RHOAI)**
 5. `add-component-to-odh-konflux-central` **(ODH)** / `add-component-to-rhoai-konflux-central` + `create-pull-pipelines-in-rhoai-konflux-central` **(RHOAI; after krd merges)**
 6. `run-odh-konflux-onboarder-workflow` — triggered once krd+okc are both merged **(ODH only)**
-7. `integrate-component-with-bundle` — GitHub PR **(ODH: after onboarder_workflow; RHOAI: after okc and pull_pipelines merge — verifies both P02 push and P01 PR builds)**
+7. `integrate-component-with-bundle` — GitHub PR **(ODH: after onboarder_workflow; RHOAI: after okc and pull_pipelines merge — verifies both P02 push and configured PR builds)**
 7b. `krd-release-plan` (`krd_rpa`) — GitLab MR to ReleasePlanAdmission **(RHOAI only; after okc merges, alongside bundle)**
 8. `integrate-component-with-odh-operator` — GitHub PR **(after bundle merges; if is_operator=true)**
 9. `update-rhoai-product-listing` — GitLab MR, triggered after delivery-repo merges **(RHOAI only)**
@@ -43,7 +43,7 @@ No background nohup processes are used.
 **Jira:** `JIRA_USER_EMAIL`, `JIRA_API_TOKEN`
 **GitLab (VPN required):** `GITLAB_USER`, `GITLAB_TOKEN` (api + write_repository scope)
 **GitHub:** `GITHUB_USER`, `GITHUB_TOKEN` (repo + actions:write scope)
-**OpenShift:** `EXT_OC_TOKEN` (external cluster — stone-prd-rh01, ODH builds), `INT_OC_TOKEN` (internal cluster — stone-prod-p02, RHOAI push builds), `P01_OC_TOKEN` (P01 cluster — stone-prod-p01, RHOAI pull-request builds) — each required only if no matching kubeconfig context is found for that cluster
+**OpenShift:** `EXT_OC_TOKEN` (external cluster — stone-prd-rh01, ODH builds), `INT_OC_TOKEN` (internal cluster — stone-prod-p02, RHOAI push and P02 PR builds), `P01_OC_TOKEN` (P01 cluster — stone-prod-p01, P01 PR builds) — each required only if no matching kubeconfig context is found for that cluster
 **Tools:** `uv`, `git`, `oc`, `skopeo`, `yamllint`, `jq`, `kustomize` (or `kubectl`)
 
 Optional overrides: `APP_INTERFACE_REPO_URL`, `KONFLUX_RELEASE_DATA_REPO_URL`,
@@ -356,8 +356,6 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8a2: record-team-slack-handle (step key: `slack_handle`)
 
 **Execute if** `slack_handle` is in `UNBLOCKED_STEPS`.
@@ -370,8 +368,6 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8b: create-rhoai-delivery-repo (step key: `delivery_repo`, RHOAI only)
 
 **Execute if** `delivery_repo` is in `UNBLOCKED_STEPS` and `PRODUCT_CONTEXT == "RHOAI"`.
@@ -383,12 +379,10 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8c: onboard-component-to-konflux-release-data (step key: `krd`)
 
 RHOAI registers both P01 and P02; an existing P02 Component alone is not completion.
-PR builds select P01 and push builds select P02. Both use the same versioned
+PR builds default to P01. Power components can select P02 for both builds. Both use the same versioned
 `build-pipeline-<component>-<version>` name, provisioned separately on each cluster
 from its versioned Component. Do not copy service-account tokens between clusters.
 ODH registration is unchanged.
@@ -401,8 +395,6 @@ ODH registration is unchanged.
 OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/run_step_krd.sh" --jira-url "$JIRA_URL")
 EXIT_CODE=$?
 ```
-
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
 
 ### Step 8d: add-component-to-*-konflux-central (step key: `okc`)
 
@@ -420,8 +412,6 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8e: create-pull-pipelines-in-rhoai-konflux-central (step key: `pull_pipelines`, RHOAI only)
 
 **Execute if** `pull_pipelines` is in `UNBLOCKED_STEPS` and `PRODUCT_CONTEXT == "RHOAI"`.
@@ -435,8 +425,6 @@ Writes `pipelineruns/<repo-name>/.tekton/<component-name>-pull-request.yaml` and
 
 Versioned fields come from `target_rhoai_version` through `parse_rhoai_version.sh`; the image repository suffix comes from `base_rhel_version` (legacy tickets default to RHEL 9). For `3.6` the PipelineRun uses application `rhoai-v3-6`, component `<component>-v3-6`, service account `build-pipeline-<component>-v3-6`, image `quay.io/rhoai/<component><image_repo_suffix>:on-pr-{{pull_request_number}}`, retention `30d`, `additional-labels` (`version=on-pr-{{revision}}`, `io.openshift.tags=<component>`), and an on-CEL pull-request/issue-comment trigger. Pull-request builds are hardcoded to `linux/x86_64` and `linux-m2xlarge/arm64`; the push PipelineRun keeps the ticket's `architectures`. Both templates are rendered by `scripts/render_rhoai_pipelinerun.sh`, so they cannot drift. An older `target_rhoai_version` such as `3.5` keeps that older version's identifiers (`rhoai-v3-5`). Details and the pipeline-reference CEL are in `docs/skills/create-pull-pipelines-in-rhoai-konflux-central.md`.
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8f: integrate-component-with-bundle (step key: `bundle`)
 
 **Execute if** `bundle` is in `UNBLOCKED_STEPS` (RHOAI waits for both `okc` and `pull_pipelines`).
@@ -446,9 +434,7 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Before raising the bundle PR, this step verifies the most recent P02 push build. For RHOAI it then calls `scripts/verify_pr_build.sh`, which creates a temporary `DO NOT MERGE` PR in the component repository, waits for the P01 pull-request build, verifies success, and closes the PR and branch. A failed or still-running build blocks bundle integration. On timeout the temporary PR is left open and recorded in `<workdir>/pr_build_verify.json` so the next run reuses it.
-
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
+Before raising the bundle PR, this step verifies the most recent P02 push build. For RHOAI it then calls `scripts/verify_pr_build.sh`, which creates a temporary `DO NOT MERGE` PR in the component repository, waits for the pull-request build on the cluster selected by its PipelineRun trigger (P01 by default, P02 for Spyre), verifies success, and closes the PR and branch. A failed or still-running build blocks bundle integration. On timeout the temporary PR is left open and recorded in `<workdir>/pr_build_verify.json` so the next run reuses it.
 
 ### Step 8g: integrate-component-with-odh-operator (step key: `operator`)
 
@@ -458,8 +444,6 @@ Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
 OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/run_step_integrate_operator.sh" --jira-url "$JIRA_URL")
 EXIT_CODE=$?
 ```
-
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
 
 ### Step 8h: krd-release-plan (step key: `krd_rpa`, RHOAI only)
 
@@ -474,8 +458,6 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8i: update-rhoai-product-listing (step key: `product_listing`, RHOAI only)
 
 **Execute if** `product_listing` is in `UNBLOCKED_STEPS` and `PRODUCT_CONTEXT == "RHOAI"`.
@@ -487,8 +469,6 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8j: setup-auto-merge (step key: `auto_merge`, RHOAI only)
 
 **Execute if** `auto_merge` is in `UNBLOCKED_STEPS` and `PRODUCT_CONTEXT == "RHOAI"`.
@@ -498,8 +478,6 @@ OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/
 EXIT_CODE=$?
 ```
 
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
-
 ### Step 8k: enable-renovate-on-rhoai-component-repo (step key: `renovate`, RHOAI only)
 
 **Execute if** `renovate` is in `UNBLOCKED_STEPS` and `PRODUCT_CONTEXT == "RHOAI"`.
@@ -508,8 +486,6 @@ Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
 OUTPUT=$(WORKDIR="$WORKDIR" PIPELINE_STATE="$PIPELINE_STATE" bash "$SCRIPTS_DIR/run_step_enable_renovate.sh" --jira-url "$JIRA_URL")
 EXIT_CODE=$?
 ```
-
-Follows general exit contract. Exit 0 sets `NEW_PRS_RAISED="true"`.
 
 ### Step 8l: register-component-repo-map (step key: `component_repo_map`, RHOAI only)
 

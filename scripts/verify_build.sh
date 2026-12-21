@@ -4,7 +4,7 @@
 # Called by run_step_integrate_bundle.sh before raising the bundle PR.
 # 1. Queries KubeArchive on P02 for the most recent push/incoming build.
 # 2. For RHOAI, creates a temporary PR against the component repository,
-#    waits for the P01 pull-request build, and verifies it succeeded.
+#    waits for the pull-request build, and verifies it succeeded.
 #
 # Exit codes:
 #   0  Builds verified (succeeded)
@@ -152,7 +152,7 @@ Build URL: ${BUILD_URL}
 Proceeding with pull-request build verification and bundle integration." || true
   fi
 
-  # RHOAI pull-request builds run on P01. Verify them in the same bundle step
+  # Verify RHOAI pull-request builds on their configured cluster
   # so a broken PR build blocks onboarding before the bundle PR is raised.
   if [[ "$PRODUCT_CONTEXT" == "RHOAI" ]]; then
     [[ -z "$REPO_URL" ]] && {
