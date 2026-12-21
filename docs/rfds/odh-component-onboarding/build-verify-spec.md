@@ -4,8 +4,8 @@
 
 After the Tekton pipeline definition PRs are merged, PipelinesAsCode triggers
 builds on the Konflux clusters. Onboarding must not be marked complete without
-checking that those builds actually succeed. RHOAI now builds pull requests on
-P01 and pushes on P02, so both must be verified.
+checking that those builds actually succeed. RHOAI builds pushes on P02 and pull requests on
+P01 or P02. Verify both builds even when they share a cluster.
 
 The verification runs inside the existing `bundle` step
 (`run_step_integrate_bundle.sh` → `verify_build.sh`) before the bundle PR is
@@ -27,8 +27,12 @@ raised. There is no separate `build_verify` state-machine step.
 | Build | Cluster | Token | Namespace | UI domain |
 |-------|---------|-------|-----------|-----------|
 | ODH push | `stone-prd-rh01` | `EXT_OC_TOKEN` | `open-data-hub-tenant` | `stone-prd-rh01.pg1f.p1.openshiftapps.com` |
-| RHOAI push | `stone-prod-p02` | `INT_OC_TOKEN` | `rhoai-tenant` | `stone-prod-p02.hjvn.p1.openshiftapps.com` |
-| RHOAI PR | `stone-prod-p01` | `P01_OC_TOKEN` | `rhoai-tenant` | `stone-prod-p01.wcfb.p1.openshiftapps.com` |
+| RHOAI push or P02 PR | `stone-prod-p02` | `INT_OC_TOKEN` | `rhoai-tenant` | `stone-prod-p02.hjvn.p1.openshiftapps.com` |
+| RHOAI P01 PR | `stone-prod-p01` | `P01_OC_TOKEN` | `rhoai-tenant` | `stone-prod-p01.wcfb.p1.openshiftapps.com` |
+
+The verifier reads `konflux_cluster` from the PR PipelineRun CEL annotation on
+its base branch. A missing predicate defaults to P01. Unsupported or ambiguous
+cluster predicates stop verification before a temporary PR is created.
 
 `login_to_konflux_cluster.sh` supports `external`, `internal`, and `p01`.
 
@@ -83,7 +87,7 @@ RHOAI only. Called by `verify_build.sh` after the push build succeeds.
    if the file is not present yet.
 2. Create a temporary branch and commit `.onboarding-build-verify/<JIRA>.txt`.
 3. Open a PR titled `DO NOT MERGE: Konflux pull-request build verification for <JIRA>`.
-4. Poll KubeArchive on P01 (default timeout 1800s, interval 30s) for the
+4. Poll KubeArchive on the selected cluster (default timeout 1800s, interval 30s) for the
    matching pull-request PipelineRun.
 5. On success: post the build URL to Jira, close the PR, delete the branch, and
    exit 0.
@@ -97,7 +101,7 @@ RHOAI only. Called by `verify_build.sh` after the push build succeeds.
 
 1. `scripts/render_rhoai_pipelinerun.sh` — shared PR/push PipelineRun renderer.
 2. `scripts/verify_build.sh` — push verification; calls PR verification for RHOAI.
-3. `scripts/verify_pr_build.sh` — temporary-PR creation, P01 polling, cleanup.
+3. `scripts/verify_pr_build.sh` — temporary-PR creation, cluster selection and polling, cleanup.
 4. `scripts/login_to_konflux_cluster.sh` — P01 login support.
 5. `scripts/init_pipeline.sh` — `bundle` depends on `okc` and `pull_pipelines`
    for RHOAI.

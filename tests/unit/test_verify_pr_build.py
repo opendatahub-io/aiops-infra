@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -25,7 +27,10 @@ def _mock_bin(tmp_path: Path) -> Path:
         """
         #!/usr/bin/env bash
         case "$*" in
-          "whoami --show-server") echo "https://api.stone-prod-p01.wcfb.p1.openshiftapps.com:6443" ;;
+          "login --server="*)
+            [[ "$3" == "--token=test-internal" ]] || exit 1
+            echo "${2#--server=}" > "$TMPDIR/server" ;;
+          "whoami --show-server") cat "$TMPDIR/server" 2>/dev/null || echo "https://api.stone-prod-p01.wcfb.p1.openshiftapps.com:6443" ;;
           "whoami --show-token") echo "test-token" ;;
           "whoami") echo "tester" ;;
           *) exit 0 ;;
@@ -37,6 +42,9 @@ def _mock_bin(tmp_path: Path) -> Path:
         bin_dir / "uv",
         """
         #!/usr/bin/env bash
+        if [[ "$3" == */pr_build_cluster.py ]]; then
+          exec "$TEST_PYTHON" "$3"
+        fi
         echo "$*" >> "${UV_LOG:?}"
         exit 0
         """,
@@ -67,7 +75,10 @@ def _mock_bin(tmp_path: Path) -> Path:
             body='{"default_branch":"main"}'
             ;;
           "GET "*"/contents/.tekton/odh-sample-pull-request.yaml?ref=main")
-            body='{}'
+            body="{\"content\":\"${PIPELINE_B64}\"}"
+            ;;
+          "GET "*"/contents/.tekton/odh-sample-pull-request.yaml?ref=rhoai-3.7")
+            status=404
             ;;
           "GET "*"/pulls?state=open&per_page=100")
             body='[]'
@@ -122,7 +133,20 @@ def _mock_bin(tmp_path: Path) -> Path:
     return bin_dir
 
 
-def _run(tmp_path: Path, *, pr_status: str, timeout: str = "5"):
+def _run(
+    tmp_path: Path,
+    *,
+    pr_status: str,
+    timeout: str = "5",
+    trigger: str = 'konflux_cluster == "stone-prod-p01"',
+    branch: str = "main",
+):
+    pipeline = f"""kind: PipelineRun
+metadata:
+  annotations:
+    pipelinesascode.tekton.dev/on-cel-expression: |-
+      {trigger}
+"""
     bin_dir = _mock_bin(tmp_path)
     workdir = tmp_path / "work"
     curl_log = tmp_path / "curl.log"
@@ -133,6 +157,10 @@ def _run(tmp_path: Path, *, pr_status: str, timeout: str = "5"):
     env.update(
         {
             "PATH": f"{bin_dir}:{env['PATH']}",
+            "PIPELINE_B64": base64.b64encode(pipeline.encode()).decode(),
+            "TEST_PYTHON": sys.executable,
+            "INT_OC_TOKEN": "test-internal",
+            "P01_OC_TOKEN": "",
             "GITHUB_TOKEN": "test-token",
             "CURL_LOG": str(curl_log),
             "UV_LOG": str(uv_log),
@@ -158,7 +186,7 @@ def _run(tmp_path: Path, *, pr_status: str, timeout: str = "5"):
             "--repo-url",
             "https://github.com/red-hat-data-services/sample",
             "--repo-branch",
-            "main",
+            branch,
             "--workdir",
             str(workdir),
         ],
@@ -202,3 +230,30 @@ def test_timeout_keeps_pr_for_retry_and_retry_reuses_it(tmp_path: Path):
     assert calls.count("POST https://api.github.com/repos/red-hat-data-services/sample/pulls") == 0
     assert "DELETE https://api.github.com/repos/red-hat-data-services/sample/git/refs/heads/" in calls
     assert "update_jira_issue.py" in second_uv.read_text(encoding="utf-8")
+
+
+def test_p02_trigger_on_main_after_release_branch_fallback(tmp_path: Path):
+    result, _, log, jira = _run(
+        tmp_path, pr_status="True", branch="rhoai-3.7",
+        trigger='konflux_cluster == "stone-prod-p02" && event == "pull_request"',
+    )
+    assert result.returncode == 0, result.stderr
+    domain = "stone-prod-p02.hjvn.p1.openshiftapps.com"
+    assert (tmp_path / "server").read_text().strip() == f"https://api.{domain}:6443"
+    assert f"kubearchive-api-server-product-kubearchive.apps.{domain}" in log.read_text()
+    assert f"https://konflux-ui.apps.{domain}/" in result.stdout
+    assert "on stone-prod-p02" in jira.read_text()
+    assert "DELETE " in log.read_text()
+
+
+def test_legacy_trigger_defaults_to_p01(tmp_path: Path):
+    result, _, log, _ = _run(tmp_path, pr_status="True", trigger='event == "pull_request"')
+    assert result.returncode == 0, result.stderr
+    assert "apps.stone-prod-p01.wcfb" in log.read_text()
+
+
+def test_unknown_cluster_stops_before_creating_pr(tmp_path: Path):
+    result, _, log, _ = _run(tmp_path, pr_status="True", trigger="konflux_cluster == 'unknown'")
+    assert result.returncode == 1
+    assert "Unsupported PR build cluster" in result.stderr
+    assert "POST " not in log.read_text()

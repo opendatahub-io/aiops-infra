@@ -77,6 +77,6 @@ not. Component-specific `build-args` are intentionally not generated and can be
 added manually when a component needs them.
 
 After the `okc` and `pull_pipelines` PRs merge, the `bundle` step verifies the
-P02 push build and then the P01 pull-request build. The PR verification opens a
+P02 push build and then the pull-request build on its configured cluster. The PR verification opens a
 temporary `DO NOT MERGE` PR in the component repository and closes it after the
 build result is known.

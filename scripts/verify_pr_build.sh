@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# verify_pr_build.sh — Verify the RHOAI Konflux pull-request build on P01.
+# verify_pr_build.sh — Verify the RHOAI Konflux pull-request build on the configured cluster.
 #
 # Creates a temporary "DO NOT MERGE" PR in the component repository, waits for
-# the P01 pull-request PipelineRun to appear in KubeArchive, verifies it
+# the pull-request PipelineRun to appear in KubeArchive, verifies it
 # succeeded, and then closes the PR and deletes its branch. On timeout the PR is
 # left open (and recorded in the workdir) so a retry can continue polling the
 # same build instead of creating another PR.
@@ -11,6 +11,7 @@
 #
 # Environment:
 #   GITHUB_TOKEN        — required; token used to create/close the temporary PR.
+#   INT_OC_TOKEN        — required when no matching P02 kubeconfig context exists.
 #   P01_OC_TOKEN        — required when no matching P01 kubeconfig context exists.
 #   PR_BUILD_TIMEOUT    — optional; seconds to wait for the PR build (default 1800).
 #   PR_BUILD_INTERVAL   — optional; seconds between polls (default 30).
@@ -63,8 +64,6 @@ SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_FILE="${WORKDIR}/pr_build_verify.json"
 KONFLUX_COMPONENT="${COMPONENT_NAME}-${VERSION_VAR}"
 NAMESPACE="rhoai-tenant"
-EXPECTED_API="https://api.stone-prod-p01.wcfb.p1.openshiftapps.com:6443"
-KONFLUX_UI="https://konflux-ui.apps.stone-prod-p01.wcfb.p1.openshiftapps.com"
 PIPELINE_FILE=".tekton/${COMPONENT_NAME}-pull-request.yaml"
 
 PR_BUILD_TIMEOUT="${PR_BUILD_TIMEOUT:-1800}"
@@ -78,7 +77,7 @@ fi
 
 [[ -z "${GITHUB_TOKEN:-}" ]] && die "GITHUB_TOKEN is required to create the temporary verification PR."
 
-if [[ "$REPO_URL" =~ ^https://github\.com/([^/]+)/([^/]+?)(\.git)?$ ]]; then
+if [[ "${REPO_URL%.git}" =~ ^https://github\.com/([^/]+)/([^/]+)$ ]]; then
   GITHUB_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
 else
   die "Unsupported repo URL '${REPO_URL}'. Expected https://github.com/<owner>/<repo>."
@@ -113,22 +112,6 @@ jira_comment() {
   uv run --script "$SCRIPTS_DIR/update_jira_issue.py" "$JIRA_URL" \
     --comment "$1" >/dev/null 2>&1 || true
 }
-
-# ── P01 login and KubeArchive endpoint ────────────────────────────────────────
-CURRENT_SERVER=$(oc whoami --show-server 2>/dev/null || echo "")
-if [[ "${CURRENT_SERVER%/}" != "${EXPECTED_API%/}" ]]; then
-  info "Logging in to the P01 Konflux cluster..."
-  bash "$SCRIPTS_DIR/login_to_konflux_cluster.sh" p01 || \
-    die "Could not log in to the P01 cluster. Set P01_OC_TOKEN."
-fi
-
-OC_TOKEN=$(oc whoami --show-token 2>/dev/null || echo "")
-OC_SERVER=$(oc whoami --show-server 2>/dev/null || echo "")
-[[ -z "$OC_TOKEN" ]] && die "No P01 oc token — cannot verify the pull-request build."
-
-CLUSTER_SUFFIX=$(echo "$OC_SERVER" | sed 's|https://api||;s|:[0-9]*$||')
-KUBEARCHIVE_BASE="https://kubearchive-api-server-product-kubearchive.apps${CLUSTER_SUFFIX}"
-echo "KubeArchive : ${KUBEARCHIVE_BASE}" >&2
 
 # ── Resolve the base branch and wait for the PR PipelineRun to sync ───────────
 info "Resolving ${GITHUB_REPO} default branch..."
@@ -202,6 +185,33 @@ if [[ -f "$STATE_FILE" ]]; then
   fi
 fi
 
+# Resolve the trigger after a retry has restored the original PR base.
+PIPELINE_JSON=$(github_api "${GITHUB_API}/contents/${PIPELINE_FILE}?ref=${BASE_BRANCH}")
+check_api_error "$PIPELINE_JSON" "reading ${PIPELINE_FILE} on ${BASE_BRANCH}"
+CLUSTER=$(
+  printf '%s' "$PIPELINE_JSON" | jq -er '.content | gsub("\\s"; "") | @base64d' |
+    uv run --script "$SCRIPTS_DIR/pr_build_cluster.py"
+) || die "Cannot determine the PR cluster from ${PIPELINE_FILE} on ${BASE_BRANCH}."
+
+case "$CLUSTER" in
+  stone-prod-p01) LOGIN_TARGET=p01;      DOMAIN=stone-prod-p01.wcfb.p1.openshiftapps.com ;;
+  stone-prod-p02) LOGIN_TARGET=internal; DOMAIN=stone-prod-p02.hjvn.p1.openshiftapps.com ;;
+  *) die "Unsupported PR build cluster '${CLUSTER}'." ;;
+esac
+EXPECTED_API="https://api.${DOMAIN}:6443"
+KONFLUX_UI="https://konflux-ui.apps.${DOMAIN}"
+KUBEARCHIVE_BASE="https://kubearchive-api-server-product-kubearchive.apps.${DOMAIN}"
+CURRENT_SERVER=$(oc whoami --show-server 2>/dev/null || true)
+if [[ "${CURRENT_SERVER%/}" != "$EXPECTED_API" ]]; then
+  bash "$SCRIPTS_DIR/login_to_konflux_cluster.sh" "$LOGIN_TARGET" ||
+    die "Could not log in to ${CLUSTER}."
+  CURRENT_SERVER=$(oc whoami --show-server 2>/dev/null || true)
+  [[ "${CURRENT_SERVER%/}" == "$EXPECTED_API" ]] || die "Expected oc context for ${CLUSTER}."
+fi
+OC_TOKEN=$(oc whoami --show-token 2>/dev/null || true)
+[[ -n "$OC_TOKEN" ]] || die "No oc token for ${CLUSTER}."
+echo "KubeArchive : ${KUBEARCHIVE_BASE}" >&2
+
 if [[ -z "$PR_NUMBER" ]]; then
   close_stale_verification_prs
 
@@ -226,7 +236,7 @@ if [[ -z "$PR_NUMBER" ]]; then
       '{message:$message,content:$content,branch:$branch}')")
   check_api_error "$RESP" "adding ${FILE_PATH}"
 
-  PR_BODY="Automated onboarding verification PR. It triggers the Konflux pull-request build on P01 and is closed automatically. Do not merge.
+  PR_BODY="Automated onboarding verification PR. It triggers the Konflux pull-request build on ${CLUSTER} and is closed automatically. Do not merge.
 
 Jira: ${JIRA_URL}"
   info "Opening verification PR..."
@@ -252,7 +262,7 @@ Jira: ${JIRA_URL}"
     '{pr_number:$pr_number,pr_url:$pr_url,branch:$branch,base_branch:$base_branch,created_at:$created_at}' \
     > "$STATE_FILE"
 
-  jira_comment "[step:bundle] Created a temporary PR to verify the Konflux pull-request build on P01.
+  jira_comment "[step:bundle] Created a temporary PR to verify the Konflux pull-request build on ${CLUSTER}.
 
 PR: ${PR_URL}
 Component: ${KONFLUX_COMPONENT}
@@ -261,7 +271,7 @@ fi
 
 echo "Verification PR: ${PR_URL}"
 
-# ── Wait for the P01 pull-request build ───────────────────────────────────────
+# ── Wait for the pull-request build ───────────────────────────────────────
 LABEL="appstudio.openshift.io/component=${KONFLUX_COMPONENT},pipelinesascode.tekton.dev/event-type in (pull_request,issue_comment)"
 LABEL_ENC=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$LABEL")
 KUBEARCHIVE_URL="${KUBEARCHIVE_BASE}/apis/tekton.dev/v1/namespaces/${NAMESPACE}/pipelineruns?labelSelector=${LABEL_ENC}&limit=20"
@@ -313,7 +323,7 @@ while :; do
       echo "Build URL   : ${BUILD_URL}"
 
       if [[ "$SUCCEEDED" == "True" ]]; then
-        jira_comment "[step:bundle] Konflux pull-request build verified for '${COMPONENT_NAME}' on P01.
+        jira_comment "[step:bundle] Konflux pull-request build verified for '${COMPONENT_NAME}' on ${CLUSTER}.
 
 PipelineRun: ${PR_NAME}
 Build URL: ${BUILD_URL}
@@ -322,7 +332,7 @@ Verification PR (closed automatically): ${PR_URL}"
         echo "Pull-request build verified: ${PR_NAME}"
         exit 0
       elif [[ "$SUCCEEDED" == "False" ]]; then
-        jira_comment "[step:bundle] Blocked — Konflux pull-request build FAILED on P01.
+        jira_comment "[step:bundle] Blocked — Konflux pull-request build FAILED on ${CLUSTER}.
 
 PipelineRun: ${PR_NAME}
 Build URL: ${BUILD_URL}
@@ -344,7 +354,7 @@ Fix the build failure and re-run."
   fi
 
   if (( SECONDS >= DEADLINE )); then
-    jira_comment "[step:bundle] Timed out waiting for the Konflux pull-request build on P01.
+    jira_comment "[step:bundle] Timed out waiting for the Konflux pull-request build on ${CLUSTER}.
 
 Component: ${KONFLUX_COMPONENT}
 Verification PR (left open for retry): ${PR_URL}
