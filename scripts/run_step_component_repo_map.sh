@@ -84,8 +84,11 @@ if [[ -n "$EXISTING_URL" ]]; then
   exit 0
 fi
 
-if uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
-  --details "$YAML_FILE" --map-file "$TMP_MAP" --verify >/dev/null 2>&1; then
+# Preflight on the disposable download. A conflict or failed Tekton lookup
+# must stop here, before creating a branch for an unnecessary correction PR.
+PREFLIGHT=$(uv run --script "$SCRIPTS_DIR/component_repo_map.py" \
+  --details "$YAML_FILE" --map-file "$TMP_MAP")
+if [[ "$PREFLIGHT" == "already-correct" ]]; then
   mark_done "[step:component_repo_map] The requested component/image associations already exist in ${MAP_PATH} on konflux-central main. No PR was needed."
   echo "Mapping already correct on main; no PR needed."
   exit 2

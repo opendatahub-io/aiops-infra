@@ -59,8 +59,12 @@ provisioned from each cluster's versioned Component. ODH remains single-cluster.
 The final RHOAI action adds each component/image delivery repository association to
 `config/component_repo_map.json` on `konflux-central` `main`. GAP uses this map to
 select required builds for child PRs. It uses canonical, release-independent component
-keys and actual delivery repository paths; conflicts fail without overwriting existing
-data. An open PR keeps onboarding in review, and a merged PR is marked done only after
+keys. For an existing `IMAGE_FROM_TEKTON` entry, onboarding reads the versioned
+push PipelineRun from `.tekton` on `inputs.repo_branch`. It checks the component
+label and compares the Quay `output-image` repository (without tag or digest)
+with the expected delivery path. A match preserves `IMAGE_FROM_TEKTON`. Missing
+or conflicting evidence stops onboarding before PR creation. Static paths still
+require an exact match. An open PR keeps onboarding in review, and a merged PR is marked done only after
 its entries are verified on main. Optional additional components can be listed in
 `inputs.component_repo_map` with `component_name` and `image_repository`.
 
