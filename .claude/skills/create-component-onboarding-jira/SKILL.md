@@ -7,12 +7,6 @@ user-invocable: true
 
 # Create Component Onboarding Jira
 
-Interactively collects all parameters needed to onboard an ODH or RHOAI component onto
-the Konflux CI/build platform, produces a validated `component_onboarding_details.yaml`,
-and creates or updates a Jira ticket with the YAML attached. When no Jira URL is
-provided, a new ticket is automatically created by cloning the product-specific
-onboarding template (ODH: `RHAI-58088`, RHOAI: `RHAI-58087`).
-
 ## Prerequisites
 
 - `uv` must be installed and in PATH
@@ -25,35 +19,15 @@ onboarding template (ODH: `RHAI-58088`, RHOAI: `RHAI-58087`).
 
 ## Usage
 
-```
+```text
 /create-component-onboarding-jira
-/create-component-onboarding-jira [<jira-url>]
-```
-
-The Jira URL is **optional**. Without it, the skill automatically creates a new Jira by
-cloning the product-specific onboarding template, then attaches the YAML and updates the
-ticket. Providing a URL skips template cloning and attaches directly to the given ticket.
-
-Both paths apply the `disable-automated-onboarding` label so the DevOps onboarding
-guardian can review the new or changed ticket before scheduled automation picks it up.
-
-| Invocation | ODH | RHOAI |
-|---|---|---|
-| No URL | Clones `RHAI-58088`, attaches YAML, updates ticket | Clones `RHAI-58087`, attaches YAML, updates ticket |
-| With URL | Attaches YAML to given ticket, updates ticket | Attaches YAML to given ticket, updates ticket |
-
-Examples:
-```
-# Primary usage — creates a new Jira from the template automatically
-/create-component-onboarding-jira
-
-# With an existing Jira ticket — attaches the YAML and updates the ticket
 /create-component-onboarding-jira https://redhat.atlassian.net/browse/RHOAIENG-1234
 ```
 
-## Implementation
-
----
+Without a URL, clone the ODH (`RHAI-58088`) or RHOAI (`RHAI-58087`) template.
+With a URL, update the existing ticket directly. In both cases, attach the validated
+`component_onboarding_details.yaml`, update the ticket and apply
+`disable-automated-onboarding` for DevOps guardian review before scheduled automation.
 
 ## Step 0: Parse inputs and check prerequisites
 
