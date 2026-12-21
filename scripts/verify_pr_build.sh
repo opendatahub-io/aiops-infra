@@ -230,7 +230,7 @@ if [[ -z "$PR_NUMBER" ]]; then
   info "Adding ${FILE_PATH}..."
   RESP=$(github_api -X PUT "${GITHUB_API}/contents/${FILE_PATH}" \
     -d "$(jq -n \
-      --arg message "Add temporary build verification marker for ${JIRA_ID} [skip ci]" \
+      --arg message "Add temporary build verification marker for ${JIRA_ID}" \
       --arg content "$CONTENT_B64" \
       --arg branch "$BRANCH" \
       '{message:$message,content:$content,branch:$branch}')")

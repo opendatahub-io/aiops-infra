@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import subprocess
 import sys
@@ -61,6 +62,7 @@ def _mock_bin(tmp_path: Path) -> Path:
         args=("$@")
         for ((i=0; i<${#args[@]}; i++)); do
           case "${args[$i]}" in
+            -d) payload="${args[$((i+1))]}" ;;
             -X) method="${args[$((i+1))]}" ;;
             -w) write_out="${args[$((i+1))]}" ;;
             -o) out_target="${args[$((i+1))]}" ;;
@@ -92,7 +94,8 @@ def _mock_bin(tmp_path: Path) -> Path:
           "POST "*"/git/refs")
             body='{"ref":"refs/heads/test"}'
             ;;
-          "PUT "*"/contents/"*)
+          "PUT "*"/contents/.onboarding-build-verify/"*)
+            printf '%s' "$payload" > "$TMPDIR/marker.json"
             body='{"content":{"sha":"def456"}}'
             ;;
           "POST "*"/pulls")
@@ -211,6 +214,13 @@ def test_verifies_pr_build_and_cleans_up(tmp_path: Path):
     # The mock must receive the Jira comment call: the real `uv` would post
     # fixture values to the production ticket.
     assert "update_jira_issue.py" in uv_log.read_text(encoding="utf-8")
+
+
+def test_verification_marker_commit_allows_ci(tmp_path: Path):
+    result, *_ = _run(tmp_path, pr_status="True")
+    assert result.returncode == 0, result.stderr
+    marker = json.loads((tmp_path / "marker.json").read_text(encoding="utf-8"))
+    assert marker["message"] == "Add temporary build verification marker for RHOAIENG-103708"
 
 
 def test_timeout_keeps_pr_for_retry_and_retry_reuses_it(tmp_path: Path):
