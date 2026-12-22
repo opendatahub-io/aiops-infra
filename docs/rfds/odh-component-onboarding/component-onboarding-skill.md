@@ -101,7 +101,7 @@ This skill is **independent** and intended for component teams, not DevOps. It:
 
 1. Interactively collects onboarding parameters via a guided Q&A (product context, component name, repo URL, branch, Dockerfile path, CPU architectures, release category, descriptions, whether it is an operator, etc.).
 2. For RHOAI, auto-fetches the repo README to suggest `long_description` and `short_description`.
-3. For RHOAI, validates that the Dockerfile pins all `FROM` images with `@sha256` digests.
+3. For RHOAI only, checks runtime PQC setup and SHA256 pins for external `FROM` images.
 4. Generates a validated `component_onboarding_details.yaml` against a JSON Schema.
 5. When no Jira URL is provided, automatically clones the product-specific onboarding template (ODH: `RHAI-58088`, RHOAI: `RHAI-58087`) and creates a new ticket.
 6. Attaches the YAML to the Jira ticket, sets the `yaml-attached` and `disable-automated-onboarding` labels, and links the parent feature.
@@ -129,7 +129,7 @@ All fields live under an `inputs:` top-level key. Required fields:
 | `repo_url` | string | ✓ | ✓ | `https://github.com/...` |
 | `repo_branch` | string | ✓ | ✓ | RHOAI: auto-derived from `target_rhoai_version` |
 | `context_path` | string | ✓ | ✓ | Docker build context (use `./` for root) |
-| `dockerfile_path` | string | ✓ | ✓ | RHOAI: filename must contain `Dockerfile.konflux` |
+| `dockerfile_path` | string | ✓ | ✓ | Build file path relative to the context, regardless of filename |
 | `is_operator` | boolean | ✓ | ✓ | Controls operator-specific steps |
 | `build_type` | string | ✓ | — | `CI` or `Release` |
 | `target_rhoai_version` | string | — | ✓ | Canonical form: `x.y` or `x.y-ea-N` |

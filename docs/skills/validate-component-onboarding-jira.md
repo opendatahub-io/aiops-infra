@@ -10,16 +10,30 @@ the JSON schema, and runs additional checks against live systems.
 |-------|--------|
 | Jira attachment | `component_onboarding_details.yaml` must be present |
 | JSON schema | YAML is validated against `assets/component_onboarding_details.schema.json` |
-| Dockerfile digests *(RHOAI only)* | Every `FROM` instruction in the Dockerfile must pin with `@sha256:` |
+| Dockerfile | Runtime PQC setup and digest pins for RHOAI only |
 | Konflux component *(optional)* | Checks whether the component already exists on the target cluster via `oc get component` |
 
-## Dockerfile digest check detail
+## Dockerfile validation
 
-Fetches the raw Dockerfile from GitHub at:
+For RHOAI, Jira creation and validation check the configured `dockerfile_path` regardless of filename. ODH CI and Release skip both checks. To check a local copy, run
+
+```bash
+uv run --script scripts/check_dockerfile_digests.py --dockerfile-path Dockerfile.konflux --require-pqc
 ```
-raw.githubusercontent.com/<org>/<repo>/<branch>/<dockerfile_path>
+
+**PQC.** RHOAI onboarding requires the shipped stage (last `FROM` or `--target NAME`) to run
+
+```dockerfile
+RUN update-crypto-policies --set DEFAULT:PQ --no-reload
 ```
-Any `FROM` line without `@sha256:` is reported as a violation.
+
+Simple `&&` chains are accepted. Place setup after any policy resets or writes to
+`/etc/crypto-policies`. Inherited PQC support, including `ubi9/ubi-minimal-pqc` and
+`ubi10/ubi-minimal:10.2`, does not waive this instruction. Check that the image supports
+the command before using it. This static check cannot verify the built image.
+
+**Digest pinning (RHOAI only).** Pin each external `FROM` to `@sha256:` plus 64 lowercase hex digits.
+Global `ARG` defaults are resolved. Supply image overrides with `--build-arg NAME=VALUE`.
 
 ## Outputs
 

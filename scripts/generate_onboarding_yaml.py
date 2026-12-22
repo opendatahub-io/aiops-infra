@@ -75,15 +75,6 @@ def main():
     lines.append(f"  context_path: {args.context_path}")
     lines.append(f"  dockerfile_path: {args.dockerfile_path}")
 
-    dockerfile_name = args.dockerfile_path.split("/")[-1]
-    if product == "RHOAI" and not "Dockerfile.konflux" in dockerfile_name:
-        print(
-            f"ERROR: For RHOAI, the Dockerfile name must contain 'Dockerfile.konflux' "
-            f"(got '{dockerfile_name}')",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
     if product == "ODH":
         if not args.build_type:
             print("ERROR: --build-type is required for ODH", file=sys.stderr)
