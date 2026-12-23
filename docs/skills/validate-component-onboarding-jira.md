@@ -33,7 +33,8 @@ Simple `&&` chains are accepted. Place setup after any policy resets or writes t
 the command before using it. This static check cannot verify the built image.
 
 **Digest pinning (RHOAI only).** Pin each external `FROM` to `@sha256:` plus 64 lowercase hex digits.
-Global `ARG` defaults are resolved. Supply image overrides with `--build-arg NAME=VALUE`.
+Global `ARG` defaults are resolved. Supply image overrides via the optional `inputs.build_args`
+mapping in component_onboarding_details.yaml (passed as `--build-arg NAME=VALUE`).
 
 ## Outputs
 

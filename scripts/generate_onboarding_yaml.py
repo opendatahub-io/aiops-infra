@@ -28,6 +28,14 @@ def main():
     p.add_argument("--repo-branch", required=True)
     p.add_argument("--context-path", required=True)
     p.add_argument("--dockerfile-path", required=True)
+    p.add_argument(
+        "--build-arg",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="Optional build-time ARG override for Dockerfile validation (repeatable), "
+        "e.g. --build-arg BASE_IMAGE=registry/image@sha256:<digest>",
+    )
     p.add_argument("--build-type", choices=["CI", "Release"], help="ODH only")
     p.add_argument("--odh-release-tag", help="ODH Release builds only: version tag (e.g. 2.21.0)")
     p.add_argument("--architectures", help="RHOAI only; comma-separated (default: x86_64,arm64)")
@@ -74,6 +82,13 @@ def main():
     lines.append(f"  repo_branch: {args.repo_branch}")
     lines.append(f"  context_path: {args.context_path}")
     lines.append(f"  dockerfile_path: {args.dockerfile_path}")
+    if args.build_arg:
+        lines.append("  build_args:")
+        for pair in args.build_arg:
+            if not re.fullmatch(r"[A-Za-z_]\w*=\S+", pair):
+                p.error(f"--build-arg requires NAME=VALUE, got: {pair!r}")
+            name, value = pair.split("=", 1)
+            lines.append(f"    {name}: {json.dumps(value)}")
 
     if product == "ODH":
         if not args.build_type:

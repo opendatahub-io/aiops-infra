@@ -250,3 +250,45 @@ class TestBaseRhelVersion:
         payload = _odh_payload("odh-dashboard")
         payload["inputs"]["base_rhel_version"] = "rhel9"
         assert list(Draft202012Validator(_schema()).iter_errors(payload))
+
+
+class TestBuildArgsOptional:
+    """build_args lets a component declare build-time ARG overrides (NAME -> VALUE)
+    so the RHOAI Step 5c Dockerfile validation can resolve ARG-substituted FROM
+    references statically, e.g. FROM ${BASE_IMAGE} with no Dockerfile default."""
+
+    DIGEST_PINNED = (
+        "quay.io/aipcc/base-images/cuda13.0-torch2.13-el9.8:1797603569"
+        "@sha256:eb9b8d2facfc462680f9d396a9b326f062f89fc2c86c284ea49039240231353f"
+    )
+
+    def test_accepts_payload_without_build_args(self):
+        validator = Draft202012Validator(_schema())
+        validator.validate(_odh_payload("odh-dashboard"))  # must not raise
+
+    def test_accepts_digest_pinned_build_args(self):
+        payload = _odh_payload("odh-dashboard")
+        payload["inputs"]["build_args"] = {"BASE_IMAGE": self.DIGEST_PINNED}
+        validator = Draft202012Validator(_schema())
+        validator.validate(payload)  # must not raise
+
+    def test_rejects_non_string_build_args_value(self):
+        payload = _odh_payload("odh-dashboard")
+        payload["inputs"]["build_args"] = {"BASE_IMAGE": 123}
+        validator = Draft202012Validator(_schema())
+        with pytest.raises(Exception):
+            validator.validate(payload)
+
+    def test_rejects_empty_build_args_value(self):
+        payload = _odh_payload("odh-dashboard")
+        payload["inputs"]["build_args"] = {"BASE_IMAGE": ""}
+        validator = Draft202012Validator(_schema())
+        with pytest.raises(Exception):
+            validator.validate(payload)
+
+    def test_rejects_invalid_build_args_name(self):
+        payload = _odh_payload("odh-dashboard")
+        payload["inputs"]["build_args"] = {"1-BAD": "value"}
+        validator = Draft202012Validator(_schema())
+        with pytest.raises(Exception):
+            validator.validate(payload)

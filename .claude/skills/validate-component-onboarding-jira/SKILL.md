@@ -221,7 +221,8 @@ DOCKERFILE_PATH=$(grep -m1 'dockerfile_path:' "$WORKDIR/component_onboarding_det
 
 Set `BUILD_TARGET` from the onboarding build's configured `--target`, if available.
 Otherwise leave it unset and report the script's last-stage assumption.
-Pass configured image ARG overrides via `--build-arg NAME=VALUE` when present.
+Pass image ARG overrides from the optional `inputs.build_args` mapping in the YAML
+via `--build-arg NAME=VALUE` when present (e.g. a digest-pinned `BASE_IMAGE`).
 Construct the raw GitHub URL and run both checks:
 
 ```bash
@@ -234,7 +235,22 @@ else
 fi
 
 TARGET_ARGS=()
-# Populate IMAGE_OVERRIDES with configured NAME=VALUE pairs, if any.
+IMAGE_OVERRIDES=()
+# Populate IMAGE_OVERRIDES from the optional inputs.build_args mapping in the
+# YAML (NAME -> VALUE), e.g. a digest-pinned BASE_IMAGE.
+while IFS= read -r pair; do
+  IMAGE_OVERRIDES+=("$pair")
+done < <(awk '
+  /^  build_args:[[:space:]]*$/ { in_args = 1; next }
+  in_args && (/^[^ ]/ || /^  [^ ]/) { in_args = 0 }
+  in_args {
+    line = $0; sub(/^ +/, "", line)
+    name = line; sub(/:.*/, "", name)
+    value = line; sub(/^[^:]*:[[:space:]]*/, "", value)
+    gsub(/^["'\''"]|["'\''"]$/, "", value)
+    if (name != "" && value != "") print name "=" value
+  }
+' "$WORKDIR/component_onboarding_details.yaml")
 for override in "${IMAGE_OVERRIDES[@]}"; do
   TARGET_ARGS+=(--build-arg "$override")
 done
