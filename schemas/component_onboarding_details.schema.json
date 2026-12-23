@@ -63,6 +63,17 @@
           "description": "Path to the Dockerfile relative to the context path",
           "minLength": 1
         },
+        "build_args": {
+          "type": "object",
+          "description": "Optional build-time ARG overrides for the configured Dockerfile (NAME -> VALUE). The RHOAI Dockerfile validation passes each entry to check_dockerfile_digests.py as --build-arg NAME=VALUE so ARG-substituted FROM references (e.g. FROM ${BASE_IMAGE}) resolve statically. Values must be statically resolvable references — pin registry images with @sha256 digests. Konflux builds continue to receive their real build-args via the configured build-args-file; this mapping only feeds static validation.",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          }
+        },
         "build_type": {
           "type": "string",
           "description": "Onboarding target: CI pipeline or Release pipeline (required when product_context is ODH)",

@@ -380,6 +380,16 @@ BASE_RHEL_VERSION=$(printf '%s\n' "$BASE_IMAGE_RESOLUTION" \
   show the error and ask again using the values in the schema's `base_rhel_version.enum`.
 - Do not add `base_rhel_version` for ODH.
 
+**Q7.6 — Build-time ARG overrides (RHOAI only)**
+
+> Does the Dockerfile use ARG-substituted `FROM` references without defaults (e.g.
+> `FROM ${BASE_IMAGE}`)? If yes, provide NAME=VALUE overrides — typically the
+> digest-pinned base image from the build-args config. Enter for none.
+
+→ Store pairs in `build_args` (list of NAME=VALUE; empty when skipped). Validate with
+  `^[A-Za-z_]\w*=\S+$`; re-ask on mismatch. Feeds RHOAI Dockerfile validation
+  (`--build-arg`) so ARG-substituted `FROM` references resolve statically.
+
 **Q8 — Modular operator**
 > Is this component a modular operator? (yes / no)
 >
@@ -433,6 +443,7 @@ Component onboarding details collected:
   context_path                 : <value>
   dockerfile_path              : <value>
   base_rhel_version            : <value or N/A>   # RHOAI only; final Dockerfile stage
+  build_args                   : <value or N/A>   # RHOAI only; build-time ARG overrides
   long_description             : <value or N/A>   # only shown for RHOAI
   short_description            : <value or N/A>   # only shown for RHOAI
   is_operator                  : <value>
@@ -486,6 +497,13 @@ if [[ "$product_context" == "RHOAI" ]]; then
   )
 fi
 
+# build_args (RHOAI only)
+if [[ "$product_context" == "RHOAI" && -n "${build_args:-}" ]]; then
+  for pair in "${build_args[@]}"; do
+    YAML_ARGS+=(--build-arg "$pair")
+  done
+fi
+
 # Operator fields
 [[ "$is_operator" == "true" ]] && YAML_ARGS+=(
   --is-operator
@@ -530,8 +548,8 @@ On failure (exit 1): capture stderr as `<validation_errors>`. Display the errors
 
 **For ODH CI and Release, skip Dockerfile validation and proceed to Step 7.**
 For RHOAI, check PQC and digest pins for the configured build file. Set `BUILD_TARGET` to the configured build target or
-leave it unset to check the last stage. Use the actual build overrides for image
-ARGs, if any, via `--build-arg NAME=VALUE`.
+leave it unset to check the last stage. Pass image ARG overrides from the optional
+`build_args` mapping in the generated YAML, if any, via `--build-arg NAME=VALUE`.
 
 ```bash
 REPO_RAW_BASE="${repo_url/github.com/raw.githubusercontent.com}"
@@ -543,7 +561,22 @@ else
 fi
 
 TARGET_ARGS=()
-# Populate IMAGE_OVERRIDES with configured NAME=VALUE pairs, if any.
+IMAGE_OVERRIDES=()
+# Populate IMAGE_OVERRIDES from the optional inputs.build_args mapping in the
+# YAML (NAME -> VALUE), e.g. a digest-pinned BASE_IMAGE.
+while IFS= read -r pair; do
+  IMAGE_OVERRIDES+=("$pair")
+done < <(awk '
+  /^  build_args:[[:space:]]*$/ { in_args = 1; next }
+  in_args && (/^[^ ]/ || /^  [^ ]/) { in_args = 0 }
+  in_args {
+    line = $0; sub(/^ +/, "", line)
+    name = line; sub(/:.*/, "", name)
+    value = line; sub(/^[^:]*:[[:space:]]*/, "", value)
+    gsub(/^["'\''"]|["'\''"]$/, "", value)
+    if (name != "" && value != "") print name "=" value
+  }
+' "$YAML_PATH")
 for override in "${IMAGE_OVERRIDES[@]}"; do
   TARGET_ARGS+=(--build-arg "$override")
 done

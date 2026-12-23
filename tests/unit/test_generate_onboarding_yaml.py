@@ -139,3 +139,63 @@ def test_custom_build_file_paths(tmp_path):
             check=True,
         )
         assert f"dockerfile_path: {filename}" in output.read_text()
+
+
+def _rhoai_args():
+    args = list(ODH_BASE)
+    args[args.index("--product-context") + 1] = "RHOAI"
+    args = args[: args.index("--build-type")]
+    args += ["--slack-team-handle", "ai-core-platform"]
+    return args
+
+
+def _generate(tmp_path, extra):
+    output = tmp_path / "component.yaml"
+    subprocess.run(
+        [
+            *_rhoai_args(),
+            "--target-rhoai-version",
+            "3.7",
+            "--release-category",
+            "Generally Available",
+            "--output",
+            str(output),
+            *extra,
+        ],
+        check=True,
+    )
+    return output.read_text()
+
+
+def test_writes_build_args_block(tmp_path):
+    digest_ref = "quay.io/aipcc/base-images/cuda13.0:123@sha256:" + "a" * 64
+    content = _generate(tmp_path, ["--build-arg", f"BASE_IMAGE={digest_ref}"])
+    assert "  build_args:" in content
+    assert f'    BASE_IMAGE: "{digest_ref}"' in content
+
+
+def test_omits_build_args_when_absent(tmp_path):
+    content = _generate(tmp_path, [])
+    assert "build_args" not in content
+
+
+def test_rejects_malformed_build_arg(tmp_path):
+    output = tmp_path / "component.yaml"
+    result = subprocess.run(
+        [
+            *_rhoai_args(),
+            "--target-rhoai-version",
+            "3.7",
+            "--release-category",
+            "Generally Available",
+            "--output",
+            str(output),
+            "--build-arg",
+            "NOVALUE",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "--build-arg requires NAME=VALUE" in result.stderr
