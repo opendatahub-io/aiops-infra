@@ -106,3 +106,36 @@ class TestGenerateOnboardingYaml(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_custom_build_file_paths(tmp_path):
+    for product, filename, extra in [
+        ("ODH", "Dockerfile", ["--build-type", "CI"]),
+        (
+            "ODH",
+            "release/Containerfile",
+            ["--build-type", "Release", "--odh-release-tag", "2.21.0"],
+        ),
+        (
+            "RHOAI",
+            "build/Containerfile.cuda",
+            ["--target-rhoai-version", "3.7", "--release-category", "Tech Preview"],
+        ),
+    ]:
+        output = tmp_path / "component.yaml"
+        args = ODH_BASE[: ODH_BASE.index("--dockerfile-path")]
+        args[args.index("--product-context") + 1] = product
+        subprocess.run(
+            [
+                *args,
+                "--dockerfile-path",
+                filename,
+                "--slack-team-handle",
+                "ai-core-platform",
+                "--output",
+                str(output),
+                *extra,
+            ],
+            check=True,
+        )
+        assert f"dockerfile_path: {filename}" in output.read_text()

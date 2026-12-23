@@ -193,7 +193,7 @@ Please correct repo_branch in the YAML, re-upload it, and re-run /validate-compo
 
 Then stop with: `"ERROR in Step 3b (Branch Cross-Validation): repo_branch '<repo_branch>' does not match expected '<expected_branch>'. Aborting."`
 
-### Step 5c: Dockerfile digest and PQC checks
+### Step 5c: Dockerfile validation
 
 When isolated test mode is enabled, validate `repo_url` against the test GitHub
 organization before accessing the component repository:
@@ -205,11 +205,8 @@ if [[ "${AIOPS_TEST_REPO_MODE:-false}" == "true" ]]; then
 fi
 ```
 
-**Skip this entire step if `inputs.product_context == "ODH"`.** Digest pinning and RHAI-22559 policy validation are required for RHOAI components. If ODH, print:
-```
-Dockerfile digest and PQC checks skipped (not required for ODH components).
-```
-and proceed to Step 6.
+**For ODH CI and Release, skip Dockerfile validation and proceed to Step 6.**
+For RHOAI, check PQC and digest pins for the configured build file.
 
 Read `inputs.repo_url`, `inputs.repo_branch`, `inputs.context_path`, and
 `inputs.dockerfile_path` from the downloaded YAML using `awk` — do NOT use
@@ -224,6 +221,7 @@ DOCKERFILE_PATH=$(grep -m1 'dockerfile_path:' "$WORKDIR/component_onboarding_det
 
 Set `BUILD_TARGET` from the onboarding build's configured `--target`, if available.
 Otherwise leave it unset and report the script's last-stage assumption.
+Pass configured image ARG overrides via `--build-arg NAME=VALUE` when present.
 Construct the raw GitHub URL and run both checks:
 
 ```bash
@@ -236,14 +234,18 @@ else
 fi
 
 TARGET_ARGS=()
+# Populate IMAGE_OVERRIDES with configured NAME=VALUE pairs, if any.
+for override in "${IMAGE_OVERRIDES[@]}"; do
+  TARGET_ARGS+=(--build-arg "$override")
+done
 if [[ -n "${BUILD_TARGET:-}" ]]; then
-  TARGET_ARGS=(--target "$BUILD_TARGET")
+  TARGET_ARGS+=(--target "$BUILD_TARGET")
 fi
 uv run --script "$SCRIPTS_DIR/check_dockerfile_digests.py" \
   --dockerfile-url "$DOCKERFILE_RAW_URL" --require-pqc "${TARGET_ARGS[@]}"
 ```
 
-On **exit 0**: print `Dockerfile digest and PQC checks passed.` and continue.
+On **exit 0**: print `Dockerfile validation passed.` and continue.
 
 On **exit 2** (Dockerfile not reachable): update Jira and stop:
 
@@ -251,7 +253,7 @@ On **exit 2** (Dockerfile not reachable): update Jira and stop:
 uv run --script "$SCRIPTS_DIR/update_jira_issue.py" <jira_url> \
   --add-label "validation-failed" \
   --remove-label "validation-successful" \
-  --comment "Validation failed at Step 5c (Dockerfile Digest and PQC Checks).
+  --comment "Validation failed at Step 5c (Dockerfile Validation).
 
 Could not fetch the Dockerfile at:
   $DOCKERFILE_RAW_URL
@@ -261,7 +263,7 @@ and that the Dockerfile exists on the specified branch. For private repositories
 GITHUB_TOKEN is set and has read access to the repository."
 ```
 
-Then stop with: `ERROR in Step 5c (Dockerfile Digest and PQC Checks): Could not fetch Dockerfile. Aborting.`
+Then stop with: `ERROR in Step 5c (Dockerfile Validation): Could not fetch Dockerfile. Aborting.`
 
 On **exit 1** (policy or digest violation): capture stderr as `<dockerfile_errors>`, update Jira and stop:
 
@@ -269,21 +271,18 @@ On **exit 1** (policy or digest violation): capture stderr as `<dockerfile_error
 uv run --script "$SCRIPTS_DIR/update_jira_issue.py" <jira_url> \
   --add-label "validation-failed" \
   --remove-label "validation-successful" \
-  --comment "Validation failed at Step 5c (Dockerfile Digest and PQC Checks).
+  --comment "Validation failed at Step 5c (Dockerfile Validation).
 
 The Dockerfile at $DOCKERFILE_RAW_URL failed validation:
 
 <dockerfile_errors>
 
-Pin external base and builder images with SHA digests. The shipped runtime stage
-must explicitly run update-crypto-policies --set DEFAULT:PQ --no-reload
-as required by RHAI-22559. A base image that inherits the policy still requires
-the explicit instruction.
+RHOAI onboarding requires the shipped stage to run update-crypto-policies --set DEFAULT:PQ --no-reload after any policy changes.
 
 Please update the Dockerfile and re-run /validate-component-onboarding-jira."
 ```
 
-Then stop with: `ERROR in Step 5c (Dockerfile Digest and PQC Checks): Dockerfile policy or digest check failed. Aborting.`
+Then stop with: `ERROR in Step 5c (Dockerfile Validation): Dockerfile policy or digest check failed. Aborting.`
 
 ---
 
@@ -348,5 +347,5 @@ Output files are in: ./<issue_id>/
 | YAML fails schema | Script 3 exits 1; display all field-level errors from stderr |
 | `repo_branch` / `target_rhoai_version` mismatch | Step 5b; correct the YAML and re-upload |
 | Dockerfile not reachable (exit 2) | Step 5c; check repo_url, repo_branch, context_path, dockerfile_path, and `GITHUB_TOKEN` access for private repositories |
-| FROM instructions missing `@sha256` digest (exit 1) | Step 5c; update Dockerfile to pin all images with SHA digests |
+| Dockerfile validation failed (exit 1) | Follow Step 5c diagnostics for digest pins and runtime PQC policy |
 | uv not installed | "uv is not installed. Install with: curl -LsSf https://astral.sh/uv/install.sh | sh" |

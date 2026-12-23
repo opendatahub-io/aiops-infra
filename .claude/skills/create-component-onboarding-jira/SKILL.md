@@ -357,10 +357,7 @@ Print: `repo_branch auto-set to: <repo_branch>`
 > (e.g. Dockerfile or docker/Dockerfile)
 
 → Store in `dockerfile_path`. Must be non-empty.
-  If `product_context == RHOAI`: validate that the filename portion (basename) starts with
-  `Dockerfile.konflux`. Re-ask if invalid, showing the rule:
-  > For RHOAI components, the Dockerfile name must contain the string `Dockerfile.konflux`
-  > (e.g. `Dockerfile.konflux`, `docker/Dockerfile.konflux.cuda`)
+  Accept any build file name, including `Containerfile` and `Dockerfile.konflux`.
 
 **Q7.5 — RHOAI base version (RHOAI only; skip for ODH)**
 
@@ -529,20 +526,14 @@ On failure (exit 1): capture stderr as `<validation_errors>`. Display the errors
 
 ---
 
-## Step 6b: Dockerfile digest check
+## Step 6b: Dockerfile validation
 
-**Skip this entire step if `product_context == "ODH"`.** Digest pinning is only required
-for RHOAI components. If ODH, print:
-```
-Dockerfile digest check skipped (not required for ODH components).
-```
-and proceed to Step 7.
-
-Construct the raw GitHub URL for the Dockerfile and check that every `FROM` instruction
-pins its image with a `@sha256:` digest:
+**For ODH CI and Release, skip Dockerfile validation and proceed to Step 7.**
+For RHOAI, check PQC and digest pins for the configured build file. Set `BUILD_TARGET` to the configured build target or
+leave it unset to check the last stage. Use the actual build overrides for image
+ARGs, if any, via `--build-arg NAME=VALUE`.
 
 ```bash
-# Build raw URL: replace github.com with raw.githubusercontent.com, append branch + path
 REPO_RAW_BASE="${repo_url/github.com/raw.githubusercontent.com}"
 CLEAN_CTX="${context_path%/}"; CLEAN_CTX="${CLEAN_CTX#./}"
 if [[ -z "$CLEAN_CTX" || "$CLEAN_CTX" == "." ]]; then
@@ -551,25 +542,20 @@ else
   DOCKERFILE_RAW_URL="${REPO_RAW_BASE}/${repo_branch}/${CLEAN_CTX}/${dockerfile_path}"
 fi
 
+TARGET_ARGS=()
+# Populate IMAGE_OVERRIDES with configured NAME=VALUE pairs, if any.
+for override in "${IMAGE_OVERRIDES[@]}"; do
+  TARGET_ARGS+=(--build-arg "$override")
+done
+if [[ -n "${BUILD_TARGET:-}" ]]; then
+  TARGET_ARGS+=(--target "$BUILD_TARGET")
+fi
 uv run --script scripts/check_dockerfile_digests.py \
-  --dockerfile-url "$DOCKERFILE_RAW_URL" 2>&1
-DIGEST_EXIT=$?
+  --dockerfile-url "$DOCKERFILE_RAW_URL" --require-pqc "${TARGET_ARGS[@]}"
 ```
 
-**If exit 2** (Dockerfile not reachable — branch or file may not exist yet): stop with:
-```
-ERROR in Step 6b (Dockerfile digest check): Could not fetch Dockerfile at $DOCKERFILE_RAW_URL (HTTP 404 or unreachable).
-Verify that the repo_url, repo_branch, context_path, and dockerfile_path are correct and that the Dockerfile exists at that location.
-```
-
-**If exit 1** (violations found): display the stderr output, then stop with:
-```
-ERROR in Step 6b (Dockerfile digest check): The Dockerfile contains FROM instructions that do not use @sha256 digests (see above).
-All base and builder images must be pinned with @sha256 digests before onboarding can proceed.
-Please update the Dockerfile and re-run this skill.
-```
-
-**If exit 0**: print `Dockerfile digest check passed.`
+Continue only on exit 0. On exit 1, display the validator diagnostics and stop
+before writing to Jira. On exit 2, stop and check the URL, branch and access.
 
 ---
 

@@ -46,9 +46,8 @@ When updating an existing Jira URL, its project is unchanged. For newly cloned t
 
 - **YAML schema validation** — fails hard if `component_onboarding_details.yaml`
   does not conform to the JSON schema.
-- **Dockerfile digest check** *(RHOAI only)* — fails hard if any `FROM` instruction
-  in the `Dockerfile.konflux` does not use a `@sha256:` digest. Skipped (with a
-  notice) if the branch/file does not exist yet.
+- **RHOAI Dockerfile validation** runs the same [PQC and digest checks](validate-component-onboarding-jira.md#dockerfile-validation)
+  as existing Jira validation. A failed check or unreachable Dockerfile stops Jira creation. ODH CI and Release skip both checks.
 
 ## `repo_branch` derivation (RHOAI)
 

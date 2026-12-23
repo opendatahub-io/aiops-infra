@@ -3,21 +3,9 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Check that every FROM instruction in a Dockerfile pins its image with a SHA digest.
+"""Check image digests and runtime PQC setup for component onboarding.
 
-Tags alone (e.g. :latest, :22.04) are not accepted.
-Valid forms:
-  FROM registry.example.com/image@sha256:<hex>
-  FROM registry.example.com/image:tag@sha256:<hex>   # tag + digest (tag is informational)
-Skipped:
-  FROM scratch
-  FROM $ARG_NAME          (ARG-substituted references cannot be checked statically)
-  FROM --platform=... <local-stage>  (multi-stage alias with no registry hostname)
-  FROM <local-stage>      (local build stage alias — no dot/colon in hostname)
-
-Exit 0  — all checkable FROM instructions are pinned with @sha256:
-Exit 1  — one or more violations found (details on stderr)
-Exit 2  — Dockerfile could not be fetched/read
+Exit 0 for static success, 1 for violations and 2 for input or fetch errors.
 """
 
 from __future__ import annotations
@@ -28,196 +16,223 @@ import re
 import sys
 import urllib.parse
 import urllib.request
+from typing import NamedTuple
 
 
 def fetch(source: str) -> str:
     try:
-        if source.startswith("http://") or source.startswith("https://"):
+        if source.startswith(("http://", "https://")):
             request = urllib.request.Request(source)
             token = os.environ.get("GITHUB_TOKEN")
             parsed = urllib.parse.urlparse(source)
-            if token and parsed.scheme == "https" and parsed.hostname == "raw.githubusercontent.com":
+            if (
+                token
+                and parsed.scheme == "https"
+                and parsed.hostname == "raw.githubusercontent.com"
+            ):
                 request.add_unredirected_header("Authorization", f"Bearer {token}")
             with urllib.request.urlopen(request) as resp:
                 return resp.read().decode()
         else:
             with open(source) as f:
                 return f.read()
-    except Exception as exc:
-        print(f"ERROR: Could not read Dockerfile from {source!r}: {exc}", file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(
+            f"ERROR: Could not read Dockerfile from {source!r}: {exc}", file=sys.stderr
+        )
         sys.exit(2)
 
 
-def parse_froms(content: str) -> list[tuple[int, str]]:
-    """Return [(lineno, image_ref), ...] for every FROM instruction.
-
-    Handles optional flags like --platform=... that precede the image reference.
-    """
-    results = []
-    for i, line in enumerate(content.splitlines(), 1):
-        stripped = line.strip()
-        if not re.match(r"FROM\b", stripped, re.IGNORECASE):
-            continue
-        tokens = stripped.split()
-        image_ref = None
-        for token in tokens[1:]:  # skip "FROM" keyword
-            if token.startswith("--"):
-                continue  # skip --platform=..., --no-cache, etc.
-            image_ref = token
-            break
-        if image_ref:
-            results.append((i, image_ref))
-    return results
-
-
-def is_external_image(ref: str) -> bool:
-    """Return True if ref looks like an external registry image.
-
-    Local multi-stage build aliases (e.g. 'builder', 'base') have no dot or
-    colon in the hostname segment and are skipped — they are not registry pulls.
-    """
-    name = ref.split("@")[0].split(":")[0]
-    host = name.split("/")[0]
-    return "." in host or ":" in host or host == "localhost"
-
-
 PQC_COMMAND = "update-crypto-policies --set DEFAULT:PQ --no-reload"
+PQC_RUNTIME_BASES = ("ubi9/ubi-minimal-pqc", "ubi10/ubi-minimal:10.2")
+VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 
 
-def check_pqc(content: str, target: str | None) -> str:
-    """Return a diagnostic if the shipped stage fails the static policy check."""
+def instructions(content: str):
+    """Yield logical instructions, keeping heredoc bodies separate from Dockerfile instructions."""
     escape = "\\"
-    stages = []
     pending = ""
+    instruction = ""
     heredocs = []
-    for line in content.splitlines():
+    for number, line in enumerate(content.splitlines(), 1):
         if heredocs:
             if line.lstrip("\t") == heredocs[0]:
                 heredocs.pop(0)
+            elif instruction == "RUN":
+                yield number, "RUN_BODY", line.strip()
             continue
         line = line.strip()
-        if line.startswith("#"):
-            directive = re.fullmatch(r"#\s*escape\s*=\s*([\\`])", line, re.I)
-            if directive and not stages and not pending:
+        if not line or line.startswith("#"):
+            directive = re.fullmatch(r"#\s*escape\s*=\s*([\\`])", line, re.IGNORECASE)
+            if directive and not pending:
                 escape = directive[1]
             continue
-        if not line:
-            continue
+        if not pending:
+            start = number
         if line.endswith(escape):
-            pending += line[:-1] + " "
+            pending += line[:-1]
             continue
         instruction, *arguments = (pending + line).split(maxsplit=1)
-        value = arguments[0] if arguments else ""
         pending = ""
         instruction = instruction.upper()
-        value = value.strip()
-        if instruction == "FROM":
-            alias = re.search(r"\s+AS\s+(\S+)$", value, re.I)
-            stages.append((alias[1] if alias else "", []))
-        elif stages:
-            stages[-1][1].append((instruction, value))
-            if instruction in {"RUN", "COPY", "ADD"}:
-                heredocs = re.findall(r"<<-?\s*['\"]?([\w.-]+)", value)
+        value = arguments[0].strip() if arguments else ""
+        if instruction in {"RUN", "COPY", "ADD"}:
+            heredocs = re.findall(r"<<-?\s*['\"]?([\w.-]+)", value)
+        yield start, instruction, value
 
-    if target:
-        selected = next((stage for stage in stages if stage[0].lower() == target.lower()), None)
-    else:
-        selected = stages[-1] if stages else None
-    if selected is None:
-        return f"Runtime stage {target or '(last FROM)'} not found."
 
-    alias, instructions = selected
-    stage = alias or "(unnamed stage)"
-    configured = False
-    for instruction, value in instructions:
-        commands = [value]
-        if instruction == "RUN":
-            chain = value.split("&&")
-            # Complex shell forms cannot establish that the policy command runs
-            # and that its failure propagates.
-            if all(
-                re.fullmatch(r"[\w./:@%+=, -]+", command.strip())
-                and command.split()[0] not in {"exit", "exec", "return", "eval"}
-                for command in chain
-            ):
-                commands = chain
-        for command in commands:
-            if instruction == "RUN" and " ".join(command.split()) == PQC_COMMAND:
-                configured = True
-            elif instruction in {"RUN", "COPY", "ADD"} and (
-                "/etc/crypto-policies" in command
-                or ("update-crypto-policies" in command and "--set" in command)
-            ):
-                configured = False
+def expand(value, args):
+    return VARIABLE.sub(lambda match: args.get(match[1] or match[2], match[0]), value)
 
-    if not configured:
-        return (
-            f"Runtime stage {stage}: explicit policy instruction missing, "
-            f"could not be verified, or was overridden. Add RUN {PQC_COMMAND} "
-            "in the runtime stage and preserve the resulting policy."
+
+class Stage(NamedTuple):
+    line: int
+    ref: str
+    alias: str
+    commands: list[tuple[int, str, str]]
+
+
+def stages(content, overrides=None):
+    """Only ARGs declared before the first FROM are in scope for image references."""
+    args = {}
+    result = []
+    for line, op, value in instructions(content):
+        if op == "ARG" and not result:
+            name, _, default = value.partition("=")
+            default = expand(default.strip("\"'"), args)
+            args[name] = (overrides or {}).get(name, default or f"${name}")
+        elif op == "FROM":
+            fields = [field for field in value.split() if not field.startswith("--")]
+            alias = fields[2] if len(fields) == 3 and fields[1].upper() == "AS" else ""
+            ref = expand(fields[0], args) if fields else ""
+            result.append(Stage(line, ref, alias, []))
+        elif result:
+            result[-1].commands.append((line, op, value))
+    return result
+
+
+def check_images(parsed):
+    errors = []
+    aliases = set()
+    for line, ref, alias, _ in parsed:
+        if ref.lower() not in aliases and ref.lower() != "scratch":
+            if not ref or "$" in ref:
+                errors.append(
+                    f"Line {line}: unresolved FROM {ref}. Supply a global ARG default or --build-arg NAME=VALUE."
+                )
+            elif not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", ref):
+                errors.append(
+                    f"Line {line}: FROM {ref} must end in @sha256: followed by 64 lowercase hex digits."
+                )
+        if alias:
+            aliases.add(alias.lower())
+    return errors
+
+
+def changes_policy(op, command):
+    """Detect direct policy resets and writes without inferring package or user state."""
+    if op in {"COPY", "ADD"}:
+        return bool(command and "/etc/crypto-policies" in command.split()[-1])
+    if op not in {"RUN", "RUN_BODY"}:
+        return False
+    if re.search(r"\bupdate-crypto-policies\s+.*--set\b", command):
+        return True
+    if "/etc/crypto-policies" not in command:
+        return False
+    if re.search(r"\b(?:rm|mv|tee|sed\s+-i)\s", command):
+        return True
+    return bool(
+        re.search(
+            r"(?:>|\b(?:cp|install)\s+\S+\s+)\s*['\"]?/etc/crypto-policies\b", command
         )
-    return ""
+    )
+
+
+def runtime_base_guidance(ref):
+    registry, _, image = ref.partition("@")[0].partition("/")
+    if (
+        registry in {"registry.redhat.io", "registry.access.redhat.com"}
+        and image in PQC_RUNTIME_BASES
+    ):
+        return f"{image} supports PQC. RHOAI onboarding still requires explicit setup. Verify tool and policy availability first."
+    options = " or ".join(f"registry.redhat.io/{image}" for image in PQC_RUNTIME_BASES)
+    return f"For a minimal runtime, consider a digest-pinned {options} if compatible."
+
+
+def runtime_error(parsed, target):
+    if not parsed:
+        return "No FROM stage found."
+    selected = (
+        parsed[-1]
+        if not target
+        else next((s for s in parsed if s.alias.lower() == target.lower()), None)
+    )
+    if selected is None:
+        return f"Runtime stage {target} not found."
+    _, ref, alias, commands = selected
+    stage = f"Runtime stage {alias or '(unnamed stage)'}"
+    error = f"missing explicit RUN {PQC_COMMAND}. {runtime_base_guidance(ref)}"
+    for line, op, value in commands:
+        chain = value.split("&&") if op == "RUN" else [value]
+        # Only accept a simple command or a chain whose failures propagate.
+        if not all(
+            re.fullmatch(r"[\w./:@%+=, -]+", part.strip())
+            and part.split()[0] not in {"exit", "exec", "return", "eval"}
+            for part in chain
+        ):
+            chain = [value]
+        for part in chain:
+            command = " ".join(part.split())
+            if op == "RUN" and command == PQC_COMMAND:
+                error = ""
+            elif not error and changes_policy(op, command):
+                error = f"line {line} may override DEFAULT:PQ. Run the policy setup after this change."
+    return f"{stage}: {error}" if error else ""
+
+
+def check_pqc(content: str, target: str | None) -> str:
+    return runtime_error(stages(content), target)
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(
-        description="Verify all Dockerfile FROM instructions use @sha256 digests"
-    )
+    p = argparse.ArgumentParser(description=__doc__)
     src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--dockerfile-url", metavar="URL", help="HTTP(S) URL of the Dockerfile")
-    src.add_argument("--dockerfile-path", metavar="PATH", help="Local filesystem path")
-    p.add_argument("--require-pqc", action="store_true", help="Require the RHAI-22559 policy instruction")
-    p.add_argument("--target", help="Named stage shipped by the build (default: last FROM)")
+    src.add_argument("--dockerfile-url", metavar="URL")
+    src.add_argument("--dockerfile-path", metavar="PATH")
+    p.add_argument(
+        "--require-pqc",
+        action="store_true",
+        help="Check the onboarding runtime policy instruction",
+    )
+    p.add_argument("--target", help="Shipped stage (default: last FROM)")
+    p.add_argument(
+        "--build-arg",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="Override a global image ARG",
+    )
     args = p.parse_args()
-
     source = args.dockerfile_url or args.dockerfile_path
-    content = fetch(source)
+    if any(not re.fullmatch(r"[A-Za-z_]\w*=\S+", arg) for arg in args.build_arg):
+        p.error("--build-arg requires NAME=VALUE")
+    parsed = stages(fetch(source), dict(arg.split("=", 1) for arg in args.build_arg))
+    errors = check_images(parsed)
     if args.require_pqc:
         if not args.target:
             print("PQC check assumes the last FROM stage (no build target supplied).")
-        error = check_pqc(content, args.target)
-        if error:
+        if error := runtime_error(parsed, args.target):
+            errors.append(error)
+    elif not parsed:
+        errors.append("No FROM stage found.")
+    if errors:
+        for error in errors:
             print(f"FAIL: {source}: {error}", file=sys.stderr)
-            sys.exit(1)
-        print("OK: Dockerfile meets the RHAI-22559 policy instruction requirement.")
-    froms = parse_froms(content)
-
-    if not froms:
-        print("WARNING: No FROM instructions found in Dockerfile — nothing to check.")
-        sys.exit(0)
-
-    violations = []
-    for lineno, ref in froms:
-        # Skip build-time ARG substitutions, scratch, and local multi-stage aliases
-        if ref.lower() == "scratch" or ref.startswith("$"):
-            continue
-        if not is_external_image(ref):
-            continue  # local build stage alias (e.g. "builder"), not a registry pull
-        if "@sha256:" not in ref:
-            violations.append((lineno, ref))
-
-    if violations:
-        print(
-            f"FAIL: {len(violations)} FROM instruction(s) do not pin images with SHA digests:",
-            file=sys.stderr,
-        )
-        for lineno, ref in violations:
-            print(f"  Line {lineno}: FROM {ref}", file=sys.stderr)
-        print(
-            "\nAll base and builder images must use @sha256 digests, not tags alone.\n"
-            "Correct format:\n"
-            "  FROM registry.example.com/image@sha256:<64-hex-chars>\n"
-            "  FROM registry.example.com/image:tag@sha256:<64-hex-chars>  # tag optional",
-            file=sys.stderr,
-        )
         sys.exit(1)
-
-    skipped = sum(
-        1 for _, ref in froms
-        if ref.lower() == "scratch" or ref.startswith("$") or not is_external_image(ref)
-    )
-    checked = len(froms) - skipped
-    print(f"OK: All {checked} checkable FROM instruction(s) use @sha256 digests.")
+    print("OK: External FROM references are digest-pinned.")
+    if args.require_pqc:
+        print("OK: Dockerfile meets the RHOAI onboarding PQC instruction requirement.")
+        print("Static check only. The built image was not inspected.")
 
 
 if __name__ == "__main__":
